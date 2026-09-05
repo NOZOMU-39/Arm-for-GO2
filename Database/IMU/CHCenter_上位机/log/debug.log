@@ -1,0 +1,28 @@
+01:28:02.136 [Warning] QMetaObject::connectSlotsByName: No matching signal for on_action_doc_download_triggered()
+01:28:02.136 [Debug] 10mainwindow QThread(0x1a5ece8)
+01:28:02.393 [Debug] loadStyle ??: 256
+01:28:02.417 [Debug] 16ch_stream_server QThread(0x366edd0)
+01:28:02.436 [Debug] "ch_stream_server port:5883"
+01:28:02.437 [Debug] "[13ch_can_server] port:5886"
+01:28:02.439 [Debug] 14ch_json_server QThread(0x366edc0)
+01:28:03.298 [Warning] QString::arg: Argument missing: ????, E:/OneDrive/gitResp/docs-online/internal/pc_host/CHCenter/log
+01:28:03.336 [Warning] libpng warning: iCCP: known incorrect sRGB profile
+01:28:03.337 [Warning] libpng warning: iCCP: cHRM chunk does not match sRGB
+01:28:09.002 [Debug] MainWindow Close
+
+01:28:09.025 [Debug] client disconnect: "::1" : 12072
+01:28:09.029 [Debug] ch_json_server client disconnect: "::1" : 12069
+01:28:09.032 [Debug] ch_json_server client disconnect: "::1" : 12071
+01:28:09.034 [Debug] ch_json_server client disconnect: "::1" : 12070
+01:28:09.044 [Debug] "[13ch_can_server] client:::1:12022 disconnet\r\n"
+01:28:09.044 [Debug] "[13ch_can_server] client:::1:12024 disconnet\r\n"
+01:28:09.044 [Debug] "[13ch_can_server] client:::1:12067 disconnet\r\n"
+01:28:09.044 [Debug] "[13ch_can_server] client:::1:12068 disconnet\r\n"
+01:28:09.045 [Debug] client disconnect: "::1" : 12025
+ "::1" : 12027
+01:28:09.046 [Debug] client disconnect: "::1" : 12063
+ "::1" : 12026
+01:28:09.046 [Debug] ch_json_server client disconnect: "::1" : 12064
+01:28:09.048 [Debug] client disconnect: "::1" : 12065
+01:28:09.049 [Debug] client disconnect: "::1" : 12066
+01:28:09.051 [Debug] ch_json_server client disconnect: "::1" : 12073

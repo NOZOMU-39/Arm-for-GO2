@@ -1,0 +1,27 @@
+2026-09-03 10:16:32.810 | warning | qt.qpa.fonts | tid=438004 | unknown:0 | Unable to enumerate family ' "Droid Sans Mono Dotted for Powerline" '
+2026-09-03 10:16:32.811 | warning | qt.qpa.fonts | tid=438004 | unknown:0 | Unable to enumerate family ' "Droid Sans Mono Slashed for Powerline" '
+2026-09-03 10:16:32.893 | warning | qt.qpa.fonts | tid=438004 | unknown:0 | Unable to enumerate family ' "Roboto Mono Medium for Powerline" '
+2026-09-03 10:16:32.941 | warning | qt.qpa.fonts | tid=438004 | unknown:0 | Unable to enumerate family ' "Ubuntu Mono derivative Powerline" '
+2026-09-03 10:16:33.014 | info | default | tid=438004 | unknown:0 | [RawProxyServer] listening on port 5884
+2026-09-03 10:16:33.014 | info | default | tid=438004 | unknown:0 | [CanProxyServer] listening on port 5887
+2026-09-03 10:16:34.504 | info | chcenter.update | tid=438004 | unknown:0 | checking for updates: current= "1.7.8.14" url= "http://download.hipnuc.com/internal/pc_host/software_update.json"
+2026-09-03 10:16:35.098 | info | chcenter.update | tid=438004 | unknown:0 | JSON received, top-level keys: ("CHCenter")
+2026-09-03 10:16:35.098 | info | chcenter.update | tid=438004 | unknown:0 | parsed: key= "CHCenter" serverVersion= "1.7.8.14" currentVersion= "1.7.8.14" downloadUrl= "https://download.hipnuc.com/internal/pc_host/CHCenter.zip"
+2026-09-03 10:16:35.098 | info | chcenter.update | tid=438004 | unknown:0 | already up to date
+2026-09-03 10:16:36.422 | critical | qt.canbus.plugins.peakcan | tid=438004 | unknown:0 | Cannot load library: Cannot load library pcanbasic: 找不到指定的模块。
+2026-09-03 10:16:37.654 | info | default | tid=438004 | unknown:0 | [SerialTransport] opened: "COM5" baud: 921600
+2026-09-03 10:16:37.655 | info | default | tid=438004 | unknown:0 | [mainwindow] connected: "Serial: COM5,921600"
+2026-09-03 10:16:38.898 | warning | default | tid=438004 | unknown:0 | [mainwindow] connection warning: "设备探测失败：命令超时"
+2026-09-03 10:16:41.643 | info | default | tid=438004 | unknown:0 | [mainwindow] disconnected
+2026-09-03 10:16:43.128 | critical | qt.canbus.plugins.peakcan | tid=438004 | unknown:0 | Cannot load library: Cannot load library pcanbasic: 找不到指定的模块。
+2026-09-03 10:17:09.400 | info | default | tid=438004 | unknown:0 | [SerialTransport] opened: "COM5" baud: 921600
+2026-09-03 10:17:09.402 | info | default | tid=438004 | unknown:0 | [mainwindow] connected: "Serial: COM5,921600"
+2026-09-03 10:17:10.654 | warning | default | tid=438004 | unknown:0 | [mainwindow] connection warning: "设备探测失败：命令超时"
+2026-09-03 10:17:15.465 | info | default | tid=438004 | unknown:0 | [mainwindow] disconnected
+2026-09-03 10:18:48.321 | critical | qt.canbus.plugins.peakcan | tid=438004 | unknown:0 | Cannot load library: Cannot load library pcanbasic: 找不到指定的模块。
+2026-09-03 10:18:49.776 | info | default | tid=438004 | unknown:0 | [SerialTransport] opened: "COM5" baud: 921600
+2026-09-03 10:18:49.776 | info | default | tid=438004 | unknown:0 | [mainwindow] connected: "Serial: COM5,921600"
+2026-09-03 10:18:58.574 | warning | default | tid=438004 | unknown:0 | [SerialTransport] error: QSerialPort::PermissionError port: "COM5"
+2026-09-03 10:18:58.575 | info | default | tid=438004 | unknown:0 | [mainwindow] disconnected
+2026-09-03 10:18:58.575 | warning | default | tid=438004 | unknown:0 | [mainwindow] connection error: "COM5 Error: 拒绝访问。"
+2026-09-03 10:19:07.695 | info | default | tid=438004 | unknown:0 | MainWindow Close

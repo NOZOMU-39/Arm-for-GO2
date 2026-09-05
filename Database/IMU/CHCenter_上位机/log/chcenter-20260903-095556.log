@@ -1,0 +1,35 @@
+2026-09-03 09:55:56.938 | warning | qt.qpa.fonts | tid=435208 | unknown:0 | Unable to enumerate family ' "Droid Sans Mono Dotted for Powerline" '
+2026-09-03 09:55:56.939 | warning | qt.qpa.fonts | tid=435208 | unknown:0 | Unable to enumerate family ' "Droid Sans Mono Slashed for Powerline" '
+2026-09-03 09:55:57.022 | warning | qt.qpa.fonts | tid=435208 | unknown:0 | Unable to enumerate family ' "Roboto Mono Medium for Powerline" '
+2026-09-03 09:55:57.075 | warning | qt.qpa.fonts | tid=435208 | unknown:0 | Unable to enumerate family ' "Ubuntu Mono derivative Powerline" '
+2026-09-03 09:55:57.160 | info | default | tid=435208 | unknown:0 | [RawProxyServer] listening on port 5883
+2026-09-03 09:55:57.161 | info | default | tid=435208 | unknown:0 | [CanProxyServer] listening on port 5886
+2026-09-03 09:55:58.652 | info | chcenter.update | tid=435208 | unknown:0 | checking for updates: current= "1.7.8.14" url= "http://download.hipnuc.com/internal/pc_host/software_update.json"
+2026-09-03 09:55:59.442 | info | chcenter.update | tid=435208 | unknown:0 | JSON received, top-level keys: ("CHCenter")
+2026-09-03 09:55:59.442 | info | chcenter.update | tid=435208 | unknown:0 | parsed: key= "CHCenter" serverVersion= "1.7.8.14" currentVersion= "1.7.8.14" downloadUrl= "https://download.hipnuc.com/internal/pc_host/CHCenter.zip"
+2026-09-03 09:55:59.442 | info | chcenter.update | tid=435208 | unknown:0 | already up to date
+2026-09-03 09:56:00.660 | critical | qt.canbus.plugins.peakcan | tid=435208 | unknown:0 | Cannot load library: Cannot load library pcanbasic: 找不到指定的模块。
+2026-09-03 09:57:14.642 | info | default | tid=435208 | unknown:0 | [SerialTransport] opened: "COM6" baud: 921600
+2026-09-03 09:57:14.643 | info | default | tid=435208 | unknown:0 | [mainwindow] connected: "Serial: COM6,921600"
+2026-09-03 09:57:29.759 | info | default | tid=435208 | unknown:0 | [mainwindow] disconnected
+2026-09-03 09:57:40.912 | critical | qt.canbus.plugins.peakcan | tid=435208 | unknown:0 | Cannot load library: Cannot load library pcanbasic: 找不到指定的模块。
+2026-09-03 09:57:45.853 | info | default | tid=435208 | unknown:0 | [SerialTransport] opened: "COM6" baud: 115200
+2026-09-03 09:57:45.853 | info | default | tid=435208 | unknown:0 | [mainwindow] connected: "Serial: COM6,115200"
+2026-09-03 09:57:59.877 | info | default | tid=435208 | unknown:0 | [SerialTransport] baud changed: "COM6" baud: 921600
+2026-09-03 09:58:25.490 | debug | default | tid=434524 | unknown:0 | [W/hipnuc_dec] 
+2026-09-03 09:58:25.490 | debug | default | tid=434524 | unknown:0 | ch checksum error: frame:0x6E01 calcuate:0x7373, len:76
+2026-09-03 09:58:25.490 | debug | default | tid=434524 | unknown:0 | 
+2026-09-03 10:16:13.787 | warning | default | tid=435208 | unknown:0 | [SerialTransport] error: QSerialPort::ResourceError port: "COM6"
+2026-09-03 10:16:13.788 | info | default | tid=435208 | unknown:0 | [mainwindow] disconnected
+2026-09-03 10:16:13.788 | warning | default | tid=435208 | unknown:0 | [mainwindow] connection error: "COM6 Error: 由于线程退出或应用程序请求，已中止 I/O 操作。"
+2026-09-03 10:22:25.255 | critical | qt.canbus.plugins.peakcan | tid=435208 | unknown:0 | Cannot load library: Cannot load library pcanbasic: 找不到指定的模块。
+2026-09-03 10:22:27.296 | info | default | tid=435208 | unknown:0 | [SerialTransport] opened: "COM5" baud: 921600
+2026-09-03 10:22:27.296 | info | default | tid=435208 | unknown:0 | [mainwindow] connected: "Serial: COM5,921600"
+2026-09-03 10:22:27.485 | debug | default | tid=434524 | unknown:0 | [W/hipnuc_dec] 
+2026-09-03 10:22:27.485 | debug | default | tid=434524 | unknown:0 | ch checksum error: frame:0xE5AB calcuate:0x60C3, len:76
+2026-09-03 10:22:27.485 | debug | default | tid=434524 | unknown:0 | 
+2026-09-03 10:22:30.485 | debug | default | tid=434524 | unknown:0 | [W/hipnuc_dec] 
+2026-09-03 10:22:30.485 | debug | default | tid=434524 | unknown:0 | ch checksum error: frame:0xBA68 calcuate:0xD8BE, len:76
+2026-09-03 10:22:30.485 | debug | default | tid=434524 | unknown:0 | 
+2026-09-03 10:22:43.204 | info | default | tid=435208 | unknown:0 | MainWindow Close
+2026-09-03 10:22:43.207 | info | default | tid=435208 | unknown:0 | [mainwindow] disconnected

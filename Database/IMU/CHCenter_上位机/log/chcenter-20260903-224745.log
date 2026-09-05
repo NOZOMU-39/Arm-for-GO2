@@ -1,0 +1,15 @@
+2026-09-03 22:47:45.931 | warning | qt.qpa.fonts | tid=451660 | unknown:0 | Unable to enumerate family ' "Droid Sans Mono Dotted for Powerline" '
+2026-09-03 22:47:45.932 | warning | qt.qpa.fonts | tid=451660 | unknown:0 | Unable to enumerate family ' "Droid Sans Mono Slashed for Powerline" '
+2026-09-03 22:47:46.065 | warning | qt.qpa.fonts | tid=451660 | unknown:0 | Unable to enumerate family ' "Roboto Mono Medium for Powerline" '
+2026-09-03 22:47:46.137 | warning | qt.qpa.fonts | tid=451660 | unknown:0 | Unable to enumerate family ' "Ubuntu Mono derivative Powerline" '
+2026-09-03 22:47:46.404 | info | default | tid=451660 | unknown:0 | [RawProxyServer] listening on port 5883
+2026-09-03 22:47:46.405 | info | default | tid=451660 | unknown:0 | [CanProxyServer] listening on port 5886
+2026-09-03 22:47:47.895 | info | chcenter.update | tid=451660 | unknown:0 | checking for updates: current= "1.7.8.14" url= "http://download.hipnuc.com/internal/pc_host/software_update.json"
+2026-09-03 22:47:49.774 | info | chcenter.update | tid=451660 | unknown:0 | JSON received, top-level keys: ("CHCenter")
+2026-09-03 22:47:49.775 | info | chcenter.update | tid=451660 | unknown:0 | parsed: key= "CHCenter" serverVersion= "1.7.8.14" currentVersion= "1.7.8.14" downloadUrl= "https://download.hipnuc.com/internal/pc_host/CHCenter.zip"
+2026-09-03 22:47:49.775 | info | chcenter.update | tid=451660 | unknown:0 | already up to date
+2026-09-03 22:47:50.502 | critical | qt.canbus.plugins.peakcan | tid=451660 | unknown:0 | Cannot load library: Cannot load library pcanbasic: 找不到指定的模块。
+2026-09-03 22:47:52.475 | info | default | tid=451660 | unknown:0 | [SerialTransport] opened: "COM5" baud: 921600
+2026-09-03 22:47:52.475 | info | default | tid=451660 | unknown:0 | [mainwindow] connected: "Serial: COM5,921600"
+2026-09-03 22:48:53.734 | info | default | tid=451660 | unknown:0 | MainWindow Close
+2026-09-03 22:48:53.735 | info | default | tid=451660 | unknown:0 | [mainwindow] disconnected
