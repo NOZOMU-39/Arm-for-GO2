@@ -1,0 +1,30 @@
+2026-10-13 11:18:15.961 | info | default | tid=635612 | unknown:0 | [RawProxyServer] listening on port 5883
+2026-10-13 11:18:15.961 | info | default | tid=635612 | unknown:0 | [CanProxyServer] listening on port 5886
+2026-10-13 11:18:16.029 | warning | qt.qpa.fonts | tid=635612 | unknown:0 | Unable to enumerate family ' "Droid Sans Mono Dotted for Powerline" '
+2026-10-13 11:18:16.029 | warning | qt.qpa.fonts | tid=635612 | unknown:0 | Unable to enumerate family ' "Droid Sans Mono Slashed for Powerline" '
+2026-10-13 11:18:16.134 | warning | qt.qpa.fonts | tid=635612 | unknown:0 | Unable to enumerate family ' "Roboto Mono Medium for Powerline" '
+2026-10-13 11:18:16.194 | warning | qt.qpa.fonts | tid=635612 | unknown:0 | Unable to enumerate family ' "Ubuntu Mono derivative Powerline" '
+2026-10-13 11:18:17.450 | info | chcenter.update | tid=635612 | unknown:0 | checking for updates: current= "1.8.0.0" url= "http://download.hipnuc.com/internal/pc_host/software_update.json"
+2026-10-13 11:18:17.893 | info | chcenter.update | tid=635612 | unknown:0 | JSON received, top-level keys: ("CHCenter")
+2026-10-13 11:18:17.893 | info | chcenter.update | tid=635612 | unknown:0 | parsed: key= "CHCenter" serverVersion= "1.8.0.0" currentVersion= "1.8.0.0" downloadUrl= "https://download.hipnuc.com/internal/pc_host/CHCenter.zip"
+2026-10-13 11:18:17.893 | info | chcenter.update | tid=635612 | unknown:0 | already up to date
+2026-10-13 11:18:36.454 | critical | qt.canbus.plugins.peakcan | tid=635612 | unknown:0 | Cannot load library: 无法加载库pcanbasic：找不到指定的模块。
+2026-10-13 11:18:43.175 | info | default | tid=635612 | unknown:0 | [SerialTransport] opened: "COM5" baud: 921600
+2026-10-13 11:18:43.175 | info | default | tid=635612 | unknown:0 | [mainwindow] connected: "Serial: COM5,921600"
+2026-10-13 11:18:59.970 | debug | default | tid=635628 | unknown:0 | [W/hipnuc_dec] 
+2026-10-13 11:18:59.970 | debug | default | tid=635628 | unknown:0 | ch checksum error: frame:0x5236 calcuate:0xDFFF, len:76
+2026-10-13 11:18:59.970 | debug | default | tid=635628 | unknown:0 | 
+2026-10-13 11:20:12.808 | debug | default | tid=635628 | unknown:0 | [W/hipnuc_dec] 
+2026-10-13 11:20:12.808 | debug | default | tid=635628 | unknown:0 | ch checksum error: frame:0x988E calcuate:0x4560, len:76
+2026-10-13 11:20:12.808 | debug | default | tid=635628 | unknown:0 | 
+2026-10-13 11:20:42.852 | debug | default | tid=635628 | unknown:0 | [W/hipnuc_dec] 
+2026-10-13 11:20:42.852 | debug | default | tid=635628 | unknown:0 | ch checksum error: frame:0xC5B2 calcuate:0xE40A, len:76
+2026-10-13 11:20:42.853 | debug | default | tid=635628 | unknown:0 | 
+2026-10-13 11:21:34.977 | debug | default | tid=635628 | unknown:0 | [W/hipnuc_dec] 
+2026-10-13 11:21:34.977 | debug | default | tid=635628 | unknown:0 | ch checksum error: frame:0x40D5 calcuate:0x62F0, len:76
+2026-10-13 11:21:34.977 | debug | default | tid=635628 | unknown:0 | 
+2026-10-13 11:21:37.977 | debug | default | tid=635628 | unknown:0 | [W/hipnuc_dec] 
+2026-10-13 11:21:37.977 | debug | default | tid=635628 | unknown:0 | ch checksum error: frame:0x190 calcuate:0xDB0B, len:76
+2026-10-13 11:21:37.977 | debug | default | tid=635628 | unknown:0 | 
+2026-10-13 11:21:43.921 | info | default | tid=635612 | unknown:0 | MainWindow Close
+2026-10-13 11:21:43.923 | info | default | tid=635612 | unknown:0 | [mainwindow] disconnected

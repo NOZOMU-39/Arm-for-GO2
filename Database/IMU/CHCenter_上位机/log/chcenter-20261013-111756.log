@@ -1,0 +1,14 @@
+2026-10-13 11:17:56.533 | warning | qt.qpa.fonts | tid=634976 | unknown:0 | Unable to enumerate family ' "Droid Sans Mono Dotted for Powerline" '
+2026-10-13 11:17:56.533 | warning | qt.qpa.fonts | tid=634976 | unknown:0 | Unable to enumerate family ' "Droid Sans Mono Slashed for Powerline" '
+2026-10-13 11:17:56.618 | warning | qt.qpa.fonts | tid=634976 | unknown:0 | Unable to enumerate family ' "Roboto Mono Medium for Powerline" '
+2026-10-13 11:17:56.658 | warning | qt.qpa.fonts | tid=634976 | unknown:0 | Unable to enumerate family ' "Ubuntu Mono derivative Powerline" '
+2026-10-13 11:17:56.958 | info | default | tid=634976 | unknown:0 | [RawProxyServer] listening on port 5883
+2026-10-13 11:17:56.958 | info | default | tid=634976 | unknown:0 | [CanProxyServer] listening on port 5886
+2026-10-13 11:17:58.442 | info | chcenter.update | tid=634976 | unknown:0 | checking for updates: current= "1.7.8.14" url= "http://download.hipnuc.com/internal/pc_host/software_update.json"
+2026-10-13 11:17:59.983 | info | chcenter.update | tid=634976 | unknown:0 | JSON received, top-level keys: ("CHCenter")
+2026-10-13 11:17:59.984 | info | chcenter.update | tid=634976 | unknown:0 | parsed: key= "CHCenter" serverVersion= "1.8.0.0" currentVersion= "1.7.8.14" downloadUrl= "https://download.hipnuc.com/internal/pc_host/CHCenter.zip"
+2026-10-13 11:17:59.986 | info | chcenter.update | tid=634976 | unknown:0 | new version available, waiting for user to initiate download
+2026-10-13 11:18:02.228 | info | chcenter.update | tid=634976 | unknown:0 | user initiated download for version "1.8.0.0"
+2026-10-13 11:18:02.230 | info | chcenter.update | tid=634976 | unknown:0 | downloading to: "C:/Users/NOZOMU/AppData/Local/Temp/CHCenter_update/CHCenter.zip"
+2026-10-13 11:18:04.586 | info | chcenter.update | tid=634976 | unknown:0 | download complete: "C:/Users/NOZOMU/AppData/Local/Temp/CHCenter_update/CHCenter.zip"
+2026-10-13 11:18:09.654 | info | chcenter.update | tid=634976 | unknown:0 | applying update: version= "1.8.0.0" installer= "C:/Users/NOZOMU/AppData/Local/Temp/CHCenter_update/CHCenter.zip"
