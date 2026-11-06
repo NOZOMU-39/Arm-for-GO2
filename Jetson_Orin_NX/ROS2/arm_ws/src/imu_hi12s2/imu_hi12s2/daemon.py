@@ -15,6 +15,7 @@ import glob
 import json
 import os
 import select
+import struct
 import socket
 import threading
 import time
@@ -76,6 +77,13 @@ class DeviceWorker(object):
         self.frames = 0
         self.reconnects = 0
         self.reconnecting = False
+        # 质量门（M3）：状态位每 50 帧抽样一次——饱和是秒级慢变量，
+        # 每帧解析会给 1 kHz 主循环白加开销（M2 已证明这点开销足以掉帧）。
+        self.q_sat_acc = 0
+        self.q_sat_gyr = 0
+        self.q_static = 0
+        self.q_sampled = 0
+        self.q_last_status = 0
 
     def open_and_identify(self):
         self.driver.open()
@@ -84,6 +92,16 @@ class DeviceWorker(object):
         self.state = "streaming"
         self.last_error = ""
         return True
+
+    def sample_quality(self, status):
+        self.q_sampled += 1
+        self.q_last_status = status
+        if status & (1 << 5):
+            self.q_sat_acc += 1
+        if status & (1 << 6):
+            self.q_sat_gyr += 1
+        if status & (1 << 9):
+            self.q_static += 1
 
     def info(self):
         ident = self.identity
@@ -97,6 +115,14 @@ class DeviceWorker(object):
             "reconnects": self.reconnects,
             "last_error": self.last_error,
             "driver": self.driver.stats(),
+            "quality": {
+                "sampled": self.q_sampled,
+                "acc_sat": self.q_sat_acc,
+                "gyr_sat": self.q_sat_gyr,
+                "static": self.q_static,
+                "static_ratio": round(self.q_static / self.q_sampled, 3) if self.q_sampled else 0.0,
+                "last_status": hex(self.q_last_status),
+            },
         }
 
 
@@ -226,8 +252,10 @@ class Daemon(object):
                     traceback.print_exc()
                     continue
                 w.frames += len(recs)
-                for _seq, blob, t_ns in recs:
+                for i, (_seq, blob, t_ns) in enumerate(recs):
                     self.ingest(w.role, blob, t_ns)
+                    if i % 50 == 0:                      # 质量位抽样，见 sample_quality
+                        w.sample_quality(struct.unpack_from("<H", blob, 56)[0])
 
     # ---- 录制
 
@@ -399,6 +427,16 @@ def main(argv=None):
     d = Daemon(cfg)
     d.log("启动：root=%s baud=%d rate=%dHz ring=%ss quota=%.1fGB"
           % (cfg["root"], cfg["baud"], cfg["rate_hz"], cfg["ring_seconds"], cfg["quota_gb"]))
+    # 变频器会把 CPU 降到 1.19 GHz，此时每帧 Python 开销吃不下 2 kHz——实测掉到 937 fps
+    # （sys_time 每 16 帧缺 1 帧，CRC 全 0，采集侧看不出来）。这里只报警，不改系统设置。
+    for pol in sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*")):
+        try:
+            gov = open(os.path.join(pol, "scaling_governor")).read().strip()
+        except OSError:
+            continue
+        if gov != "performance":
+            d.log("WARN 调频策略 %s = %s（建议 performance）：低主频下会静默丢 6%% 帧"
+                  % (os.path.basename(pol), gov))
     d.start_devices()
     if not d.workers:
         d.log("一台设备都没打开：先跑 ch340_recover.py，再重启本进程")
