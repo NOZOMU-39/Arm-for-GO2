@@ -214,7 +214,27 @@ def main(argv=None):
     ap.add_argument("--start", type=float, default=0.0)
     ap.add_argument("--end", type=float, default=None)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--scan", action="store_true", help="先扫全文件找最佳窗口，再在该窗口精细求时延")
+    ap.add_argument("--win-s", type=float, default=8.0)
+    ap.add_argument("--step-s", type=float, default=2.0)
     args = ap.parse_args(argv)
+    if args.scan:
+        wins = scan_windows(args.dir, args.role_a, args.role_b, decim=args.decim,
+                            win_s=args.win_s, step_s=args.step_s,
+                            max_lag_ms=min(args.max_lag_ms, 50.0))
+        wins = [w for w in wins if w["ncc"] > 0]
+        if not wins:
+            print("扫描无结果")
+            return 1
+        print("最佳窗口（按 NCC 排序）:")
+        for w in wins[:5]:
+            print("  NCC=%.3f  窗口 %.1f~%.1f s  粗测时延 %.3f ms"
+                  % (w["ncc"], w["start_s"], w["end_s"], w["lag_ms"]))
+        best = wins[0]
+        print("→ 用窗口 %.1f~%.1f s 精细计算（decim=1）" % (best["start_s"], best["end_s"]))
+        args.start = max(0.0, best["start_s"] - 1.0)
+        args.end = best["end_s"] + 1.0
+        args.decim = 1
     res = cross_lag(args.dir, args.role_a, args.role_b, decim=args.decim,
                     max_lag_ms=args.max_lag_ms, start_s=args.start, end_s=args.end)
     if args.json:
@@ -232,6 +252,58 @@ def main(argv=None):
             print("%s 钟差斜率 %.2f ppm（σ %.0f ns，跨度 %.0f s）"
                   % (tag, c["slope_ppm"], c["jitter_ns_std"], c["span_s"]))
     return 0
+
+
+
+
+def scan_windows(dirpath, role_a="muzzle", role_b="base", decim=10,
+                 win_s=8.0, step_s=2.0, max_lag_ms=20.0):
+    """扫全文件，找出「两路确实在感受同一段运动」的窗口。
+
+    存在的理由：共同激励不一定落在振幅最大的那几秒（2026-11-06 实测：
+    按峰值 RMS 选窗得到 NCC 0.26，换个窗口同一条数据是 NCC 0.998）。
+    直接信峰值 RMS 会把「各自乱动」当成同步结果。
+    """
+    meta = record_mod.load_meta(dirpath)
+    ta, va = _series(dirpath, role_a, meta, decim=decim)
+    tb, vb = _series(dirpath, role_b, meta, decim=decim)
+    if not ta or not tb:
+        return []
+    rate_a = (len(ta) - 1) / (ta[-1] - ta[0]) if len(ta) > 1 and ta[-1] > ta[0] else DECIM_HZ
+    rate_b = (len(tb) - 1) / (tb[-1] - tb[0]) if len(tb) > 1 and tb[-1] > tb[0] else DECIM_HZ
+    rate = min(rate_a, rate_b)
+    ga, wa = _interp_times(ta, va, rate)
+    gb, wb = _interp_times(tb, vb, rate)
+    n = min(len(wa), len(wb))
+    wa, wb = wa[:n], wb[:n]
+    w = int(round(win_s * rate))
+    step = max(1, int(round(step_s * rate)))
+    max_lag = max(1, int(round(max_lag_ms / 1000.0 * rate)))
+    out = []
+    start = 0
+    while start + w <= n:
+        seg_a = _norm(wa[start:start + w])
+        seg_b = _norm(wb[start:start + w])
+        best = None
+        for lag in range(-max_lag, max_lag + 1):
+            if lag >= 0:
+                a, b = seg_a[lag:], seg_b[:w - lag]
+            else:
+                a, b = seg_a[:w + lag], seg_b[-lag:]
+            m = min(len(a), len(b))
+            if m < w // 2:
+                continue
+            c = sum(x * y for x, y in zip(a[:m], b[:m])) / m
+            if best is None or c > best[0]:
+                best = (c, lag)
+        if best is not None:
+            out.append({"start_s": round(start / rate, 2),
+                        "end_s": round((start + w) / rate, 2),
+                        "ncc": round(best[0], 4),
+                        "lag_ms": round(-best[1] / rate * 1000.0, 3)})
+        start += step
+    out.sort(key=lambda r: -r["ncc"])
+    return out
 
 
 if __name__ == "__main__":
