@@ -20,6 +20,15 @@ IMU 双路 ROS 2 的**启动与参数**包：只有 launch 与 yaml，没有业�
 | /imu/muzzle/data_raw | imu_muzzle_link |
 | /imu/base/data_raw | imu_base_link |
 
+## 故障排查
+
+| 现象 | 原因 | 处置 |
+|---|---|---|
+| 节点日志 `连不上 daemon` 每 2 s 重试 | daemon 没起或 socket 路径不符 | 先 `imu_ctl status`；再核对本包 `config/imu.yaml` 的 `socket_path` |
+| `ros2 launch` 找不到包 | 没 source | `source ~/ROS2/arm_ws/install/setup.bash`（新终端每条都要） |
+| 话题在但没数据 | daemon 空转（USB 重枚举） | 重启 daemon |
+| 频率低于设定 | 订阅端/`hz` 窗口太短 | `ros2 topic hz ... --window 100` |
+
 ## 改参数
 
 只改 config/imu.yaml：publish_rate_hz（默认 200，可到 1000）、socket_path、

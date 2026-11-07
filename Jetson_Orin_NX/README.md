@@ -46,10 +46,13 @@
   ```
 - 板载 CAN 端子（扩展端子组 TX/RX）已禁用（软件 blacklist），CAN 统一走 USB-CAN
 
-## 串口（IMU 用 CH340）
-- CH340 USB 转 TTL 插上即用：`/dev/ttyUSB0`、`/dev/ttyUSB1`（按插入顺序）
-- IMU 实测波特率：921600 → 1000Hz 输出
-- ⚠️ 插拔顺序变化会导致 ttyUSB0/1 互换——程序按实际设备名适配
+## 串口（IMU 用 CH340，2026-11-07 起统一走 imu_daemon）
+
+- 两个 CH340 经 USB HUB 接入：`/dev/ttyUSB*` 的**编号随插拔会变**，不要记编号，身份按模块出厂 UUID 认。
+- **串口由 `imu_daemon` 独占**：不要让别的程序直接打开 `/dev/ttyUSB*`（会抢端口，还可能把 CH340 弄进死锁）。
+- 起法 / 录制 / 导出 / 故障速查：见 `IMU_HI12S2_MI1\README.md`（人看）与同目录 `AGENTS.md`（AI 看）。
+- 死锁恢复：`echo 1 | sudo -S python3 ~/imu_probe/baseline/ch340_recover.py`（hub-first，别 reset 芯片本身）。
+- 快速看健康：`cd ~/imu_probe/baseline && python3 baseline_run.py --duration 30`（双路应 ≈1000 fps、CRC 0）。
 
 ## 开机自启与联网（2026-09-06 起）
 
