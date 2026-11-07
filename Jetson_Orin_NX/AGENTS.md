@@ -69,7 +69,7 @@
 - 排查"V4 全不动/V3 正常"先看 9A 电压与 err 位（~19.4V 时 V4 报 0x0004 低压锁存拒运动——电源亏电乌龙教训）
 - 卡死事件（2026-09-06 已定论一次，其余未定论）：**GPU（nvgpu）SM machine check → oops → panic**（ramoops 实锤，非冷死非 WiFi 网卡）；对策 = `sudo nvpmodel -m 4`（40W 档，MAXN_SUPER 降档）——当前用 40W；重启后以 `nvpmodel -q` 确认（是否需重设未定论）；复现时抓 pstore（/sys/fs/pstore/ ramoops）+ journalctl -k + tegrastats
 
-## ROS2 控制栈（开发进度 2026-09-06：六包全完成）
+## ROS2 控制栈（2026-11-07：九包＝臂六包 + IMU 三包，全部完成）
 
 - **包地图与边界规则（2026-09-05 架构决议，勿破）**：
   - **命名规律**：`arm_` 前缀 = 臂脉塔电机域专属（interfaces/protocol/can_bridge/controller）；**外设（IMU/摄像头/手柄）独立 driver 包、用自己的名**（如 `imu_hi12s2`；**类型在前、型号在后**，旧写法 hi12s2_imu 作废），不并入臂域；ROS 惯例=协议随设备走，**arm_protocol 只装脉塔电机协议**，其余设备协议归各自 driver，不得并入（边界声明在包 README）
@@ -77,6 +77,7 @@
   - **tcp_gateway = Windows 前端（公用）↔ Jetson 统一入口**（非 arm 专属，故不叫 arm_gateway）：一期 v1 帧透传（臂域）→ 二期语义化接 controller → 三期接入外设监控（IMU 曲线/手柄回显/摄像头状态）；**边界：视频走独立流不进帧网关；实验高频数据不出 Jetson（1kHz 采样本地 rosbag），前端只看降频**
   - **单主纪律**：任何时刻总线只有一个轮询/命令主（Windows 界面或 Jetson 栈，二选一，v1 透传期=界面主、controller 只旁听不轮询）
 - **六包全部完成（2026-09-06）**：arm_interfaces → arm_protocol(pytest 5228) → can_bridge → arm_controller(88 单测+真机全路径) → tcp_gateway(v1 帧透传界面零改动实测过) → arm_bringup(launch 双模式)；系统部署件 arm-stack.service/arm-ip/arm-net-watch 已装，**arm-stack 已于 2026-09-06 重新 enable**（开机自启恢复；源码与安装见 deploy\README.md）
+- **九个包（2026-11-07）**：上面六包之外，`src/` 里还有 IMU 三包——`imu_core`（厂家无关：identity/roster/record/ring/quota/exporter/sync + 47 单测）、`imu_hi12s2`（protocol/link/driver/daemon/ctl/ros_node/identify_cli）、`imu_bringup`（launch + config/imu.yaml）。**两个 bringup 不通用**：`arm_bringup` 只管臂，`imu_bringup` 只管 IMU。
 - **同步机制（已实践）**：Windows 改源码 → `scp -i ~/.ssh/id_ed25519_jetson_go2 -r ROS2/arm_ws/src/<包> nvidia@…:~/ROS2/arm_ws/src/` → tmux ops 内 `cd ~/ROS2/arm_ws && source /opt/ros/humble/setup.bash && colcon build --packages-select <包>` → `source install/setup.bash`
 - **⚠️ 新终端环境**：bashrc 未配 ROS——每个新 tmux 会话必须显式 `source /opt/ros/humble/setup.bash && source ~/ROS2/arm_ws/install/setup.bash`（否则 ros2 命令找不到）
 - **⚠️ Humble 兼容（2026-09-05 真机踩坑）**：无 `QoSPresetProfile`（用 `QoSProfile(depth=100, history=HistoryPolicy.KEEP_LAST)`）；CLI `topic pub/echo` 默认 BEST_EFFORT 与节点 RELIABLE 不匹配——CLI 测试要加 `--qos-reliability reliable`；接口包构建需 rosidl_default_generators（已装）

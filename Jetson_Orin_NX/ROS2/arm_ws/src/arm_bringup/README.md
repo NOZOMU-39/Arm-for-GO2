@@ -1,6 +1,8 @@
 # arm_bringup — 一键启动
 
-Jetson 控制栈的"总开关"：一条命令把该起的节点全拉起来。六包收官（最后一块拼图）。
+Jetson 臂域控制栈的"总开关"：一条命令把该起的节点全拉起来（臂域六包收官；IMU 有自己的 imu_bringup，不在这里）。
+
+> ⚠️ 本包**只管臂**（can_bridge / controller / tcp_gateway）。IMU 有自己的 `imu_bringup`，且必须先起 `imu_daemon`（串口唯一主人）——两者不要混用。
 
 ## 两种模式（总线单主纪律封装）
 

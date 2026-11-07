@@ -20,11 +20,17 @@
 
 | 软件包 | 大白话 | 状态 |
 |---|---|---|
-| arm_interfaces | "通信格式"字典（各块之间说话的标准） | ✅ 完成 |
-| arm_protocol | 电机翻译官（把指令编成电机帧、把回复译成人话，三套协议 V3/V4.3/V4.4 都会） | ✅ 完成 |
-| can_bridge | 软件 ↔ can0 总线之间的收发通道 | ✅ 完成（真机验证过） |
-| arm_controller | 控制核心（档案、轮询、安全限幅、设零；二期扩展控制算法模块） | ⏳ 开发中 |
-| tcp_gateway / arm_bringup | 接 Windows 操作界面（公用前端入口）/ 一键启动 | ⏳ 待做 |
+| arm_interfaces | “通信格式”字典（各块之间说话的标准） | ✅ 完成 |
+| arm_protocol | 电机翻译官（指令编成电机帧、回复译成人话，V3/V4.3/V4.4 都会） | ✅ 完成（5228 项测试 + 真机覆盖） |
+| can_bridge | 软件 ↔ can0 总线之间的收发通道 | ✅ 完成（真机双向验证） |
+| arm_controller | 控制核心（档案、轮询、安全限幅、设零、上电位置校正） | ✅ 完成（97 单测 + 真机全路径） |
+| tcp_gateway | 接 Windows 操作界面（公用前端入口，仿 ESP32 协议） | ✅ 完成（真机键盘点动实测） |
+| arm_bringup | 臂域一键启动（界面主模式 / controller:=true 自主任） | ✅ 完成 |
+| **imu_core** | IMU 核心层（厂家无关：身份/花名册/录制/配额/导出/双路同步） | ✅ 完成（47 单测） |
+| **imu_hi12s2** | HIPNUC HI12S2 驱动 + 常驻 daemon + 控制端 + ROS 节点 | ✅ 完成（双路 1000 fps 验收） |
+| **imu_bringup** | IMU 一键启动（launch + 参数 yaml） | ✅ 完成（两话题 200 Hz） |
+
+> ⚠️ **两个 bringup 不要混**：`arm_bringup` 管臂（电机/CAN），`imu_bringup` 只管 IMU；IMU 的串口由 `imu_daemon` 独占，**必须先起 daemon 再 launch**。
 
 ## 它管什么、不管什么（地界，2026-09-05 定）
 
@@ -33,6 +39,20 @@
 1. **命名规律**：`arm_` 开头的包 = 臂电机专用；IMU/摄像头/手柄等外设**各有各的包**（如 `imu_hi12s2`；类型在前、型号在后），不混进来——各设备协议随设备走，`arm_protocol` 只翻译脉塔电机协议；
 2. **Windows 操作界面是"公用前端"**：它以后要看电机、IMU 曲线、摄像头画面……入口统一走 `tcp_gateway`（三期才接外设；视频走独立流，实验高频数据不出 Jetson，前端只看降频监控）；
 3. **一个时刻只有一主**：Windows 界面和 Jetson 软件谁连总线，谁就是唯一主人——别两个控制端同时开（见下方安全须知）。
+
+## IMU 部分怎么跑（2026-11-07 加，两句话）
+
+IMU 不归臂域管，但代码就放在同一个 `src/` 下；它自己有一套「daemon 独占串口 + ROS 节点只订阅」的结构：
+
+```bash
+source /opt/ros/humble/setup.bash && source ~/ROS2/arm_ws/install/setup.bash
+imu_daemon                                   # ① 先起采集（串口唯一主人）
+imu_ctl status                               # ② 两路应在 streaming、crc_bad=0
+ros2 launch imu_bringup imu.launch.py        # ③ 要话题时再起
+ros2 topic hz /imu/muzzle/data_raw --window 100
+```
+
+录制/导出/故障速查见 `IMU_HI12S2_MI1\AGENTS.md` §4「M5 交接」；人类用法见 `IMU_HI12S2_MI1\README.md`。
 
 ## 安全须知（先读）
 
@@ -98,6 +118,7 @@ colcon build --packages-select <包名>
 | `ros2 topic echo` 收不到消息 | 加 `--qos-reliability reliable` |
 | `ros2 run 包名 节点名` 说 No executable found | 直接用命令名跑（`can_bridge`），这是 setuptools 新版装的路径差异 |
 | can0 打不开/报错 | 先 `ip -d link show can0` 看状态，ERROR-ACTIVE=正常；USB-CAN 没插好时拔插一下（热插拔自动恢复） |
+| IMU 没数据 / 角色不对 | 走 IMU 自己的文档：`IMU_HI12S2_MI1\AGENTS.md` §4「M5 交接」故障速查（先看 daemon 帧数涨不涨，再看是否 wedged） |
 
 ---
 
@@ -111,11 +132,17 @@ arm_ws/
 │   ├── arm_interfaces/   # 消息/服务定义（CanFrame/MotorState/RegistryEntry…）
 │   ├── arm_protocol/     # 电机协议库（纯 Python，零 ROS 依赖）
 │   │   ├── arm_protocol/  bytes_ops / build / errors / angles / parse
-│   │   ├── tools/          gen_golden.js / gen_rand_vectors.js（黄金向量生成器）
-│   │   │                    real_probe.py / full_read_probe.py（真机只读探测）
-│   │   └── test/           pytest 5212 项 + golden/rand 向量 JSON
-│   └── can_bridge/       # can0 帧桥（can_socket.py + bridge_node.py）
+│   │   ├── tools/         黄金向量生成器 + 真机只读探测
+│   │   └── test/          pytest + golden/rand 向量 JSON
+│   ├── can_bridge/       # can0 帧桥（can_socket.py + bridge_node.py）
+│   ├── arm_controller/   # 控制核心（档案/轮询/安全限幅/设零/上电位置校正）
+│   ├── tcp_gateway/      # Windows 界面 TCP 入口（仿 ESP32 协议）
+│   ├── arm_bringup/      # 臂域一键启动（不管 IMU）
+│   ├── imu_core/         # IMU 核心层（厂家无关：identity/roster/record/quota/exporter/sync…）
+│   ├── imu_hi12s2/       # HI12S2 驱动：protocol/link/driver/daemon/ctl/ros_node/identify_cli
+│   └── imu_bringup/      # IMU 一键启动（launch + config/imu.yaml）
 ├── build/ install/ log/  # 构建产物（Jetson 生成，不入库）
+└── README.md
 └── README.md
 ```
 
@@ -144,3 +171,4 @@ arm_ws/
 | 设备操作（开关机/CAN 硬件） | `Jetson_Orin_NX\README.md` |
 | 架构决策/协议结论（长期记忆） | `AI间交流\情报\03_通信与IMU.md` |
 | 协议 JS 源与回归 | `机械臂操作交互界面\index.html`（PROTO_CORE 段）+ `测试\proto_core_test.js` |
+| IMU 起停/录制/故障（人看/AI 看） | `IMU_HI12S2_MI1\README.md` / `IMU_HI12S2_MI1\AGENTS.md` |
