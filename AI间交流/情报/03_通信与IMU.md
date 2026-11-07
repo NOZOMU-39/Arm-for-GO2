@@ -45,7 +45,7 @@
 
 ## IMU（HI12S2-MI1-000 ×2）
 
-- **定位**：双端测量（枪口＋基座），6DoF、无磁力计；帧格式、寄存器、工具、恢复步骤等模块细节见 `IMU_HI12S2_MI1\AGENTS.md`，本册只留跨模块契约。
+- **定位**：双端测量（枪口＋基座），6DoF、无磁力计；帧格式、寄存器、工具、恢复步骤等模块细节见 `IMU_HI12S2_MI1\AGENTS.md`，本册只留跨模块契约。 运行与排障（起停/录制/导出/故障速查）见 `Jetson_Orin_NX\AGENTS.md`「IMU 外设」。
 - **选型要点**：6DoF、±4000°/s、±32g、20 bit、带宽 80~400 Hz、1000 Hz 输出、零偏 1.5°/h、22×22×10 mm、<8 g、240 mW、抗振 20 g／冲击 2000 g；详见规格书与 IMU AGENTS。
 - **通道与速率**：只走 UART，**不走 CAN**（2026-11-06 用户定，CAN 路线停用）；921600 → 1000 Hz；双路 30 min 基线通过（1000 Hz、CRC 0），详细数据见 IMU AGENTS §2.7。
 - **termios**：采集侧必须 `at[3]=0`（lflag 全清）；漏清 ECHO 会回显占带宽，表现为 933 fps、周期缺帧。**不要用写激活偏方**。
@@ -53,7 +53,7 @@
 - **身份契约**：UUID 随模块走、与 USB 口无关；`/dev/serial/by-id` 不可用（两颗 CH340 的 ID_SERIAL 相同），by-path 随插口变 → 采集按 UUID 派角色，花名册放配置；认不出只报 WARN、不拒跑。UUID 实测：`243173AE3CCD8701`（SN 12162630500043）、`24B4EB573C480701`（SN 空）。**岗位绑定是装机前的临时判定**（`243173AE`＝muzzle、`24B4EB`＝base，base 尚未装到 X8 定子侧），**装好后须复验再定案**；细节见 IMU AGENTS §2.7。**M1 已实测通过换插口／对调／单插／全拔重插四种场景**（2026-11-06）：ttyUSB 编号与 USB 口全变，岗位始终按 UUID 正确回位。⚠️ 判别方法：**幅度不可用**（base 悬空时被线带着甩得更大，本项曾判反一次），须分两阶段激励。
 - **数据契约（M2，2026-11-06 定）**：采集进程**常驻、只 open 一次不 close**（CH340 楔死的主要触发条件是 open 后 close）；**默认不录**，内存滚动保留最近 60 s；`imu_ctl record start --tag <名字>` / `record stop` 开停录制，`imu_ctl dump --last <秒>` 把缓冲里最近一段倒带落盘。落盘路径 `~/imu_data/<UTC时间戳>_<标签>/`，每路一个定长 bin（**64 B/条**：`t_rx_ns u64 + acc 3f + gyr 3f + quat 4f + status u16 + temp i8 + 保留`）＋ `meta.json`（格式版本、列定义、起止时间、两路 UUID/岗位、设备配置快照、CRC 与丢帧统计）；**无 meta 的 bin 视为孤儿，不参与回放**。导出 `imu_ctl export <目录> --format csv`，列固定为 `t_rel_s, ax, ay, az, gx, gy, gz, qw, qx, qy, qz, status, temp`（`t_rel_s` 相对录制起点、单位 s；acc 单位 g、gyr 单位 deg/s）。
 - **存储预算（M2，2026-11-06 定）**：IMU 侧配额 **2 GB**（双路约 4.3 h，64 B/条 × 1 kHz × 2 ≈ 460 MB/h），超限删**最老的非保护**目录；`imu_ctl keep <目录>` 打标记后**永不自动删**；正在写与 10 分钟内的不删。跨子系统总配额（IMU + 电机 rosbag + 摄像头）只留接口，不实现。
-- **M5 交接文档已完成（2026-11-07）**：`IMU_HI12S2_MI1\AGENTS.md` §4「M5 交接」给出从零起采集/录制/导出/ROS 的命令表、文件地图与故障速查；`IMU_HI12S2_MI1\README.md`、Jetson README/AGENTS、三个包 README 同步。**M0–M5 全部完成**；未做只剩 P3 标定与坐标系定案。
+- **M5 交接文档已完成（2026-11-07）**：运行与排障（起停、录制、导出、ROS 话题、文件地图、故障速查、边界禁止）已迁到 `Jetson_Orin_NX\AGENTS.md`「IMU 外设」一节（单一事实源，IMU 侧只留指针）。同时 `IMU_HI12S2_MI1\` 定位调整为**器件与协议资料库**（协议、坐标系、坑表、离线工具），运行类工具 `ch340_recover`/`baseline_run`/`hi12_link`/`ttydiag` 源码移到 `Jetson_Orin_NX\tools\imu\`，花名册模板移到 `src\imu_bringup\config\imu_roles.json`。
 - **M4 ROS 接口已验收（2026-11-07）**：3 个包 imu_core/imu_hi12s2/imu_bringup 构建通过；/imu/{muzzle,base}/data_raw 各 **200.0 Hz**（σ 0.3 ms），单位已转 m/s²、rad/s。串口仍由 daemon 独占，ROS 节点只做 socket 订阅，录制全速 1 kHz 不受影响。
 - **M3 双路同步定案（2026-11-07，链路干净后重测）**：两颗刚性同装一臂，敲 X8 底座时 NCC 0.95、base 相对 muzzle **+0.21 ms**；敲腕部时 NCC 0.78、**+2.03 ms**。→ 差值随激励点变 0~2 ms，符合结构波沿臂传播（≈500 m/s），**属被测量的物理量**；电学/传输自身偏差 ≤0.5 ms（≤4° @19.7 Hz）→ **软件同步足够，不上 SYNC_IN**。低 NCC(<0.8) 时会给出 ±2~4 ms 假值，报时差必须同时报 NCC。
 - ~~M3 双路同步实测（2026-11-06）~~：共同激励（敲击+晃动）下 1 kHz 分辨率互相关 **NCC 0.999**，**base 比 muzzle 晚 2.35 ms**；两路设备钟相对主机斜率 −16.35 / −17.74 ppm（相对 ≈1.4 ppm）。空载对照 NCC 0.057，工具不瞎报。**含义**：2.35 ms = 手腕 19.7 Hz 周期（51 ms）的 16.6° 相位、比 1 kHz 帧周期大 2.35 帧——**做双端差分瞬态分析前必须处理这个偏置**（先测重复性：稳定则按固定偏置校正，不稳定则上 SYNC_IN）。⚠️ 23:45 修正：上述 6% 丢帧**实际由 USB-TTL 线接触不良引起**（线被拉扯；插紧后同 governor 下 62 s 双路 1000.05 fps、零 gap），主频只是未复现的次要嫌疑。跑实验前先查线与插头，再确认 `governor=performance`。

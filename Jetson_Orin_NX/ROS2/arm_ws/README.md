@@ -52,7 +52,7 @@ ros2 launch imu_bringup imu.launch.py        # ③ 要话题时再起
 ros2 topic hz /imu/muzzle/data_raw --window 100
 ```
 
-录制/导出/故障速查见 `IMU_HI12S2_MI1\AGENTS.md` §4「M5 交接」；人类用法见 `IMU_HI12S2_MI1\README.md`。
+录制、导出、故障速查和边界禁止见 `Jetson_Orin_NX\AGENTS.md`「IMU 外设」；器件与协议事实见 `IMU_HI12S2_MI1\AGENTS.md`。
 
 ## 安全须知（先读）
 
@@ -118,7 +118,7 @@ colcon build --packages-select <包名>
 | `ros2 topic echo` 收不到消息 | 加 `--qos-reliability reliable` |
 | `ros2 run 包名 节点名` 说 No executable found | 直接用命令名跑（`can_bridge`），这是 setuptools 新版装的路径差异 |
 | can0 打不开/报错 | 先 `ip -d link show can0` 看状态，ERROR-ACTIVE=正常；USB-CAN 没插好时拔插一下（热插拔自动恢复） |
-| IMU 没数据 / 角色不对 | 走 IMU 自己的文档：`IMU_HI12S2_MI1\AGENTS.md` §4「M5 交接」故障速查（先看 daemon 帧数涨不涨，再看是否 wedged） |
+| IMU 没数据 / 角色不对 | 走 `Jetson_Orin_NX\AGENTS.md`「IMU 外设」的故障速查（先看 daemon 帧数涨不涨，再看是否 wedged） |
 
 ---
 

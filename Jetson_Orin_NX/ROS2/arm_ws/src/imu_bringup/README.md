@@ -33,4 +33,7 @@ IMU 双路 ROS 2 的启动与参数包：只有 launch 与 yaml，没有业务�
 
 只改 config/imu.yaml：publish_rate_hz（默认 200，可到 1000）、socket_path、frame_prefix、协方差占位值。不要为了改频率去改源码。
 
+config/imu_roles.json 是花名册模板（UUID 到岗位的映射），部署时拷到 `~/.config/imu/imu_roles.json`；换件后按新 UUID 改模板再拷。
+
+
 录制始终是全速 1 kHz（在 daemon 里），publish_rate_hz 只影响话题。
