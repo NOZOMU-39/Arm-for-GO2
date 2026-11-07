@@ -57,6 +57,7 @@
 ## 开机自启与联网（2026-09-06 起）
 
 - **控制栈开机自启**：Jetson 开机自动拉起 can_bridge + tcp_gateway（界面主模式），等 USB-CAN 就绪后启动，无需手动开窗口
+- **IMU 采集不随开机自启**：要用时手动 `imu_daemon`（常驻不 close；放自启会让长录被重启掐断）。
 - **联网三档策略**：插网线（路由器）优先 → 没网线自动连电脑热点  → 都没网时桌面弹提醒
 - **查 IP/状态**：桌面终端敲 （界面连接 IP 以它为准，DHCP 会变）；部署详情见 
 
@@ -110,7 +111,21 @@ sudo stty -F /dev/ttyUSB0 921600 raw -echo && sudo timeout 2 cat /dev/ttyUSB0 | 
 
 # 🔍 深度参考（需要时再看）
 
-## ROS2 控制栈（进度 2026-09-06：六包全部完成）
+## 目录结构（Windows 侧这一份，2026-11-07）
+
+```
+Jetson_Orin_NX\
+├── README.md          # 人看：日常操作/开关机/CAN/串口/ROS
+├── AGENTS.md          # AI 看：事实与操作主文档（部署件/CAN 档案/约束/IMU 外设）
+├── deploy\            # 系统部署件源码（arm-stack.service / arm-ip / arm-net-watch + install.sh）
+└── ROS2\arm_ws\       # ROS2 工作区（与板子上 ~/ROS2/arm_ws 同名镜像）
+    ├── README.md      # 工作区总说明（包表/上手/目录树/常见问题）
+    └── src\           # 九个包：臂六包（arm_*）+ IMU 三包（imu_core/imu_hi12s2/imu_bringup）
+```
+
+> 板子上额外有：`~/imu_data/`（IMU 录制数据）、`~/imu_probe/`（daemon 日志、拓扑缓存、恢复与基线脚本）、`~/.config/imu/imu_roles.json`（花名册运行态）。这些是运行时产物，不入库。
+
+## ROS2 控制栈（2026-11-07：九包＝臂六包 + IMU 三包，全部完成）
 
 | 软件包 | 干什么 | 状态 |
 |---|---|---|
@@ -120,10 +135,15 @@ sudo stty -F /dev/ttyUSB0 921600 raw -echo && sudo timeout 2 cat /dev/ttyUSB0 | 
 | arm_controller | 控制核心（档案/轮询/安全限幅/设零服务/上电位置校正） | ✅ 完成（97 项单测 + 真机全路径） |
 | tcp_gateway | 界面 TCP 接入（仿 ESP32 协议，界面零改动） | ✅ 完成（真机键盘点动实测过） |
 | arm_bringup | 一键启动（界面主模式默认 / controller:=true 自主任） | ✅ 完成 |
+| **imu_core** | IMU 核心层（厂家无关：身份/花名册/录制/配额/导出/双路同步） | ✅ 完成（47 单测） |
+| **imu_hi12s2** | HIPNUC HI12S2 驱动 + 常驻 daemon + `imu_ctl` + ROS 节点 | ✅ 完成（双路 1000 fps、零丢帧） |
+| **imu_bringup** | IMU 一键启动（launch + 参数 yaml） | ✅ 完成（两话题各 200 Hz） |
 
 - 源码在 Windows 仓库 `Jetson_Orin_NX\ROS2\arm_ws\`（开发在 Windows 侧），本机 `~/ROS2/arm_ws` 是同步构建副本
 - 上电位置校正工具：`~/ROS2/arm_ws/src/arm_controller/tools/rest_calib.py`（用法见上文「掉电丢圈」节）
 - 架构决策与开发细节：见 `AI间交流\情报\03_通信与IMU.md`（Jetson 条目，AI 协作文档）
+- **IMU 与臂是两套入口**：臂用 `arm_bringup`；IMU 先起 `imu_daemon`（独占串口）再 `ros2 launch imu_bringup imu.launch.py`——两个 bringup 不通用
+- IMU 起停/录制/故障速查：`IMU_HI12S2_MI1\README.md`（人看）与同目录 `AGENTS.md`（AI 看）
 
 ## 资料索引
 
