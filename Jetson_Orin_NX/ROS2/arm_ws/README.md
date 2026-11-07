@@ -26,18 +26,18 @@
 | arm_controller | 控制核心（档案、轮询、安全限幅、设零、上电位置校正） | ✅ 完成（97 单测 + 真机全路径） |
 | tcp_gateway | 接 Windows 操作界面（公用前端入口，仿 ESP32 协议） | ✅ 完成（真机键盘点动实测） |
 | arm_bringup | 臂域一键启动（界面主模式 / controller:=true 自主任） | ✅ 完成 |
-| **imu_core** | IMU 核心层（厂家无关：身份/花名册/录制/配额/导出/双路同步） | ✅ 完成（47 单测） |
-| **imu_hi12s2** | HIPNUC HI12S2 驱动 + 常驻 daemon + 控制端 + ROS 节点 | ✅ 完成（双路 1000 fps 验收） |
-| **imu_bringup** | IMU 一键启动（launch + 参数 yaml） | ✅ 完成（两话题 200 Hz） |
+| imu_core | IMU 核心层（厂家无关：身份/花名册/录制/配额/导出/双路同步） | ✅ 完成（47 单测） |
+| imu_hi12s2 | HIPNUC HI12S2 驱动 + 常驻 daemon + 控制端 + ROS 节点 | ✅ 完成（双路 1000 fps 验收） |
+| imu_bringup | IMU 一键启动（launch + 参数 yaml） | ✅ 完成（两话题 200 Hz） |
 
-> ⚠️ **两个 bringup 不要混**：`arm_bringup` 管臂（电机/CAN），`imu_bringup` 只管 IMU；IMU 的串口由 `imu_daemon` 独占，**必须先起 daemon 再 launch**。
+> 两个 bringup 不要混：arm_bringup 管臂（电机与 CAN），imu_bringup 只管 IMU；IMU 的串口由 imu_daemon 独占，必须先起 daemon 再 launch。
 
 ## 它管什么、不管什么（地界，2026-09-05 定）
 
 这套软件 = **臂本体（脉塔电机）控制栈**，只管狗背上的机械臂。看懂三条边界就不会迷路：
 
-1. **命名规律**：`arm_` 开头的包 = 臂电机专用；IMU/摄像头/手柄等外设**各有各的包**（如 `imu_hi12s2`；类型在前、型号在后），不混进来——各设备协议随设备走，`arm_protocol` 只翻译脉塔电机协议；
-2. **Windows 操作界面是"公用前端"**：它以后要看电机、IMU 曲线、摄像头画面……入口统一走 `tcp_gateway`（三期才接外设；视频走独立流，实验高频数据不出 Jetson，前端只看降频监控）；
+1. 命名规律：`arm_` 开头的包 = 臂电机专用；IMU/摄像头/手柄等外设各有各的包（如 `imu_hi12s2`；类型在前、型号在后），不混进来——各设备协议随设备走，`arm_protocol` 只翻译脉塔电机协议；
+2. Windows 操作界面是"公用前端"：它以后要看电机、IMU 曲线、摄像头画面……入口统一走 `tcp_gateway`（三期才接外设；视频走独立流，实验高频数据不出 Jetson，前端只看降频监控）；
 3. **一个时刻只有一主**：Windows 界面和 Jetson 软件谁连总线，谁就是唯一主人——别两个控制端同时开（见下方安全须知）。
 
 ## IMU 部分怎么跑（2026-11-07 加，两句话）
