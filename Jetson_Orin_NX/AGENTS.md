@@ -87,8 +87,18 @@
 - V3 相位跟踪/限幅判定（v3TrackOf/v3PosDual/limitBlock）归 arm_controller 轮移植（见界面测试文件）；电机闭环运动验证按 SOP 待 controller 阶段
 - **✅ 已完成（2026-09-05，0x9D 教训派生）**：arm_protocol 解析分支**逐分支盘点**（黄金向量只保证"两实现一致"，不保证"实现正确"；已对照 V3.9/V4.4 手册原文 + 真机帧库复核，结果见情报 05）
 
+## IMU 外设（2026-11-07 起，细节在 IMU 领域文档）
+
+- **代码**：`~/ROS2/arm_ws/src/imu_core`（厂家无关）/ `imu_hi12s2`（本型号）/ `imu_bringup`（launch+参数）。真源是 Windows 仓库同路径，**先改 Windows 再 scp**，别在 Jetson 上直接改。
+- **运行**：`imu_daemon` 常驻、独占两路 UART 921600/1000 Hz；`imu_ctl` 查状态/录制/导出/配额；`imu_ros_node` 由 `ros2 launch imu_bringup imu.launch.py` 起，只订阅 daemon，不开串口。
+- **启动顺序**：daemon → ROS 节点。反了节点会每 2 s 重试，daemon 起来自动接上。
+- **禁止**：①任何工具自己 open `/dev/ttyUSB*`；②reset CH340 芯片本身（会把设备整条打下总线）；③用 ttyUSB 编号或 by-path 当身份。
+- **死锁恢复**（hub-first、零 open）：`echo 1 | sudo -S python3 ~/imu_probe/baseline/ch340_recover.py`；HUB 换口后补 `--cache-topology` 刷新拓扑缓存。
+- **拔插后**：daemon 会「假活」（报 streaming 但帧数不涨）→ 一律重启 daemon。
+- 完整命令表、文件地图、故障速查：`IMU_HI12S2_MI1\AGENTS.md` §4「M5 交接」。
+
 ## 日志与验证
 
 - 操作监控：用户桌面「查看Claude操作」→ tmux ops 会话
 - 内核/系统日志：`journalctl`（sudo）；CAN 错误看 `ip -d link show can0` 的 berr-counter
-- 串口读 IMU：`sudo stty -F /dev/ttyUSB0 921600 raw -echo && sudo timeout 2 cat /dev/ttyUSB0 | xxd | head`
+- 串口读 IMU：**不要**直接 `stty`/`cat /dev/ttyUSB0`（会与 daemon 抢端口并可能触发死锁）→ 用 `imu_ctl status` 看帧数、`imu_ctl dump --last 30` 取数据；健康检查用 `python3 ~/imu_probe/baseline/baseline_run.py --duration 30`（需先停 daemon）

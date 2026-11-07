@@ -7,7 +7,7 @@
 - 任务：双端 IMU 测量链 = HIPNUC 精浦 HI12S2-MI1-000 ×2（枪口端＋基座端），服务论文「后坐扰动抑制」——枪口角/角速度测量 + Jetson 统一时间戳测量链（论文侧叫「测量链 P3」，通过门＝同一事件多通道可靠关联、可复现）。
 - 硬件事实：**S2 型号 = IMU/VRU，无磁力计**（规格书型号表实锤；S3 才有磁力计/AHRS）。只能用 6 轴模式：yaw 上电归零、相对航向。这不可惜——手册明示室内/机器人/电机磁场环境慎用 9 轴，本场景全是电机，6DoF 选型正确（2026-08-16 用户确认）。
 - 接口：UART（0x91 二进制，**921600 波特实测 1kHz 全量达成**）＋ CAN（CANopen/J1939；**路线停用，2026-11-06 用户定，只留资料**）＋ 外部 SYNC 触发（800µs）。
-- 外设状态（2026-11-06）：双 HI12S2 均在 Jetson 上收流；30 min 长测双路 1000 fps；CAN 不走（路线停用）。
+- 外设状态（2026-11-07）：**M0–M5 全部完成**——双路 1000 fps 常态化采集、身份按 UUID、录制/配额/导出、ROS 2 两话题 200 Hz、交接文档齐备；IMU 只走 UART（CAN 路线停用）。**未做**：P3 标定与坐标系定案、数据回传 Windows。
 - 部署形态：双 CH340（第三方 USB-TTL，非官方 CP2104）直插或经 HUB 均可；按 UUID 派角色（见 2.7）。
 - 工具（2026-11-06 起）：`imu_identify`（认设备/派岗位/写花名册）、`motion_probe`（分秒运动统计，现场核验用）——都在 `imu_hi12s2` 包里，见包 README。
 - 驱动代码（2026-11-06 起）：`Jetson_Orin_NX\ROS2\arm_ws\src\imu_core`（厂商无关：身份/花名册/时间戳契约/质量位/驱动抽象）＋ `imu_hi12s2`（本型号：串口/0x91/配置/UUID 识别 CLI `imu_identify`）。**单 workspace，不建第二个 ws**；用法见两包 README。
@@ -16,6 +16,7 @@
 IMU_HI12S2_MI1\
 ├── README.md          # 人类说明书(本文档同目录)
 ├── AGENTS.md          # 本文件（AI 对接）
+├── config\            # 花名册模板 imu_roles.json（UUID→岗位），部署到 ~/.config/imu/
 ├── HI12_SDK\          # 官方 SDK（开源，GitHub hipnuc/products）
 │   ├── drivers\       #   解码库：hipnuc_dec(0x91/0x81/0x83)、canopen_parser、hipnuc_j1939_parser
 │   ├── examples\C\          #   串口 Linux CLI：hihost
@@ -23,8 +24,10 @@ IMU_HI12S2_MI1\
 │   ├── examples\CAN\dbc\    #   CANopen.dbc / J1939.dbc + ini（分析仪可直接导入）
 │   └── usb_uart_drivers\    #   CP210x 驱动（win/linux）——官方评估用 CP2104，非 CH340
 └── tools\
-    ├── uart_recorder\       #   Windows 采集器 + 分析器（09-03 基线用）
-    └── imu_dt.py            #   帧到达间隔分析器（stdlib，验证 921600 收流完整性/丢帧形态）
+    ├── baseline\      #   ch340_recover.py（hub-first 恢复）/ baseline_run.py（30 s 健康长测）/ hi12_link.py
+    ├── ttydiag.py     #   串口底层诊断（应急，它会独占串口）
+    ├── imu_dt.py      #   帧到达间隔分析器（stdlib，验证 921600 收流完整性/丢帧形态）
+    └── uart_recorder\ #   Windows 采集器 + 分析器（09-03 基线用）
 ```
 
 ## 2. 协议与关键结论（已查证，勿再推翻）
@@ -102,7 +105,7 @@ IMU_HI12S2_MI1\
 
 四层（对论文侧「测量链 P3」）：P1 驱动解析（读出正确数据）→ P2 同步与时间戳（核心难点）→ P3 标定与基线（静噪/Allan/零偏/坐标系标定文件）→ P4 落盘与呈现（原始只读保存＋元数据＋可回放；交互界面 V1.0 设备面板 SIDEBAR_MODULES/DEVICE_TABS 已预留 IMU 占位）。
 
-- 当前阶段：四层路线的 **P1（驱动解析）完成**；工程实施 **M0、M1、M2 已完成，下一步 M3**。M1 四类插拔场景实测通过（详见 §2.7）；M2 常驻采集栈已验收（2 h 双路各 7,209,6xx 帧、1000.02 fps、`sys_time` 零跳变、CRC 0、880 MiB）。四层里的 P2 时间戳同步、P3 标定/坐标仍待做（分别落在 M3、M2 之后）；CAN 路线停用。
+- 当前阶段：四层路线的 **P1（驱动解析）完成**；工程实施 **M0–M5 全部完成（2026-11-07）**——M1 四类插拔场景、M2 常驻采集 2 h、M3 双路同步定案（电学偏差 ≤0.5 ms，不上硬件同步线）、M4 ROS 200 Hz、M5 交接文档（见本节末尾）。四层里 **P2 时间戳同步已随 M3 完成**；**P3 标定与坐标系定案仍未做**（等静态基线＋装夹姿态数据）。CAN 路线停用。
 - 开发模式（2026-09-03 共识方向）：**代码源 Windows（git 唯一根）→ 同步到 Jetson 跑**（Remote-SSH 既定工作流；can0 已 1Mbps 开机自启）；UART/CHCenter 是 Windows 评估通道。Jetson 上临时文件放 /tmp/claude/ 用完即删。**传文件细节（2026-09-08 补）：/tmp/claude root 属主+重启即清空（含目录）——scp 到 ~/ 中转再 `echo "1" | sudo -S mv`，勿直传；重启后先 `sudo mkdir -p /tmp/claude`；sudo 一律 -S 喂密码勿裸 sudo**。
 - 协作姿势：用户当实验员、AI 远程读数据；CHCenter 界面操作让用户截图 → vision.js 识图再指导。
 - 数据面方向性理解（**待用户确认，未定案**）：枪口端＝欧拉/四元数＋陀螺 1kHz 高保真（论文指标：枪口角误差/角速度峰值/恢复时间）；基座端＝陀螺为主（yaw 扰动前馈）；加计配角（后坐力激励校核/动量法）；欧拉与四元数冗余，可省一路换帧预算。
@@ -114,11 +117,11 @@ IMU_HI12S2_MI1\
 | 里程碑 | 内容 | 验收 |
 |---|---|---|
 | **M0** 基线固化 | 把一次性验证变成可重跑脚本（`tools\baseline\`） | 双路 30 min：≥999.5 fps、`sys_time` 步长全 1 ms、CRC 0 —— **已完成（2026-11-06）** |
-| **M1** 抽象层与身份 | `imu_core`（厂商无关：身份/花名册/时间戳/缓冲/落盘/发布）＋ `imu_hi12s2`（串口、0x91、配置、恢复）＋ 动臂判别 | 换插口／换插拔顺序／单插／全拔重插，角色全对；未登记设备照样出数、只报 WARN |
+| **M1** 抽象层与身份 | `imu_core`（厂商无关：身份/花名册/时间戳/缓冲/落盘/发布）＋ `imu_hi12s2`（串口、0x91、配置、恢复）＋ 动臂判别 | 换插口／换插拔顺序／单插／全拔重插，角色全对；未登记设备照样出数、只报 WARN  —— **已完成（2026-11-06）** |
 | **M2** 采集与持久化 | 常驻采集、内存环形缓冲 60 s、按需录制、2 GB 配额、导出 | 2 h 录制不掉帧；配额只删最老非保护文件；导出可独立回放校验 —— **已完成（2026-11-06）** |
-| **M3** 双路同步与质量门 | 两路相对漂移实测；质量标志（饱和位/静止位） | 给出相对漂移数字，判是否需硬件同步线 |
+| **M3** 双路同步与质量门 | 两路相对漂移实测；质量标志（饱和位/静止位） | 给出相对漂移数字，判是否需硬件同步线  —— **已完成（2026-11-07）** |
 | **M4** ROS 接口 | 驱动包 `imu_hi12s2` 落 `~/ROS2/arm_ws`（**单 workspace，不新建 imu_ws**） | `ros2 topic hz` 稳定；录制全速、发布可降频（默认 200 Hz）—— **已完成（2026-11-07）** |
-| **M5** 交接文档 | 本文件＋README 补全到「别人照文档能独立跑」 | 新对话照着能起、能查故障 |
+| **M5** 交接文档 | 本文件＋README 补全到「别人照文档能独立跑」 | 新对话照着能起、能查故障  —— **已完成（2026-11-07）** |
 
 **四项架构决策（2026-11-06 用户定）**
 
@@ -138,6 +141,72 @@ IMU_HI12S2_MI1\
 - **参数**全在 `imu_bringup\config\imu.yaml`（`publish_rate_hz`、`socket_path`、`frame_prefix`、协方差占位）。launch：`ros2 launch imu_bringup imu.launch.py`。
 - **构建**：`colcon build --packages-select imu_core imu_hi12s2 imu_bringup`；`setup.py` 已注册 `imu_daemon` / `imu_ctl` / `imu_ros_node` 三个入口。
 - **daemon 看门狗**：某路 10 s 无新帧即 log WARN 并在 `status` 里标 `stalled`（针对 USB 重枚举后「假活」）。
+
+### M5 交接：从零把整套跑起来（2026-11-07，验收＝下面的命令能直接抄）
+
+**前置**：Jetson Orin NX（`nvidia@192.168.31.114`，sudo 密码 `1`）。代码在 `~/ROS2/arm_ws/src` 的 `imu_core` / `imu_hi12s2` / `imu_bringup` 三包；**真源是同路径的 Windows 仓库**，改了先改 Windows 再 scp。
+
+**① 起采集（串口唯一主人，必须第一个起）**
+```bash
+source /opt/ros/humble/setup.bash && source ~/ROS2/arm_ws/install/setup.bash
+imu_daemon          # 等价 python3 -m imu_hi12s2.daemon；单进程常驻、只 open 一次不 close
+```
+判据：日志出现 `岗位 base <- /dev/ttyUSBx` 与 `采集循环启动（select 单线程）`；`imu_ctl status` 两路 `streaming`、`crc_bad=0`。
+
+**② 常用操作（`--json` 这类全局参数要写在子命令前面）**
+
+| 目的 | 命令 |
+|---|---|
+| 看状态/帧数/质量位 | `imu_ctl status` |
+| 开始录制 | `imu_ctl record start --tag 实验名` |
+| 停止录制 | `imu_ctl record stop` |
+| 倒带最近 30 s 落盘 | `imu_ctl dump --last 30 --tag 补录` |
+| 列出录制 | `imu_ctl sessions` |
+| 保护某次录制不被配额删 | `imu_ctl keep <目录名>` |
+| 立刻执行配额 | `imu_ctl quota` |
+| 拔插后重新扫口 | `imu_ctl rescan` |
+| 退出 daemon | `imu_ctl shutdown` |
+
+**③ 起 ROS（可选；daemon 没起时节点会每 2 s 重试）**
+```bash
+ros2 launch imu_bringup imu.launch.py
+ros2 topic hz /imu/muzzle/data_raw --window 100   # 不加 --window 默认窗口 10000，要等很久才打印
+```
+
+**④ 导出与自检**
+```bash
+python3 -c "from imu_core.exporter import export_csv, verify; d='/home/nvidia/imu_data/<目录>'; print(verify(d,'muzzle')); export_csv(d,'muzzle','/tmp/muzzle.csv')"
+python3 -m imu_core.sync <目录> --scan          # 双路时差：先扫窗再精算，必须同时看 NCC
+```
+
+**⑤ 文件地图**
+
+| 东西 | 路径 |
+|---|---|
+| 代码（部署副本） | `~/ROS2/arm_ws/src/imu_{core,hi12s2,bringup}` |
+| 花名册（运行态） | `~/.config/imu/imu_roles.json`；模板 `IMU_HI12S2_MI1\config\imu_roles.json` |
+| 录制数据 | `~/imu_data/<UTC>_<tag>/`，默认 2 GB 配额 |
+| daemon 日志 | `~/imu_probe/daemon.log` |
+| 拓扑缓存 | `~/imu_probe/topology.json`（HUB 换口后 `--cache-topology` 刷新） |
+| 恢复工具 | `~/imu_probe/baseline/ch340_recover.py`；真源 `IMU_HI12S2_MI1\tools\baseline\` |
+| 基线长测脚本 | `~/imu_probe/baseline/baseline_run.py`（跑 30 s 即可验健康） |
+
+**⑥ 故障速查（症状 → 根因 → 处置）**
+
+| 症状 | 根因 | 处置 |
+|---|---|---|
+| `status` 说 streaming 但帧数不涨 | USB 重枚举，daemon 还握着死口（曾空转 12 h） | 重启 daemon；**凡拔插过一律重启** |
+| 角色 `unassigned` + WARN | 花名册里没有这个 UUID（换件/新设备） | `imu_identify --bind uuid:<UUID>=muzzle`（base 同理） |
+| open 报 `[Errno 5] Input/output error` 或 open 超时 | CH340 wedged | `echo 1 | sudo -S python3 ~/imu_probe/baseline/ch340_recover.py` |
+| 某一路 937~940 fps、`sys_time` 每 16 帧缺 1，CRC 仍 0 | 线材接触不良或 HUB 口坏 | 换线/换口；**别先怀疑主频** |
+| 两路都 0 帧但 open 正常 | 0x91 输出被静音（查询/探测后没恢复） | 重发 `LOG HI91 ONTIME 0.001`，或重启 daemon |
+| ROS 话题没数据 | daemon 没起 / socket 路径不符 | 先 `imu_ctl status`，再查 `imu.yaml` 的 `socket_path` |
+| `ros2 topic hz` 长时间不打印 | 默认窗口 10000 | 加 `--window 100` |
+
+**⑦ 交接时必说的三句**
+1. 串口只能由 daemon 独占——**任何工具都不要自己 open `/dev/ttyUSB*`**（会触发死锁、还会抢端口）。
+2. 帧级时间基准是 `t_rx_ns`（`CLOCK_MONOTONIC` 接收时刻），**不要用帧内 `system_time`**（u32 ms、24 h 回绕）。
+3. 报时差/相位必须同时报 **NCC 与激励位置**；NCC<0.8 时互相关峰不可信，会给出 ±2~4 ms 假值。
 
 ### M3 双路同步结论（2026-11-07 定案）
 - **链路干净**：换掉坏 HUB 口后，两路 130.37 s 各 **130,390 帧、1000.15/1000.13 fps、`sys_time` 零缺帧、CRC 0**。
@@ -169,13 +238,14 @@ IMU_HI12S2_MI1\
 1. ~~静态基线第一份数据~~（2026-09-03 完成，见上）
 2. 动态语义验证：手持晃动/翻转确认各轴输出与 URFR 024 默认对应关系（快检，~2 分钟）
 3. 安装坐标系定案：基座端已定（X8 定子侧）；枪口端机械装法 → 选 URFR 码（等枪座/结构定位）
-4. CHCenter 配置项截图归档（安装方向/坐标系/输出勾选在哪）
+4. ~~CHCenter 配置项截图归档~~（归入后续第 9 条）
 
 后续（不依赖 CAN）：
-5. P2 时间戳同步：接收端时钟、双路对齐、与 Jetson 统一时基
-6. P3 标定：静态/动态噪声、Allan、零偏、URFR 安装坐标定案
-7. UUID→角色花名册落到配置（换 IMU 不改代码）
-8. 上电装法/参考位 SOP 固化（基座定子侧、y 轴对齐、z 向上）
+5. ~~P2 时间戳同步~~（M3 完成，见上）
+6. **P3 标定**：静态零偏/噪声/Allan 方差、温漂、跨天重复性——**工具未写、数据未采**（需用户配合静止采 10 min）
+7. ~~UUID→角色花名册落到配置~~（M1 完成）
+8. **坐标系定案**：base 已固定到 X8 定子侧，但花名册仍是「临时判定」→ 需摆已知姿态复验并定 URFR 码；枪口端等枪座结构
+9. **数据回传**：`~/imu_data` 只有「超限删最老」，没有回 Windows 的通道（单点风险，待用户决定是否做）
 
 ## 6. 文档分工
 
