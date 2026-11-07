@@ -26,6 +26,7 @@ from imu_core import record as record_mod
 from imu_core.registry import assign_roles
 from imu_core.ring import MultiRing
 from imu_core.roster import Roster, ROLE_UNASSIGNED
+from imu_core.sysinfo import usb_port_of
 
 from .driver import Hi12s2Driver
 
@@ -41,6 +42,9 @@ DEFAULTS = {
     "min_age_s": 600,
     "select_timeout": 0.5,
     "reconnect_s": 5.0,
+    "stall_s": 3.0,          # 超过这么久没有新帧就判掉线并自动重连（1 kHz 下 3 s = 3000 帧）
+    "open_timeout_s": 4.0,   # open 在楔死的 CH340 上会永久挂起，超时即放弃并转人工
+    "reconnect_backoff_max_s": 30.0,
 }
 
 
@@ -127,6 +131,9 @@ class DeviceWorker(object):
         self.last_data_ts = time.time()   # 帧数不动就报警（USB 重枚举后 daemon 曾假活 12h）
         self.stalled = False
         self.reconnecting = False
+        self.hung = False                 # open 挂起（楔死）：停止自动重连，等人工恢复
+        self.usb_port = None              # USB 物理口，重枚举后靠它找回同一个口
+        self.uuid = None                  # 这台设备的 UUID，重连时用来确认"还是它"
         # 质量门（M3）：状态位每 50 帧抽样一次——饱和是秒级慢变量，
         # 每帧解析会给 1 kHz 主循环白加开销（M2 已证明这点开销足以掉帧）。
         self.q_sat_acc = 0
@@ -141,6 +148,11 @@ class DeviceWorker(object):
         self.driver.start_stream(self.cfg["rate_hz"])
         self.state = "streaming"
         self.last_error = ""
+        self.usb_port = usb_port_of(self.dev)
+        self.uuid = self.identity.key if self.identity is not None else None
+        self.last_data_ts = time.time()
+        self.stalled = False
+        self.hung = False
         return True
 
     def sample_quality(self, status):
@@ -164,6 +176,10 @@ class DeviceWorker(object):
             "frames": self.frames,
             "reconnects": self.reconnects,
             "last_error": self.last_error,
+            "usb_port": self.usb_port or "",
+            "stalled": self.stalled,
+            "hung": self.hung,
+            "idle_s": round(time.time() - self.last_data_ts, 2),
             "driver": self.driver.stats(),
             "quality": {
                 "sampled": self.q_sampled,
@@ -237,21 +253,132 @@ class Daemon(object):
             self.log("岗位 %s <- %s" % (w.role, w.dev))
         return result
 
-    def reconnect_loop(self, w):
-        """后台重连一路设备；成功后把它交回 select 循环。"""
-        while not self._stop.is_set():
-            time.sleep(self.cfg["reconnect_s"])
+    def _candidates_for(self, w):
+        """重连候选口：先试这台原来所在的 USB 物理口，再扫其它没被别的 worker 占着的口。
+
+        为什么先按物理口找：USB 重新枚举后 ttyUSB 编号会变（实测一次掉线就从
+        ttyUSB0 变成 ttyUSB2），按路径重试永远打在空处。物理口通常不变，先试它代价最低。
+        """
+        owned = set()
+        for other in self.workers:
+            if other is not w and other.state == "streaming" and other.dev:
+                owned.add(os.path.realpath(other.dev))
+        found = []
+        if w.usb_port:
+            for dev in self.scan():
+                if usb_port_of(dev) == w.usb_port and dev not in found:
+                    found.append(dev)
+        for dev in self.scan():
+            if dev in found:
+                continue
+            if os.path.realpath(dev) in owned:      # 别去抢另一路健康的设备
+                continue
+            found.append(dev)
+        if w.dev and w.dev not in found and os.path.exists(w.dev):
+            found.append(w.dev)
+        return found
+
+    def _try_open(self, dev):
+        """带超时地打开一个口；返回 {'drv','ident'} / {'err'} / {'hung': True}。
+
+        open 在楔死的 CH340 上会**永久挂起**（M0 复测过，60 s+ 不返回），
+        所以必须放进线程里 join(timeout)：超时就判挂起、停止自动重连、转人工。
+        代价是可能漏掉一个线程，但只会漏一次（挂起后本进程不再碰这个设备）。
+        """
+        box = {}
+
+        def run():
             try:
-                w.driver = Hi12s2Driver(w.dev, baud=self.cfg["baud"], rate_hz=self.cfg["rate_hz"])
-                w.open_and_identify()
+                drv = Hi12s2Driver(dev, baud=self.cfg["baud"], rate_hz=self.cfg["rate_hz"])
+                drv.open()
+                ident = drv.identify()
+                drv.start_stream(self.cfg["rate_hz"])
+                box["drv"] = drv
+                box["ident"] = ident
+            except BaseException as exc:            # noqa: BLE001 —— 线程里什么都不能漏
+                box["err"] = "%s: %s" % (type(exc).__name__, exc)
+
+        th = threading.Thread(target=run, daemon=True, name="open-%s" % os.path.basename(dev))
+        th.start()
+        th.join(self.cfg["open_timeout_s"])
+        if th.is_alive():
+            return {"hung": True}
+        if "err" in box:
+            return {"err": box["err"]}
+        return {"drv": box["drv"], "ident": box["ident"]}
+
+    def reconnect_loop(self, w):
+        """后台把一路掉线的设备找回来，成功后交回 select 循环。
+
+        判据：**UUID 必须与原来那台一致**（拿不到 UUID 的设备不认领，避免两路互相顶替）。
+        重连不影响录制：录制按岗位写文件，岗位不变，帧直接续写同一个 bin。
+        """
+        delay = self.cfg["reconnect_s"]
+        while not self._stop.is_set():
+            for dev in self._candidates_for(w):
+                if self._stop.is_set():
+                    break
+                if not os.path.exists(dev):
+                    continue
+                box = self._try_open(dev)
+                if box.get("hung"):
+                    w.hung = True
+                    w.last_error = "打开 %s 挂起，疑似 CH340 楔死" % dev
+                    w.reconnecting = False
+                    self.log("WARN 打开 %s 超时 %.0f s：疑似 CH340 楔死，"
+                             "停止自动重连。跑 ch340_recover.py 恢复后执行 imu_ctl rescan"
+                             % (dev, self.cfg["open_timeout_s"]))
+                    return
+                if "err" in box:
+                    w.last_error = box["err"]
+                    continue
+                ident = box["ident"]
+                if w.uuid and getattr(ident, "key", None) != w.uuid:
+                    # 开到了另一台：立刻关掉，别占着别人的口
+                    try:
+                        box["drv"].close()
+                    except Exception:               # noqa: BLE001
+                        pass
+                    continue
+                old = w.driver
+                w.driver = box["drv"]
+                w.identity = ident
+                w.uuid = getattr(ident, "key", None) or w.uuid
+                w.dev = dev
+                w.usb_port = usb_port_of(dev)
+                w.state = "streaming"
+                w.stalled = False
+                w.hung = False
                 w.reconnects += 1
+                w.last_data_ts = time.time()
+                w.last_error = ""
                 w.reconnecting = False
-                self.log("设备 %s 已重连（第 %d 次）" % (w.dev, w.reconnects))
+                self.log("设备已重连（第 %d 次）：%s -> %s，UUID %s"
+                         % (w.reconnects, dev, w.role, w.uuid))
                 self.refresh_roles()
+                # 旧句柄异步关掉：close 在个别情况下也会卡，不能让它拖住重连线程
+                threading.Thread(target=lambda d=old: self._quiet_close(d),
+                                 daemon=True).start()
                 return
-            except (OSError, IOError) as exc:
-                w.last_error = "%s: %s" % (type(exc).__name__, exc)
+            time.sleep(delay)
+            delay = min(delay * 1.5, self.cfg["reconnect_backoff_max_s"])
         w.reconnecting = False
+
+    @staticmethod
+    def _quiet_close(driver):
+        try:
+            driver.close()
+        except Exception:                           # noqa: BLE001
+            pass
+
+    def _start_reconnect(self, w, reason):
+        w.state = "down"
+        w.stalled = True
+        w.last_error = reason
+        w.reconnecting = True
+        self.log("WARN 设备 %s（%s）%s：开始自动重连（按 UUID 找回）" % (w.dev, w.role, reason))
+        threading.Thread(target=self.reconnect_loop, args=(w,), daemon=True,
+                         name="reconnect-%s" % os.path.basename(w.dev)).start()
 
     # ---- 数据面
 
@@ -283,11 +410,17 @@ class Daemon(object):
                 continue
             now = time.time()
             for w in list(self.workers):
-                if w.state == "streaming" and now - w.last_data_ts > 10.0 and not w.stalled:
-                    w.stalled = True
-                    self.log("WARN 设备 %s（%s）已 %.0f s 没有新帧：可能 USB 重新枚举/"
-                             "设备掉线。跑 imu_ctl status 看 frames 是否停滞"
-                             % (w.dev, w.role, now - w.last_data_ts))
+                if w.state != "streaming" or w.reconnecting:
+                    continue
+                idle = now - w.last_data_ts
+                # 两种情况都算掉线：
+                #  ① 设备节点消失（USB 重新枚举；实测掉线后 ttyUSB0 会变成 ttyUSB2）
+                #  ② 节点还在但 3 s 没有新帧（fd 死掉时 select 仍返回可读、读回 0 字节，
+                #     2026-11-07 就是这样「假活」的：状态一直 streaming、帧数原地不动）
+                if not os.path.exists(w.dev):
+                    self._start_reconnect(w, "设备节点已消失")
+                elif idle > self.cfg["stall_s"]:
+                    self._start_reconnect(w, "%.1f s 无新帧" % idle)
             for fd in ready:
                 w = fds.get(fd)
                 if w is None:
@@ -295,14 +428,9 @@ class Daemon(object):
                 try:
                     recs = w.driver.read_records()
                 except (OSError, IOError) as exc:
-                    w.state = "down"
-                    w.last_error = "%s: %s" % (type(exc).__name__, exc)
-                    self.log("设备 %s 读失败（%s），后台重连；恢复不了就手动跑 "
-                             "ch340_recover.py" % (w.dev, w.last_error))
                     if not w.reconnecting:
-                        w.reconnecting = True
-                        threading.Thread(target=self.reconnect_loop, args=(w,),
-                                         daemon=True, name="reconnect-%s" % w.dev).start()
+                        self._start_reconnect(w, "读失败 %s: %s"
+                                              % (type(exc).__name__, exc))
                     continue
                 except Exception as exc:
                     w.last_error = "%s: %s" % (type(exc).__name__, exc)
@@ -449,6 +577,13 @@ class Daemon(object):
         if cmd == "quota":
             return {"ok": True, "removed": self.maybe_quota()}
         if cmd == "rescan":
+            # 人工恢复（ch340_recover.py）之后调它：清挂起标志、把掉线的几路重新拉起来
+            for w in list(self.workers):
+                w.hung = False
+                if w.state != "streaming" and not w.reconnecting:
+                    self._start_reconnect(w, "人工 rescan")
+            if not self.workers:
+                self.start_devices()
             self.refresh_roles()
             return {"ok": True, "devices": [w.info() for w in self.workers]}
         if cmd == "subscribe":
