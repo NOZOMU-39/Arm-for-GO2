@@ -117,7 +117,7 @@ IMU_HI12S2_MI1\
 | **M1** 抽象层与身份 | `imu_core`（厂商无关：身份/花名册/时间戳/缓冲/落盘/发布）＋ `imu_hi12s2`（串口、0x91、配置、恢复）＋ 动臂判别 | 换插口／换插拔顺序／单插／全拔重插，角色全对；未登记设备照样出数、只报 WARN |
 | **M2** 采集与持久化 | 常驻采集、内存环形缓冲 60 s、按需录制、2 GB 配额、导出 | 2 h 录制不掉帧；配额只删最老非保护文件；导出可独立回放校验 —— **已完成（2026-11-06）** |
 | **M3** 双路同步与质量门 | 两路相对漂移实测；质量标志（饱和位/静止位） | 给出相对漂移数字，判是否需硬件同步线 |
-| **M4** ROS 接口 | 驱动包 `imu_hi12s2` 落 `~/ROS2/arm_ws`（**单 workspace，不新建 imu_ws**） | `ros2 topic hz` 稳定；录制全速、发布可降频（默认 200 Hz） |
+| **M4** ROS 接口 | 驱动包 `imu_hi12s2` 落 `~/ROS2/arm_ws`（**单 workspace，不新建 imu_ws**） | `ros2 topic hz` 稳定；录制全速、发布可降频（默认 200 Hz）—— **已完成（2026-11-07）** |
 | **M5** 交接文档 | 本文件＋README 补全到「别人照文档能独立跑」 | 新对话照着能起、能查故障 |
 
 **四项架构决策（2026-11-06 用户定）**
@@ -128,6 +128,16 @@ IMU_HI12S2_MI1\
 4. **存储分两种场景**：实时采集（做控制解算）用完即弃、不落盘；实验录制按需采、**默认关闭**，IMU 侧 2 GB 配额、超限删最老非保护文件，跨子系统总配额只留接口不实现。
 
 **明确不做**：标定与坐标系定案、实验方案与判据、前端 UI 与实时曲线、控制环实时性保证、GO2 lowstate、CAN 通路、跨子系统配额管理器。
+
+### M4 ROS 接口（2026-11-07 验收通过）
+- **架构**：串口由 `imu_daemon` 独占；`imu_ros_node` 只是 daemon 控制 socket 的**订阅者**（`{"cmd":"subscribe"}` 之后该连接变成二进制流：每帧 1 字节角色号 0=muzzle/1=base + 64 B 记录）。**节点不开串口**，录制与发布看同一份数据。
+- **话题**：`/imu/muzzle/data_raw`、`/imu/base/data_raw`，`sensor_msgs/msg/Imu`；frame_id `imu_muzzle_link` / `imu_base_link`。
+- **实测**：`ros2 topic hz` 稳定 **200.03~200.15 Hz**（min 0.004 / max 0.006 / σ 0.0003 s）；自写订阅器 6 s 计数 muzzle 199.9 Hz、base 200.1 Hz、平均间隔 4.999 ms。
+- **单位**：文件存 g 与 deg/s，话题里转成 **m/s² 与 rad/s**；静止实测 `|a| = 9.784 m/s²`（应≈9.81，差 0.3% 属安装倾角与加计零偏）。
+- **时间戳**：`t_rx_ns`（CLOCK_MONOTONIC）+ 启动时测定的 wall/mono 偏移 → `header.stamp`；**不用帧内 system_time**。
+- **参数**全在 `imu_bringup\config\imu.yaml`（`publish_rate_hz`、`socket_path`、`frame_prefix`、协方差占位）。launch：`ros2 launch imu_bringup imu.launch.py`。
+- **构建**：`colcon build --packages-select imu_core imu_hi12s2 imu_bringup`；`setup.py` 已注册 `imu_daemon` / `imu_ctl` / `imu_ros_node` 三个入口。
+- **daemon 看门狗**：某路 10 s 无新帧即 log WARN 并在 `status` 里标 `stalled`（针对 USB 重枚举后「假活」）。
 
 ### M3 双路同步结论（2026-11-07 定案）
 - **链路干净**：换掉坏 HUB 口后，两路 130.37 s 各 **130,390 帧、1000.15/1000.13 fps、`sys_time` 零缺帧、CRC 0**。

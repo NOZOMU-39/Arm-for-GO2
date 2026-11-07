@@ -19,5 +19,8 @@ setup(
     tests_require=["pytest"],
     entry_points={"console_scripts": [
         "imu_identify = imu_hi12s2.identify_cli:main",
+        "imu_daemon = imu_hi12s2.daemon:main",
+        "imu_ctl = imu_hi12s2.ctl:main",
+        "imu_ros_node = imu_hi12s2.ros_node:main",
     ]},
 )

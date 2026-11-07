@@ -1,0 +1,13 @@
+# IMU 双路 ROS 2 参数（改这里不用碰代码）
+imu_ros_node:
+  ros__parameters:
+    # daemon 的控制 socket；改了这里就要同步改 ~/.config/imu/daemon.json
+    socket_path: "~/.local/share/imu/ctl.sock"
+    # 话题发布频率（录制仍然是全速 1 kHz，这里只控制话题）
+    publish_rate_hz: 200.0
+    # 话题名前缀：/imu/muzzle/data_raw、/imu/base/data_raw
+    frame_prefix: "imu"
+    # 协方差占位（P3 标定后换成实测噪声）
+    orientation_variance: 0.001
+    angular_variance: 0.0001
+    linear_variance: 0.0004

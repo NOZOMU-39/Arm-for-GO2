@@ -63,6 +63,54 @@ def load_config(path=None):
     return cfg
 
 
+class _Subscriber(object):
+    """控制 socket 上的一条订阅长连接：daemon 把 1 字节角色号 + 64 B 记录直接推给它。
+
+    用非阻塞发送 + 本地缓冲：订阅端一慢就丢订阅，绝不让推送拖住 1 kHz 采集循环
+    （M2 已经证明主循环多花一点开销就会静默丢 6% 帧）。
+    """
+    MAX_BUF = 4 * 1024 * 1024
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.buf = bytearray()
+        self.dead = False
+        try:
+            conn.setblocking(False)
+        except OSError:
+            self.dead = True
+
+    def push(self, data):
+        if self.dead:
+            return
+        if self.buf:
+            self.buf += data
+        else:
+            self.buf = bytearray(data)
+        if len(self.buf) > self.MAX_BUF:
+            self.dead = True
+            return
+        while self.buf:
+            try:
+                n = self.conn.send(self.buf)
+            except BlockingIOError:
+                return
+            except OSError:
+                self.dead = True
+                return
+            if n <= 0:
+                self.dead = True
+                return
+            del self.buf[:n]
+
+    def close(self):
+        self.dead = True
+        try:
+            self.conn.close()
+        except OSError:
+            pass
+
+
 class DeviceWorker(object):
     """一路设备的持有者（**不自己开线程**，I/O 由 Daemon 的 select 循环统一驱动）。"""
 
@@ -76,6 +124,8 @@ class DeviceWorker(object):
         self.last_error = ""
         self.frames = 0
         self.reconnects = 0
+        self.last_data_ts = time.time()   # 帧数不动就报警（USB 重枚举后 daemon 曾假活 12h）
+        self.stalled = False
         self.reconnecting = False
         # 质量门（M3）：状态位每 50 帧抽样一次——饱和是秒级慢变量，
         # 每帧解析会给 1 kHz 主循环白加开销（M2 已证明这点开销足以掉帧）。
@@ -138,6 +188,7 @@ class Daemon(object):
         self.writer = None
         self.record_info = {}
         self.record_lock = threading.Lock()
+        self.subscribers = []          # ROS 桥等订阅者（见 _Subscriber）
         self.quota_removed = []
         self._quota_counter = {}
         self.log_lock = threading.Lock()
@@ -230,6 +281,13 @@ class Daemon(object):
                 self.log("select 异常：%s" % exc)
                 time.sleep(0.5)
                 continue
+            now = time.time()
+            for w in list(self.workers):
+                if w.state == "streaming" and now - w.last_data_ts > 10.0 and not w.stalled:
+                    w.stalled = True
+                    self.log("WARN 设备 %s（%s）已 %.0f s 没有新帧：可能 USB 重新枚举/"
+                             "设备掉线。跑 imu_ctl status 看 frames 是否停滞"
+                             % (w.dev, w.role, now - w.last_data_ts))
             for fd in ready:
                 w = fds.get(fd)
                 if w is None:
@@ -251,11 +309,34 @@ class Daemon(object):
                     self.log("设备 %s 解析异常：%s" % (w.dev, w.last_error))
                     traceback.print_exc()
                     continue
-                w.frames += len(recs)
+                if recs:
+                    w.frames += len(recs)
+                    w.last_data_ts = time.time()
+                    w.stalled = False
+                    self.publish(w, recs)
                 for i, (_seq, blob, t_ns) in enumerate(recs):
                     self.ingest(w.role, blob, t_ns)
                     if i % 50 == 0:                      # 质量位抽样，见 sample_quality
                         w.sample_quality(struct.unpack_from("<H", blob, 56)[0])
+
+    # ---- 订阅推送（ROS 桥用）
+
+    def publish(self, worker, recs):
+        subs = self.subscribers
+        if not subs:
+            return
+        idx = 1 if worker.role == "base" else 0
+        payload = bytearray()
+        for _seq, blob, _t in recs:
+            payload.append(idx)
+            payload += blob
+        data = bytes(payload)
+        for sub in list(subs):
+            sub.push(data)
+            if sub.dead:
+                subs.remove(sub)
+                sub.close()
+                self.log("订阅端断开（缓冲写满或对端关闭）")
 
     # ---- 录制
 
@@ -370,6 +451,10 @@ class Daemon(object):
         if cmd == "rescan":
             self.refresh_roles()
             return {"ok": True, "devices": [w.info() for w in self.workers]}
+        if cmd == "subscribe":
+            # 应答这行 JSON 之后，这条连接就变成二进制流：每帧 1 字节角色号 + 64 B 记录
+            return {"ok": True, "subscribe": True, "rate_hz": self.cfg["rate_hz"],
+                    "record_format": record_mod.FMT, "record_size": record_mod.RECORD_SIZE}
         if cmd == "shutdown":
             return {"ok": True, "bye": True}
         return {"ok": False, "error": "未知命令：%s" % cmd}
@@ -387,8 +472,9 @@ class Daemon(object):
         self.log("控制 socket：%s" % path)
         while True:
             conn, _ = srv.accept()
+            fh = None
             try:
-                with conn:
+                if True:
                     fh = conn.makefile("rwb")
                     line = fh.readline()
                     if not line:
@@ -407,8 +493,21 @@ class Daemon(object):
                     if resp.get("bye"):
                         self.log("收到 shutdown，退出")
                         os._exit(0)
+                    if resp.get("subscribe"):
+                        sub = _Subscriber(conn)
+                        self.subscribers.append(sub)
+                        self.log("订阅端接入，开始推送（%d 个订阅者）"
+                                 % len(self.subscribers))
+                        conn = None          # 所有权交给 _Subscriber，别在这里关
+                        continue
             except (BrokenPipeError, ConnectionResetError):
                 continue
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
 
 
 def main(argv=None):
