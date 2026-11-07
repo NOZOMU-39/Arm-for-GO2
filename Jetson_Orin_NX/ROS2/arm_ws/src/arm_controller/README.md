@@ -27,7 +27,7 @@ ros2 service list                # 看 7 个服务是否就位
 
 ## 设计红线（勿破）
 
-- 纯逻辑（registry/track/limit/state/supervisor）**零 ROS 依赖**，全部可单测；节点只做接线与编排
-- 安全链：越限**先发 0x81 停再报警**、全失联 ≥2s 才锁（防热插拔误锁）、设零期间暂停轮询独占总线
+- 纯逻辑（registry/track/limit/state/supervisor）零 ROS 依赖，全部可单测；节点只做接线与编排
+- 安全链：越限先发 0x81 停再报警、全失联 ≥2s 才锁（防热插拔误锁）、设零期间暂停轮询独占总线
 - 轮询帧间隔由周期推导（0.8×周期÷帧数，下限 5ms）——勿改回无线时代固定 60ms
 - 角度=显示语义角（V3 经 E0、V4 经 +E4），换算只在 registry/state/track 里发生
