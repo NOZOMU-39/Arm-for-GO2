@@ -88,15 +88,75 @@
 - V3 相位跟踪/限幅判定（v3TrackOf/v3PosDual/limitBlock）归 arm_controller 轮移植（见界面测试文件）；电机闭环运动验证按 SOP 待 controller 阶段
 - **✅ 已完成（2026-09-05，0x9D 教训派生）**：arm_protocol 解析分支**逐分支盘点**（黄金向量只保证"两实现一致"，不保证"实现正确"；已对照 V3.9/V4.4 手册原文 + 真机帧库复核，结果见情报 05）
 
-## IMU 外设（2026-11-07 起，细节在 IMU 领域文档）
+## IMU 外设（2026-11-07；器件与协议事实见 `IMU_HI12S2_MI1\AGENTS.md`）
 
-- **代码**：`~/ROS2/arm_ws/src/imu_core`（厂家无关）/ `imu_hi12s2`（本型号）/ `imu_bringup`（launch+参数）。真源是 Windows 仓库同路径，**先改 Windows 再 scp**，别在 Jetson 上直接改。
-- **运行**：`imu_daemon` 常驻、独占两路 UART 921600/1000 Hz；`imu_ctl` 查状态/录制/导出/配额；`imu_ros_node` 由 `ros2 launch imu_bringup imu.launch.py` 起，只订阅 daemon，不开串口。
-- **启动顺序**：daemon → ROS 节点。反了节点会每 2 s 重试，daemon 起来自动接上。
-- **禁止**：①任何工具自己 open `/dev/ttyUSB*`；②reset CH340 芯片本身（会把设备整条打下总线）；③用 ttyUSB 编号或 by-path 当身份。
-- **死锁恢复**（hub-first、零 open）：`echo 1 | sudo -S python3 ~/imu_probe/baseline/ch340_recover.py`；HUB 换口后补 `--cache-topology` 刷新拓扑缓存。
-- **拔插后**：daemon 会「假活」（报 streaming 但帧数不涨）→ 一律重启 daemon。
-- 完整命令表、文件地图、故障速查：`IMU_HI12S2_MI1\AGENTS.md` §4「M5 交接」。
+IMU 不归臂域，但和臂共用同一个 workspace。结构是「daemon 独占串口 ＋ ROS 节点只订阅」，所以启动顺序和边界都不能错。
+
+### 起停
+
+```bash
+source /opt/ros/humble/setup.bash && source ~/ROS2/arm_ws/install/setup.bash
+imu_daemon            # 常驻采集，等价 python3 -m imu_hi12s2.daemon
+imu_ctl status        # 两路 streaming、crc_bad=0 才算正常
+imu_ctl shutdown      # 停
+```
+
+判据：日志出现「岗位 base <- /dev/ttyUSBx」与「采集循环启动（select 单线程）」。
+
+### 录制、倒带、导出
+
+| 目的 | 命令 |
+|---|---|
+| 开始录制 | `imu_ctl record start --tag 实验名` |
+| 停止录制 | `imu_ctl record stop` |
+| 列出录制 | `imu_ctl sessions` |
+| 保护某次不被配额删 | `imu_ctl keep <目录名>` |
+| 立刻执行配额 | `imu_ctl quota` |
+| 倒带最近 30 s | `imu_ctl dump --last 30 --tag 补录` |
+| 拔插后重新扫口 | `imu_ctl rescan` |
+| 导出 CSV | `python3 -c "from imu_core.exporter import export_csv, verify; d='/home/nvidia/imu_data/<目录>'; print(verify(d,'muzzle')); export_csv(d,'muzzle','/tmp/m.csv')"` |
+
+`imu_ctl` 的 `--json` 是全局参数，要写在子命令前面。
+
+### ROS 话题
+
+```bash
+ros2 launch imu_bringup imu.launch.py
+ros2 topic hz /imu/muzzle/data_raw --window 100   # 不加 --window 默认窗口 10000，很久不出数
+```
+
+daemon 没起时节点每 2 s 重试；daemon 起来后自动接上。
+
+### 文件地图
+
+| 东西 | 路径 |
+|---|---|
+| 代码（板上） | `~/ROS2/arm_ws/src/imu_{core,hi12s2,bringup}`，真源为 Windows 仓库同路径 |
+| 串口级工具（板上） | `~/imu_probe/baseline/`：`ch340_recover.py`（恢复）、`baseline_run.py`（30 s 健康长测）、`hi12_link.py`（链路层） |
+| 串口级工具（仓库） | `Jetson_Orin_NX\tools\imu\`：上面三个脚本的源码，另有 `ttydiag.py`（应急诊断，会独占串口） |
+| 花名册运行态 | `~/.config/imu/imu_roles.json`；模板在 `src/imu_bringup/config/imu_roles.json` |
+| 录制数据 | `~/imu_data/<UTC>_<tag>/`，默认 2 GB 配额 |
+| daemon 日志 | `~/imu_probe/daemon.log` |
+| 拓扑缓存 | `~/imu_probe/topology.json`，HUB 换口后用 `ch340_recover.py --cache-topology` 刷新 |
+
+### 故障速查
+
+| 症状 | 根因 | 处置 |
+|---|---|---|
+| `status` 说 streaming 但帧数不涨 | USB 重枚举，daemon 还握着死口（曾空转 12 h） | 重启 daemon；凡拔插过一律重启 |
+| 角色 `unassigned` 且报 WARN | 花名册里没有这个 UUID（换件或新设备） | `imu_identify --bind uuid:<UUID>=muzzle`（base 同理） |
+| open 报 `[Errno 5] I/O error` 或 open 超时 | CH340 wedged | `echo 1 | sudo -S python3 ~/imu_probe/baseline/ch340_recover.py` |
+| 某一路 937~940 fps、`sys_time` 每 16 帧缺 1，CRC 仍 0 | 线材接触不良或 HUB 口坏 | 换线换口，别先怀疑主频 |
+| 两路都 0 帧但 open 正常 | 0x91 输出被静音（查询或探测后没恢复） | 重发 `LOG HI91 ONTIME 0.001`，或重启 daemon |
+| ROS 话题没数据 | daemon 没起或 socket 路径不符 | 先 `imu_ctl status`，再查 `imu.yaml` 的 `socket_path` |
+
+### 边界与禁止
+
+- 串口只能由 daemon 独占：任何工具都不要自己 `open` `/dev/ttyUSB*`（会抢端口，还会触发死锁）。
+- 不要 reset CH340 芯片本身（会把设备整条打下 USB 总线），恢复一律走 `ch340_recover.py` 的 hub-first 链。
+- 不要用 ttyUSB 编号或 by-path 当身份，身份只按出厂 UUID。
+- 帧级时间基准是 `t_rx_ns`（CLOCK_MONOTONIC 接收时刻），不要用帧内 `system_time`（u32 ms、24 h 回绕）；数据契约见 `IMU_HI12S2_MI1\AGENTS.md` §2。
+- 报两路时差或相位时必须同时给 NCC 与激励位置；NCC < 0.8 时互相关峰会给出 ±2~4 ms 假值。
 
 ## 日志与验证
 

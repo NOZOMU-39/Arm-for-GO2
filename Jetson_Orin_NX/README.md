@@ -51,7 +51,7 @@
 - 两个 CH340 经 USB HUB 接入：`/dev/ttyUSB*` 的编号随插拔会变，不要记编号，身份按模块出厂 UUID 认。
 - 串口由 `imu_daemon` 独占：不要让别的程序直接打开 `/dev/ttyUSB*`（会抢端口，还可能把 CH340 弄进死锁）。
 - 起法 / 录制 / 导出 / 故障速查：见 `IMU_HI12S2_MI1\README.md`（人看）与同目录 `AGENTS.md`（AI 看）。
-- 死锁恢复：`echo 1 | sudo -S python3 ~/imu_probe/baseline/ch340_recover.py`（hub-first，别 reset 芯片本身）。
+- 死锁恢复：`echo 1 | sudo -S python3 ~/imu_probe/baseline/ch340_recover.py`（hub-first，别 reset 芯片本身；脚本源码在 `Jetson_Orin_NX\tools\imu\`）
 - 快速看健康：`cd ~/imu_probe/baseline && python3 baseline_run.py --duration 30`（双路应 ≈1000 fps、CRC 0）。
 
 ## 开机自启与联网（2026-09-06 起）
@@ -118,6 +118,7 @@ Jetson_Orin_NX\
 ├── README.md          # 人看：日常操作/开关机/CAN/串口/ROS
 ├── AGENTS.md          # AI 看：事实与操作主文档（部署件/CAN 档案/约束/IMU 外设）
 ├── deploy\            # 系统部署件源码（arm-stack.service / arm-ip / arm-net-watch + install.sh）
+├── tools\imu\         # IMU 串口级工具源码（ch340_recover / baseline_run / hi12_link / ttydiag），板上部署在 ~/imu_probe/baseline/
 └── ROS2\arm_ws\       # ROS2 工作区（与板子上 ~/ROS2/arm_ws 同名镜像）
     ├── README.md      # 工作区总说明（包表/上手/目录树/常见问题）
     └── src\           # 九个包：臂六包（arm_*）+ IMU 三包（imu_core/imu_hi12s2/imu_bringup）

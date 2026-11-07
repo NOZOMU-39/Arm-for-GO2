@@ -1,72 +1,44 @@
 # IMU 双端测量（HIPNUC HI12S2-MI1）
 
-两枚 6 轴 IMU：一枚装在机械臂末端（muzzle，枪口端），一枚装在 X8 底座定子侧（base，基座端）。Jetson 上有一支常驻程序同时以 1000 Hz 读它们，给出带统一时间戳的姿态与角速度数据，服务机械臂后坐扰动抑制的测量链（论文侧叫「测量链 P3」）。
+这里是这台 IMU 的资料库：它是什么、协议怎么说话、踩过哪些坑，以及脱离 Jetson 也能用的离线工具。
 
-## 它能做什么（2026-11-07 实测）
+两枚模块分别装在机械臂末端（muzzle，枪口端）和 X8 底座定子侧（base，基座端）。
 
-- 双路同时 1000 fps，零丢帧（拿设备自己的 system_time 步长对账），CRC 错 0；
-- 每帧带同机接收时间戳（CLOCK_MONOTONIC），两路可以直接逐帧对齐；
-- 默认不录。不录的时候只在内存留最近 60 秒（约 7 MB），事后能倒带捞出来；
-- 录制落在 ~/imu_data/，上限 2 GB，超了删最老的（打过 keep 的不删）；
-- 提供 ROS 2 话题 /imu/muzzle/data_raw 与 /imu/base/data_raw，默认 200 Hz，可以改到 1000；
-- 两台按出厂 UUID 认，换 USB 口、换插拔顺序都不影响角色。
+## 现在在哪儿跑
 
-## 日常怎么用
+驱动、采集、录制和 ROS 发布都在 Jetson 上，所以使用说明也放在 Jetson 那份文档里：
 
-全部在 Jetson 上操作（ssh nvidia@192.168.31.114，密码 1）。先 source 环境：
+- 起停、录制、导出、故障速查：`Jetson_Orin_NX\AGENTS.md` 的「IMU 外设」一节
+- 代码与包说明：`Jetson_Orin_NX\ROS2\arm_ws\src` 下的 imu_core、imu_hi12s2、imu_bringup
 
-```bash
-source /opt/ros/humble/setup.bash && source ~/ROS2/arm_ws/install/setup.bash
-```
+本目录只保留「脱离 Jetson 也能用」的东西——将来换板卡、换平台，或者换厂家做对照，从这里重新起步。
 
-### 起采集
+## 这个目录里有什么
 
-串口只归它独占，所以第一步永远是它：
-
-```bash
-imu_daemon
-```
-
-起来后 imu_ctl status 应该看到两路 streaming、crc_bad=0，日志里会有「岗位 base <- /dev/ttyUSBx」。
-
-### 录一段
-
-```bash
-imu_ctl record start --tag 我的实验      # 开始
-imu_ctl record stop                     # 结束，落 ~/imu_data/
-imu_ctl sessions                        # 看录了哪些
-imu_ctl keep <目录名>                    # 保护这次不被配额删
-```
-
-### 要 ROS 话题时
-
-```bash
-ros2 launch imu_bringup imu.launch.py
-ros2 topic hz /imu/muzzle/data_raw --window 100
-```
-
-### 导出成 CSV
-
-```bash
-python3 -c "from imu_core.exporter import export_csv, verify; d='/home/nvidia/imu_data/<目录>'; print(verify(d,'muzzle')); export_csv(d,'muzzle','/tmp/muzzle.csv')"
-```
-
-## 出问题了先看这三条
-
-| 现象 | 处置 |
+| 内容 | 干什么 |
 |---|---|
-| status 说 streaming 但帧数不涨 | 拔插过就会这样，重启 imu_daemon |
-| 打开串口报 I/O error 或卡住 | CH340 死锁，跑 `echo 1 \| sudo -S python3 ~/imu_probe/baseline/ch340_recover.py` |
-| 某一路只有 937 fps | 多半是线或插头接触不良、HUB 口坏，换线换口，别怀疑 IMU |
+| HI12_SDK/ | 官方 SDK（GitHub hipnuc/products）：解码库、串口与 CAN 命令行、DBC 文件、CP210x 驱动。第三方内容，不要改 |
+| tools/imu_dt.py | 帧到达间隔分析，看收流是否完整、丢帧长什么样 |
+| tools/imu_verify.py | 严格校验 payload：坏帧分型、sys_time 跳变、静止基线统计。可先 `--selftest` |
+| tools/uart_recorder/ | Windows 侧采集器与分析器（2026-09-03 静态基线用的就是它） |
+| AGENTS.md | 给 AI 的开发对接文档：协议细节、坐标系、坑表、里程碑 |
 
-## 不要做的事
+跑在 Jetson 上的串口级工具（ch340_recover.py、baseline_run.py、hi12_link.py、ttydiag.py）源码在 `Jetson_Orin_NX\tools\imu\`，板上部署在 `~/imu_probe/baseline/`。
 
-- 别让任何程序自己去 open /dev/ttyUSB*：会和 daemon 抢端口，还可能触发死锁；
-- 别 reset CH340 芯片本身（会把设备整条打下 USB 总线）。
+## 这台 IMU 的关键参数
 
-## 深入
+| 项 | 值 |
+|---|---|
+| 型号 | HI12S2-MI1-000，6 轴 VRU，无磁力计，yaw 上电归零 |
+| 输出 | UART 0x91 二进制帧，82 字节一帧；CAN 路线已停用，只留资料 |
+| 速率与波特率 | 1000 Hz 必须配 921600（实测：115200 只有约 142 Hz） |
+| 单位 | 0x91 帧里角速度是 deg/s，加速度是 g；0x81/0x83 帧是 rad/s，别混 |
+| 坐标系 | 传感器丝印是唯一物理基准，用 CONFIG IMU URFR 声明安装方向（当前 24，即水平安装） |
+| 时间戳 | 帧内 system_time 只有毫秒，24 小时回绕；帧级定序要用接收端时钟 |
 
-- AI 开发看同目录 AGENTS.md（协议、坑表、M0–M5 全流程、故障速查）；
-- 一手资料在 Database\IMU\ 的两本 PDF 和 CHCenter_上位机\；
-- 跨模块结论在 AI间交流\情报\03_通信与IMU.md；
-- 代码在 Jetson_Orin_NX\ROS2\arm_ws\src 下的 imu_core（厂家无关）、imu_hi12s2（本型号）、imu_bringup（launch 与参数）。
+更深的内容（坐标系 24 种安装码、yaw 跨协议语义、欧拉角万向锁、CH340 死锁与恢复链）都在 AGENTS.md 和 `AI间交流\情报\03_通信与IMU.md`。
+
+## 手册与上位机
+
+- 指令与编程手册、规格书：`Database\IMU\`（PDF 中文是内嵌字体子集，pdftotext 提取会乱码，要用 pypdf）
+- 配置上位机 CHCenter 与它的运行日志：`Database\IMU\CHCenter_上位机\`

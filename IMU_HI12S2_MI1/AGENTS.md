@@ -2,6 +2,8 @@
 
 > 🤖 AI 对接文档（后续 AI 开发自动读取）；人类使用说明见同目录 `README.md`。一手资料：`Database\IMU\HI12系列指令与编程手册.pdf`（65 页）＋`HI12系列规格书.pdf`（30 页）＋`CHCenter_上位机\`（log 也在）；跨模块结论见 `AI间交流\情报\03_通信与IMU.md`。⚠️ 两本 PDF 中文为内嵌字体子集，**pdftotext 中文乱码，须 pypdf 提取到 UTF-8**（临时脚本曾放 /tmp/claude，已删）。
 
+> **本目录定位（2026-11-07 调整）**：器件与协议资料库——记录这台 IMU「是什么、怎么说话、坑在哪」，为将来脱离 Jetson 开发（换板、换平台、换厂家对照）保留。**在 Jetson 上怎么起停、录制、导出、排障，统一写在 `Jetson_Orin_NX\AGENTS.md`「IMU 外设」一节**，本文不重复。
+
 ## 1. 工程定位与目录
 
 - 任务：双端 IMU 测量链 = HIPNUC 精浦 HI12S2-MI1-000 ×2（枪口端＋基座端），服务论文「后坐扰动抑制」——枪口角/角速度测量 + Jetson 统一时间戳测量链（论文侧叫「测量链 P3」，通过门＝同一事件多通道可靠关联、可复现）。
@@ -14,21 +16,21 @@
 
 ```
 IMU_HI12S2_MI1\
-├── README.md          # 人类说明书(本文档同目录)
-├── AGENTS.md          # 本文件（AI 对接）
-├── config\            # 花名册模板 imu_roles.json（UUID→岗位），部署到 ~/.config/imu/
-├── HI12_SDK\          # 官方 SDK（开源，GitHub hipnuc/products）
+├── README.md          # 人类说明书（器件概览与离线工具）
+├── AGENTS.md          # 本文件（AI 对接：协议、坐标系、坑表、里程碑）
+├── HI12_SDK\          # 官方 SDK（开源，GitHub hipnuc/products；勿改内容）
 │   ├── drivers\       #   解码库：hipnuc_dec(0x91/0x81/0x83)、canopen_parser、hipnuc_j1939_parser
 │   ├── examples\C\          #   串口 Linux CLI：hihost
 │   ├── examples\CAN\linux\  #   CAN Linux CLI：canhost（主线 J1939，硬件时间戳+JSONL 落盘）
 │   ├── examples\CAN\dbc\    #   CANopen.dbc / J1939.dbc + ini（分析仪可直接导入）
 │   └── usb_uart_drivers\    #   CP210x 驱动（win/linux）——官方评估用 CP2104，非 CH340
-└── tools\
-    ├── baseline\      #   ch340_recover.py（hub-first 恢复）/ baseline_run.py（30 s 健康长测）/ hi12_link.py
-    ├── ttydiag.py     #   串口底层诊断（应急，它会独占串口）
-    ├── imu_dt.py      #   帧到达间隔分析器（stdlib，验证 921600 收流完整性/丢帧形态）
+└── tools\             # 离线分析与 Windows 侧工具
+    ├── imu_dt.py      #   帧到达间隔分析器（stdlib，验证收流完整性/丢帧形态）
+    ├── imu_verify.py  #   严格 payload 验证（坏帧分型、sys_time 跳变、静止基线）
     └── uart_recorder\ #   Windows 采集器 + 分析器（09-03 基线用）
 ```
+
+跑在 Jetson 上的串口级工具（`ch340_recover.py` / `baseline_run.py` / `hi12_link.py` / `ttydiag.py`）源码在 `Jetson_Orin_NX\tools\imu\`；花名册模板随包放在 `src\imu_bringup\config\imu_roles.json`。
 
 ## 2. 协议与关键结论（已查证，勿再推翻）
 
@@ -71,11 +73,11 @@ IMU_HI12S2_MI1\
 
 - **部署形态（2026-11-06 覆写）**：CH340 直插或经 HUB **均可用**（新旧 HUB 均通过；30 min 长测 1000 fps×2）；实测拓扑 usb1 → 1-3(Realtek) → 1-3.3(Genesys) → 1-3.3.1/1-3.3.2(CH340)。板载 port4 有间歇枚举失败/modem -110 半死史，避用。**旧「华升 HUB 不兼容」「CH340 必须直插」作废。**
 - **⚠️⚠️ 丢帧真根因 = termios lflag ECHO 残留（2026-09-08 实锤，推翻 09-06「写激活」定论）**：Linux tty 默认 c_lflag 含 ECHO，`os.open` 后若只做部分清除（原 imu_dt.py 写法 `&= ~(ECHONL|ICANON|ISIG|IEXTEN)`，**漏清 ECHO/ECHOE/ECHOK**），n_tty 会把每个输入字节回显到 TX 方向——921600 收流已占 USB 全速 ~89% 带宽，加回显必然周期溢出：**933fps、每 ~15ms 缺整帧、dt 空洞 2ms、CRC 0**（与 09-06 观测形态完全一致）。配置二分实证：V1 部分清除=935fps 丢帧；V2 补清 ECHO 组=999.5fps；lflag 全清=1000.0fps。**采集侧标准配置：`at[3] = 0`（lflag 全清）——open 即满速，无需任何写激活**。09-06「写 1 字节激活、拔插/重启复发、三次可复现」为治标偏方，今证非必需，勿再依赖。
-- **ch341 满速收流后 close 死锁（概率性，非必现）**：921600 满速收流 ≥30s 后 close，ch341 可能进死锁，后续 open 永久挂起（60s+ 不返回、无 dmesg、USB 层疑似存活但 UART 控制通道不响应）。**恢复链（hub-first、零 open）**：L1 现有 tty 的 sysfs 祖先 HUB 由深到浅 reset → L2 拓扑缓存里的 HUB → L3 现场兜底（子设备全 CH340 且非空的 HUB）→ L4 authorized 软重置（默认关）→ L5 人工。**禁止 reset CH340 芯片本身**；**恢复工具必须零 open**（open 验证会把刚救回的口再次打死）。采集栈应常驻收流、避免频繁 close；健康期写 ~/imu_probe/topology.json。工具 tools/baseline/ch340_recover.py。
+- **ch341 满速收流后 close 死锁（概率性，非必现）**：921600 满速收流 ≥30s 后 close，ch341 可能进死锁，后续 open 永久挂起（60s+ 不返回、无 dmesg、USB 层疑似存活但 UART 控制通道不响应）。**恢复链（hub-first、零 open）**：L1 现有 tty 的 sysfs 祖先 HUB 由深到浅 reset → L2 拓扑缓存里的 HUB → L3 现场兜底（子设备全 CH340 且非空的 HUB）→ L4 authorized 软重置（默认关）→ L5 人工。**禁止 reset CH340 芯片本身**；**恢复工具必须零 open**（open 验证会把刚救回的口再次打死）。采集栈应常驻收流、避免频繁 close；健康期写 ~/imu_probe/topology.json。工具在 `Jetson_Orin_NX\tools\imu\baseline\ch340_recover.py`（板上部署在 `~/imu_probe/baseline/`）。
 - **常驻采集栈（M2，2026-11-06 验收）**：`imu_daemon` 单进程、**select 单线程**读两路（不要每路一个线程）、数据面走 `driver.read_records()` 快路径（一次 `struct.unpack` 直接出 64 B 记录）、**只 open 一次不 close**；控制走 Unix socket（`imu_ctl`）。实测 2 h：双路各 7,209,6xx 帧、**1000.02 fps**、`sys_time` 零跳变、CRC 0、reconnects 0、880 MiB。旧版「每路一线程 + 每帧建对象」掉到 937 fps，见 §3 坑表。
 - **统一基线（2026-11-06，30 min）**：双路各 1,800,040 帧、**1000 fps**、CRC 0、sys_time 步长恒 1 ms；JSON 在 ~/imu_probe/baseline/soak30m.json。原 30 s 的 999.9/1000.0 不再区分，统一按 1000 fps 记。
 - **身份（2026-11-06）**：查询 LOG VERSION 回 PNAME/BUILD/UUID/SN/APP_VER/BL_VER；UUID 随模块走、与 USB 口无关；/dev/serial/by-id 不可用（两颗 CH340 的 ID_SERIAL 相同），by-path 随插口变 → 采集按 UUID 派角色，花名册放配置；认不出的设备照样出数据、只报 WARN，绝不拒跑。
-  - **本项目绑定（2026-11-06，⚠️ 装机前「临时判定」，未定案）**：`243173AE3CCD8701`＝muzzle（现在装在臂上，SN 12162630500043）、`24B4EB573C480701`＝base（现在悬空，**尚未装到 X8 定子侧**）。依据是用户拔掉悬空那颗后线上只剩 `243173AE` 这一物理事实，不是算法。**base 装到 X8 后必须复验再定案**（见下条判别方法），因为现在的判定条件（一颗悬空、线短）届时不再成立。花名册入库副本 `config\imu_roles.json`，部署路径 `~/.config/imu/imu_roles.json`。
+  - **本项目绑定（2026-11-06，⚠️ 装机前「临时判定」，未定案）**：`243173AE3CCD8701`＝muzzle（现在装在臂上，SN 12162630500043）、`24B4EB573C480701`＝base（现在悬空，**尚未装到 X8 定子侧**）。依据是用户拔掉悬空那颗后线上只剩 `243173AE` 这一物理事实，不是算法。**base 装到 X8 后必须复验再定案**（见下条判别方法），因为现在的判定条件（一颗悬空、线短）届时不再成立。花名册模板随包放在 `Jetson_Orin_NX\ROS2\arm_ws\src\imu_bringup\config\imu_roles.json`，部署路径 `~/.config/imu/imu_roles.json`。
   - **插拔验证（2026-11-06）**：用户把 HUB 从 `1-3.3` 换到 `1-3.2` 并把两颗 IMU 对调——`ttyUSB` 编号与 USB 口全变，UUID→岗位仍正确解析（按更正后映射：`1-3.2.1`＝`243173AE…`＝muzzle、`1-3.2.2`＝`24B4EB…`＝base）。**编号与端口都不参与身份**，这条闭环。
   - ⚠️ **HUB 换口后必须刷新拓扑缓存**（`ch340_recover.py --cache-topology`），否则恢复链 L2 会去 reset 已经不存在的旧 HUB（本次已刷新为 `1-3.2`/`1-3`）。
 - 检查工具（均 stdlib，**2026-09-08 v2 同步修复**：len==0x4C 校验+逐字节滑动滤伪同步+坏帧分型；v1 曾把 payload 伪 `5A A5` 误当帧头致坏帧误报/跳帧吃真帧）：①`tools/imu_dt.py` 帧间隔分析（内置 lflag 全清修复，无需手动激活）；②`tools/imu_verify.py` 严格 payload 验证（坏帧分型 len错/crc错、sys_time 跳变 Δ>1ms 全记、静止基线统计——**真丢帧判据以 IMU 侧 system_time 为准，dt 空洞只作参考**）；Jetson 临时脚本跑完即删（/tmp/claude 重启清空）。
@@ -105,7 +107,7 @@ IMU_HI12S2_MI1\
 
 四层（对论文侧「测量链 P3」）：P1 驱动解析（读出正确数据）→ P2 同步与时间戳（核心难点）→ P3 标定与基线（静噪/Allan/零偏/坐标系标定文件）→ P4 落盘与呈现（原始只读保存＋元数据＋可回放；交互界面 V1.0 设备面板 SIDEBAR_MODULES/DEVICE_TABS 已预留 IMU 占位）。
 
-- 当前阶段：四层路线的 **P1（驱动解析）完成**；工程实施 **M0–M5 全部完成（2026-11-07）**——M1 四类插拔场景、M2 常驻采集 2 h、M3 双路同步定案（电学偏差 ≤0.5 ms，不上硬件同步线）、M4 ROS 200 Hz、M5 交接文档（见本节末尾）。四层里 **P2 时间戳同步已随 M3 完成**；**P3 标定与坐标系定案仍未做**（等静态基线＋装夹姿态数据）。CAN 路线停用。
+- 当前阶段：四层路线的 **P1（驱动解析）完成**；工程实施 **M0–M5 全部完成（2026-11-07）**——M1 四类插拔场景、M2 常驻采集 2 h、M3 双路同步定案（电学偏差 ≤0.5 ms，不上硬件同步线）、M4 ROS 200 Hz、M5 交接文档（运行与排障已移到 `Jetson_Orin_NX\AGENTS.md`）。四层里 **P2 时间戳同步已随 M3 完成**；**P3 标定与坐标系定案仍未做**（等静态基线＋装夹姿态数据）。CAN 路线停用。
 - 开发模式（2026-09-03 共识方向）：**代码源 Windows（git 唯一根）→ 同步到 Jetson 跑**（Remote-SSH 既定工作流；can0 已 1Mbps 开机自启）；UART/CHCenter 是 Windows 评估通道。Jetson 上临时文件放 /tmp/claude/ 用完即删。**传文件细节（2026-09-08 补）：/tmp/claude root 属主+重启即清空（含目录）——scp 到 ~/ 中转再 `echo "1" | sudo -S mv`，勿直传；重启后先 `sudo mkdir -p /tmp/claude`；sudo 一律 -S 喂密码勿裸 sudo**。
 - 协作姿势：用户当实验员、AI 远程读数据；CHCenter 界面操作让用户截图 → vision.js 识图再指导。
 - 数据面方向性理解（**待用户确认，未定案**）：枪口端＝欧拉/四元数＋陀螺 1kHz 高保真（论文指标：枪口角误差/角速度峰值/恢复时间）；基座端＝陀螺为主（yaw 扰动前馈）；加计配角（后坐力激励校核/动量法）；欧拉与四元数冗余，可省一路换帧预算。
@@ -116,7 +118,7 @@ IMU_HI12S2_MI1\
 
 | 里程碑 | 内容 | 验收 |
 |---|---|---|
-| **M0** 基线固化 | 把一次性验证变成可重跑脚本（`tools\baseline\`） | 双路 30 min：≥999.5 fps、`sys_time` 步长全 1 ms、CRC 0 —— **已完成（2026-11-06）** |
+| **M0** 基线固化 | 把一次性验证变成可重跑脚本（`Jetson_Orin_NX\tools\imu\baseline\`） | 双路 30 min：≥999.5 fps、`sys_time` 步长全 1 ms、CRC 0 —— **已完成（2026-11-06）** |
 | **M1** 抽象层与身份 | `imu_core`（厂商无关：身份/花名册/时间戳/缓冲/落盘/发布）＋ `imu_hi12s2`（串口、0x91、配置、恢复）＋ 动臂判别 | 换插口／换插拔顺序／单插／全拔重插，角色全对；未登记设备照样出数、只报 WARN  —— **已完成（2026-11-06）** |
 | **M2** 采集与持久化 | 常驻采集、内存环形缓冲 60 s、按需录制、2 GB 配额、导出 | 2 h 录制不掉帧；配额只删最老非保护文件；导出可独立回放校验 —— **已完成（2026-11-06）** |
 | **M3** 双路同步与质量门 | 两路相对漂移实测；质量标志（饱和位/静止位） | 给出相对漂移数字，判是否需硬件同步线  —— **已完成（2026-11-07）** |
@@ -142,71 +144,8 @@ IMU_HI12S2_MI1\
 - **构建**：`colcon build --packages-select imu_core imu_hi12s2 imu_bringup`；`setup.py` 已注册 `imu_daemon` / `imu_ctl` / `imu_ros_node` 三个入口。
 - **daemon 看门狗**：某路 10 s 无新帧即 log WARN 并在 `status` 里标 `stalled`（针对 USB 重枚举后「假活」）。
 
-### M5 交接：从零把整套跑起来（2026-11-07，验收＝下面的命令能直接抄）
-
-**前置**：Jetson Orin NX（`nvidia@192.168.31.114`，sudo 密码 `1`）。代码在 `~/ROS2/arm_ws/src` 的 `imu_core` / `imu_hi12s2` / `imu_bringup` 三包；**真源是同路径的 Windows 仓库**，改了先改 Windows 再 scp。
-
-**① 起采集（串口唯一主人，必须第一个起）**
-```bash
-source /opt/ros/humble/setup.bash && source ~/ROS2/arm_ws/install/setup.bash
-imu_daemon          # 等价 python3 -m imu_hi12s2.daemon；单进程常驻、只 open 一次不 close
-```
-判据：日志出现 `岗位 base <- /dev/ttyUSBx` 与 `采集循环启动（select 单线程）`；`imu_ctl status` 两路 `streaming`、`crc_bad=0`。
-
-**② 常用操作（`--json` 这类全局参数要写在子命令前面）**
-
-| 目的 | 命令 |
-|---|---|
-| 看状态/帧数/质量位 | `imu_ctl status` |
-| 开始录制 | `imu_ctl record start --tag 实验名` |
-| 停止录制 | `imu_ctl record stop` |
-| 倒带最近 30 s 落盘 | `imu_ctl dump --last 30 --tag 补录` |
-| 列出录制 | `imu_ctl sessions` |
-| 保护某次录制不被配额删 | `imu_ctl keep <目录名>` |
-| 立刻执行配额 | `imu_ctl quota` |
-| 拔插后重新扫口 | `imu_ctl rescan` |
-| 退出 daemon | `imu_ctl shutdown` |
-
-**③ 起 ROS（可选；daemon 没起时节点会每 2 s 重试）**
-```bash
-ros2 launch imu_bringup imu.launch.py
-ros2 topic hz /imu/muzzle/data_raw --window 100   # 不加 --window 默认窗口 10000，要等很久才打印
-```
-
-**④ 导出与自检**
-```bash
-python3 -c "from imu_core.exporter import export_csv, verify; d='/home/nvidia/imu_data/<目录>'; print(verify(d,'muzzle')); export_csv(d,'muzzle','/tmp/muzzle.csv')"
-python3 -m imu_core.sync <目录> --scan          # 双路时差：先扫窗再精算，必须同时看 NCC
-```
-
-**⑤ 文件地图**
-
-| 东西 | 路径 |
-|---|---|
-| 代码（部署副本） | `~/ROS2/arm_ws/src/imu_{core,hi12s2,bringup}` |
-| 花名册（运行态） | `~/.config/imu/imu_roles.json`；模板 `IMU_HI12S2_MI1\config\imu_roles.json` |
-| 录制数据 | `~/imu_data/<UTC>_<tag>/`，默认 2 GB 配额 |
-| daemon 日志 | `~/imu_probe/daemon.log` |
-| 拓扑缓存 | `~/imu_probe/topology.json`（HUB 换口后 `--cache-topology` 刷新） |
-| 恢复工具 | `~/imu_probe/baseline/ch340_recover.py`；真源 `IMU_HI12S2_MI1\tools\baseline\` |
-| 基线长测脚本 | `~/imu_probe/baseline/baseline_run.py`（跑 30 s 即可验健康） |
-
-**⑥ 故障速查（症状 → 根因 → 处置）**
-
-| 症状 | 根因 | 处置 |
-|---|---|---|
-| `status` 说 streaming 但帧数不涨 | USB 重枚举，daemon 还握着死口（曾空转 12 h） | 重启 daemon；**凡拔插过一律重启** |
-| 角色 `unassigned` + WARN | 花名册里没有这个 UUID（换件/新设备） | `imu_identify --bind uuid:<UUID>=muzzle`（base 同理） |
-| open 报 `[Errno 5] Input/output error` 或 open 超时 | CH340 wedged | `echo 1 | sudo -S python3 ~/imu_probe/baseline/ch340_recover.py` |
-| 某一路 937~940 fps、`sys_time` 每 16 帧缺 1，CRC 仍 0 | 线材接触不良或 HUB 口坏 | 换线/换口；**别先怀疑主频** |
-| 两路都 0 帧但 open 正常 | 0x91 输出被静音（查询/探测后没恢复） | 重发 `LOG HI91 ONTIME 0.001`，或重启 daemon |
-| ROS 话题没数据 | daemon 没起 / socket 路径不符 | 先 `imu_ctl status`，再查 `imu.yaml` 的 `socket_path` |
-| `ros2 topic hz` 长时间不打印 | 默认窗口 10000 | 加 `--window 100` |
-
-**⑦ 交接时必说的三句**
-1. 串口只能由 daemon 独占——**任何工具都不要自己 open `/dev/ttyUSB*`**（会触发死锁、还会抢端口）。
-2. 帧级时间基准是 `t_rx_ns`（`CLOCK_MONOTONIC` 接收时刻），**不要用帧内 `system_time`**（u32 ms、24 h 回绕）。
-3. 报时差/相位必须同时报 **NCC 与激励位置**；NCC<0.8 时互相关峰不可信，会给出 ±2~4 ms 假值。
+### 运行与排障（已移出本文）
+起停、录制、倒带、导出、ROS 话题、文件地图、故障速查与边界禁止，统一写在 `Jetson_Orin_NX\AGENTS.md`「IMU 外设」一节。本文件只保留协议、坐标系、坑表与里程碑记录。
 
 ### M3 双路同步结论（2026-11-07 定案）
 - **链路干净**：换掉坏 HUB 口后，两路 130.37 s 各 **130,390 帧、1000.15/1000.13 fps、`sys_time` 零缺帧、CRC 0**。
@@ -250,4 +189,5 @@ python3 -m imu_core.sync <目录> --scan          # 双路时差：先扫窗再�
 ## 6. 文档分工
 
 - 人类：`README.md`；AI：本文件＋`AI间交流\情报\03_通信与IMU.md`；接手顺序见项目根 AGENTS.md。
+- 运行与排障：`Jetson_Orin_NX\AGENTS.md`「IMU 外设」（起停/录制/导出/故障速查）；本文件不重复。
 - 一手来源：`Database\IMU\` 两本 PDF＋CHCenter；官方 SDK 线上仓库 `github.com/hipnuc/products`。
