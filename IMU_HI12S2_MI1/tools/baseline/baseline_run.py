@@ -269,6 +269,10 @@ def main(argv=None):
                     print("     !! 没解析到 UUID，原始回包：")
                     for line in st.version_raw.splitlines()[:6]:
                         print("        | " + line)
+            # 【必须做】无论是否查身份，都要显式恢复 0x91 输出。
+            # 波特率探测会先发 LOG HI91 ONTIME 0 静音；--no-query 路径原本
+            # 直接进采集，流还静音着 -> 两路 0 帧（2026-11-07 实测踩到）。
+            link.unmute(ontime=args.ontime)
             links.append(link)
             stats.append(st)
 
