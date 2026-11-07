@@ -1,6 +1,6 @@
 # can_bridge — CAN 帧桥
 
-软件与 can0 总线之间的"邮差"：订阅 /arm/can/tx 把命令帧发上总线，把电机回帧收下来发布到 /arm/can/rx。**只搬字节不解析**——电机协议的翻译是 arm_protocol/arm_controller 的活。
+软件与 can0 总线之间的"邮差"：订阅 /arm/can/tx 把命令帧发上总线，把电机回帧收下来发布到 /arm/can/rx。只搬字节不解析——电机协议的翻译是 arm_protocol/arm_controller 的活。
 
 ## 模块
 

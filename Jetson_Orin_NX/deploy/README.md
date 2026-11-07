@@ -1,6 +1,6 @@
 # Jetson 部署件（系统级，不在 ROS2 工作区内）
 
-开机自启与联网相关的**系统级部署件**（装到 /etc、/usr/local、用户目录），源码归档在此，换机/重刷后一键恢复。
+开机自启与联网相关的系统级部署件（装到 /etc、/usr/local、用户目录），源码归档在此，换机/重刷后一键恢复。
 
 ## 清单
 
@@ -13,9 +13,9 @@
 
 ## 网络策略（三档，装完即生效）
 
-1. **有网优先用网**：插网线(路由器) → NetworkManager 默认走有线（metric 更低），热点待命不干扰
-2. **没网等热点**：WiFi 连 `NOZOMU` 热点（autoconnect=yes，开机自动连，热点网段 192.168.137.x）
-3. **双无提醒**：哨兵每 30s 查一次，无任何网络时桌面弹"⚠️ 无网络"（状态变化才弹，不刷屏）
+1. 有网优先用网：插网线(路由器) → NetworkManager 默认走有线（metric 更低），热点待命不干扰
+2. 没网等热点：WiFi 连 `NOZOMU` 热点（autoconnect=yes，开机自动连，热点网段 192.168.137.x）
+3. 双无提醒：哨兵每 30s 查一次，无任何网络时桌面弹" 无网络"（状态变化才弹，不刷屏）
 
 ## 安装（在 Jetson 上跑 `install.sh`，需要 sudo 密码）
 
@@ -36,5 +36,5 @@ systemctl --user status arm-net-watch   # 网络哨兵状态
 
 ## 注意
 
-- arm-stack 自启的是**界面主模式**；自主任模式（controller 主）手动：`ros2 launch arm_bringup arm_bringup.launch.py controller:=true`（先 `systemctl stop arm-stack`）
+- arm-stack 自启的是界面主模式；自主任模式（controller 主）手动：`ros2 launch arm_bringup arm_bringup.launch.py controller:=true`（先 `systemctl stop arm-stack`）
 - 改服务文件后：`sudo systemctl daemon-reload && sudo systemctl restart arm-stack`
