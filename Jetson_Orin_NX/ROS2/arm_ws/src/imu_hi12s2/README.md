@@ -37,6 +37,12 @@ ros2 launch imu_bringup imu.launch.py
 ros2 topic hz /imu/muzzle/data_raw --window 100
 ```
 
+## 掉线自己会回来
+
+拔插线、USB 口重新枚举之后不用重启 daemon：它发现设备节点消失，或者 3 秒没有新帧，就会按这台设备原来的 USB 物理口去找，找到后再用 UUID 确认是同一台，然后接着采集。实测从拔到恢复约 7 秒。录制中的那一档不会换文件，中断的那几秒在数据的 sys_time 上表现为一个跳变。
+
+如果日志写「打开 xxx 超时：疑似 CH340 楔死，停止自动重连」，那是芯片进入死锁、daemon 主动停手了：先跑 ch340_recover.py，再 imu_ctl rescan。
+
 ## 识别与绑定（装机或换件时用）
 
 ```bash

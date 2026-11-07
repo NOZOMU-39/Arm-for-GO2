@@ -103,6 +103,19 @@ imu_ctl shutdown      # 停
 
 判据：日志出现「岗位 base <- /dev/ttyUSBx」与「采集循环启动（select 单线程）」。
 
+### 掉线自愈（2026-11-07 起）
+
+daemon 自己会发现设备掉线并把它找回来，**不用再重启进程**。判据两条，任一成立即触发：
+
+- 设备节点消失（USB 重新枚举；实测掉线后 `ttyUSB2` 会变成 `ttyUSB0`）；
+- 节点还在但 **3 s** 没有新帧（fd 死掉时 `select` 仍返回可读、读回 0 字节，就是过去那种「假活」）。
+
+找回方式：先按这台设备原来的 **USB 物理口**（如 `1-3.2`）找，再扫其它没被另一路占用的口，**并用 UUID 确认还是它**；认不上就关掉继续找。实测从拔到恢复约 7 s，日志会写「设备已重连（第 N 次）」。录制不受影响：录制按岗位写文件，岗位不变，帧直接续写同一个 bin，中断那段在 `sys_time` 上表现为一个明显跳变（实测 6.58 s）。
+
+如果日志出现「打开 xxx 超时：疑似 CH340 楔死，停止自动重连」，说明芯片真死了，自动重连会主动停手——先跑 `ch340_recover.py`，再 `imu_ctl rescan`。
+
+可调参数在 `~/.config/imu/daemon.json`：`stall_s`（默认 3.0，判掉线的静默时长）、`open_timeout_s`（默认 4.0，open 超时即判挂起）、`reconnect_s`（首次重试间隔，之后按 1.5 倍退避到 30 s）。
+
 ### 录制、倒带、导出
 
 | 目的 | 命令 |
@@ -143,8 +156,9 @@ daemon 没起时节点每 2 s 重试；daemon 起来后自动接上。
 
 | 症状 | 根因 | 处置 |
 |---|---|---|
-| `status` 说 streaming 但帧数不涨 | USB 重枚举，daemon 还握着死口（曾空转 12 h） | 重启 daemon；凡拔插过一律重启 |
+| `status` 说 streaming 但帧数不涨且 `idle_s` 一直涨 | 设备掉线但检测还没到期，或旧版本 daemon（无自愈） | 等 3 s 让它自动重连；仍是老版本就重启 daemon |
 | 角色 `unassigned` 且报 WARN | 花名册里没有这个 UUID（换件或新设备） | `imu_identify --bind uuid:<UUID>=muzzle`（base 同理） |
+| 日志「打开 xxx 超时：疑似 CH340 楔死，停止自动重连」 | open 挂起（楔死），自动重连已主动停手 | `ch340_recover.py` 恢复后 `imu_ctl rescan`，不用重启 daemon |
 | open 报 `[Errno 5] I/O error` 或 open 超时 | CH340 wedged | `echo 1 | sudo -S python3 ~/imu_probe/baseline/ch340_recover.py` |
 | 某一路 937~940 fps、`sys_time` 每 16 帧缺 1，CRC 仍 0 | 线材接触不良或 HUB 口坏 | 换线换口，别先怀疑主频 |
 | 两路都 0 帧但 open 正常 | 0x91 输出被静音（查询或探测后没恢复） | 重发 `LOG HI91 ONTIME 0.001`，或重启 daemon |
