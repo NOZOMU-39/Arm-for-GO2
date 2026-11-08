@@ -127,7 +127,8 @@ daemon 自己会发现设备掉线并把它找回来，**不用再重启进程**
 | 立刻执行配额 | `imu_ctl quota` |
 | 倒带最近 30 s | `imu_ctl dump --last 30 --tag 补录` |
 | 拔插后重新扫口 | `imu_ctl rescan` |
-| 导出 CSV | `python3 -c "from imu_core.exporter import export_csv, verify; d='/home/nvidia/imu_data/<目录>'; print(verify(d,'muzzle')); export_csv(d,'muzzle','/tmp/m.csv')"` |
+| 导出 CSV | `python3 -c "from imu_core.exporter import export_csv, verify; d='/home/nvidia/imu_data/<目录>'; print(verify(d,'muzzle')); export_csv(d,'muzzle','/tmp/m.csv')"` |
+| 静态标定（零偏/噪声/Allan/温漂） | `python3 -m imu_core.calib <会话目录> --json /tmp/c.json` |
 
 `imu_ctl` 的 `--json` 是全局参数，要写在子命令前面。
 

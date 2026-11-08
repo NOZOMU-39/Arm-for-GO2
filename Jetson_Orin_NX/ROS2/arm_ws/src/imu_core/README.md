@@ -18,6 +18,7 @@
 | quota | 配额：超限按创建时间删最老，keep 与录制中的不删 |
 | exporter | 导出 CSV / JSONL，verify() 自检 |
 | sync | 双路时差：cross_lag() 互相关、--scan 扫最佳窗口、钟差斜率 |
+| calib | 静态标定（P3）：零偏、噪声底、Allan/ARW、温漂；命令行 `python3 -m imu_core.calib <会话目录>` |
 
 ## 三条铁律
 
