@@ -193,6 +193,8 @@ window.APP = window.APP || {};
     this.raw = this.initialRaw();
     this.online = cfg.online !== false;
     this.current = 0;
+    this.velDps = 0;
+    this._lastAngle = null;
     this.temp = 32;
     this.targetOut = null;
     this.alarm = "";
@@ -309,6 +311,9 @@ window.APP = window.APP || {};
         var step = m.rateDegPerSec * (ms / 1000);
         var d = target - a;
         var na = a + U.clamp(d, -step, step);
+        var prevA = (m._lastAngle == null) ? a : m._lastAngle;
+        m._lastAngle = na;
+        m.velDps = ms > 0 ? (na - prevA) / (ms / 1000) : 0;
         m.raw = m.out2rot(na);
         m.current = 0.3 + Math.abs(d) > 0 ? Math.min(3.5, 0.4 + Math.abs(d) * 0.05) : 0.3;
         m.temp = 32 + Math.sin((now - self.t0) / 5000 + m.basePhase) * 1.5;
@@ -448,14 +453,19 @@ window.APP = window.APP || {};
       var nm = this.imus[i].name;
       this.imus.splice(i, 1);
       store.cfg.imus = (store.cfg.imus || []).filter(function (x) { return x.id !== id; });
-      store.cfg.record.imuIds = (store.cfg.record.imuIds || []).filter(function (x) { return x !== id; });
+      store.cfg.record.items = (store.cfg.record.items || []).filter(function (it) { return !(it.kind === "imu" && String(it.id) === String(id)); });
       store.save();
       bus.emit("motors-changed");
       log.warn("已删除 IMU：" + nm);
     },
-    keepSession: function (name) {
-      this.rec.sessions.forEach(function (x) { if (x.name === name) x.keep = true; });
-      log.ok("已标记保留：" + name + "（配额不会删）");
+    setKeep: function (name, on) {
+      this.rec.sessions.forEach(function (x) { if (x.name === name) x.keep = !!on; });
+      log.ok((on ? "已锁定：" : "已解锁：") + name + (on ? "（配额清理不会删）" : ""));
+      bus.emit("rec-changed");
+    },
+    removeSession: function (name) {
+      this.rec.sessions = this.rec.sessions.filter(function (x) { return x.name !== name; });
+      log.warn("已从列表删除录制会话：" + name);
       bus.emit("rec-changed");
     },
     setEstop: function (on) {
