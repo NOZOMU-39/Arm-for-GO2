@@ -82,7 +82,10 @@
         }
         if (!geo) { cb({ ok: false, error: "无法解析（支持 .stl / .obj）" }); return; }
         M.put(id, geo, file.name);
-        cb({ ok: true, count: geo.attributes.position.count / 3, name: file.name });
+        var bb = geo.boundingBox || (geo.computeBoundingBox(), geo.boundingBox);
+        var ctr = [0, 0, 0], size = [0, 0, 0];
+        if (bb) { ctr = [(bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, (bb.min.z + bb.max.z) / 2]; size = [bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z]; }
+        cb({ ok: true, count: geo.attributes.position.count / 3, name: file.name, center: ctr, size: size });
       } catch (e) { cb({ ok: false, error: e.message }); }
     };
     rd.onerror = function () { cb({ ok: false, error: "读取文件失败" }); };

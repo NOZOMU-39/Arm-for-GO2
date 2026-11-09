@@ -135,6 +135,9 @@
         mesh = new T.Mesh(mg, makeMat(0x7c8b99));
         var scale = Number(part.scale) || 1;
         mesh.scale.set(scale, scale, scale);
+        if (part.autoCenter !== false && part.meshCenter && part.meshCenter.length === 3) {
+          mesh.position.set(-(Number(part.meshCenter[0]) || 0) * scale, -(Number(part.meshCenter[1]) || 0) * scale, -(Number(part.meshCenter[2]) || 0) * scale);
+        }
       }
     }
     if (mesh && showLinkModel) {
@@ -860,6 +863,6 @@
     if (!m || !m.parent) return null;
     var wp = new T.Vector3(); m.parent.getWorldPosition(wp);
     var wq = new T.Quaternion(); m.parent.getWorldQuaternion(wq);
-    return { local: [m.parent.position.x, m.parent.position.y, m.parent.position.z], world: [wp.x, wp.y, wp.z], quat: [wq.x, wq.y, wq.z, wq.w] };
+    return { local: [m.parent.position.x, m.parent.position.y, m.parent.position.z], world: [wp.x, wp.y, wp.z], quat: [wq.x, wq.y, wq.z, wq.w], meshPos: [m.position.x, m.position.y, m.position.z] };
   };
 })(window.APP);
