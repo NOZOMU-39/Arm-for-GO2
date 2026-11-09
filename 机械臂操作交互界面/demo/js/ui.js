@@ -372,6 +372,7 @@
     host.appendChild(section("关节与 3D", nj + " 关节 · " + nl + " 连杆 · " + ns + " 传感器", [
       buildTree(),
       treeActions(),
+      appearanceBox(),
       hint("三维操作：左键点关节=选中，左键在空白处拖动=平移；中键拖动=旋转；右键拖动=平移；滚轮缩放；双击适应。"),
       hint("树：base 是特殊关节（世界根）→ joint/link/sensor；＋ 在节点下加子节点，× 删除整棵子树；link 可导入 STL/OBJ 模型。点节点在右侧编辑。")
     ], true));
@@ -572,6 +573,43 @@
 
   function treeActions() {
     return hint("操作在右键菜单里：右键节点 → 编辑 / 添加关节或连杆（link 下还可加 sensor）/ 导入模型 / 删除（会二次确认）。");
+  }
+
+  var AP_DEFAULT = { joint: { color: "#3fbf7f", rScale: 1.6, hScale: 2.0 }, sensor: { color: "#ff8c00", size: 0.03 } };
+  function appearanceBox() {
+    var r = store.cfg.robot;
+    var ap = r.appearance || (r.appearance = {});
+    ap.joint = Object.assign({}, AP_DEFAULT.joint, ap.joint || {});
+    ap.sensor = Object.assign({}, AP_DEFAULT.sensor, ap.sensor || {});
+    var box = U.el("div", "apbox");
+    box.appendChild(U.el("div", "aptitle", "外观设置（关节 / 传感器）"));
+    var form = U.el("div", "form");
+    function colorRow(label, val) {
+      var i = U.el("input"); i.type = "color"; i.value = val; form.appendChild(row(label, i)); return i;
+    }
+    function numRow(label, val, step) {
+      var i = U.el("input"); i.type = "number"; i.step = step || "0.1"; i.value = val; form.appendChild(row(label, i)); return i;
+    }
+    var jc = colorRow("关节颜色", ap.joint.color);
+    var jr = numRow("关节块半径倍数（相对连杆半径）", ap.joint.rScale, "0.1");
+    var jh = numRow("关节块厚度倍数", ap.joint.hScale, "0.1");
+    var sc = colorRow("传感器颜色", ap.sensor.color);
+    var ss = numRow("传感器边长 m", ap.sensor.size, "0.005");
+    var apply = U.el("button", "primary", "应用外观");
+    apply.onclick = function () {
+      ap.joint.color = jc.value;
+      ap.joint.rScale = Math.max(0.1, parseFloat(jr.value) || 1.6);
+      ap.joint.hScale = Math.max(0.1, parseFloat(jh.value) || 2.0);
+      ap.sensor.color = sc.value;
+      ap.sensor.size = Math.max(0.001, parseFloat(ss.value) || 0.03);
+      store.save();
+      if (APP.view3d) APP.view3d.refresh();
+      log.ok("外观已更新：关节 " + ap.joint.color + "，传感器 " + ap.sensor.color + " / " + ap.sensor.size.toFixed(3) + " m");
+    };
+    var rb = U.el("div", "btnrow"); rb.appendChild(apply);
+    form.appendChild(rb);
+    box.appendChild(form);
+    return box;
   }
 
   function pickMesh(linkId) {

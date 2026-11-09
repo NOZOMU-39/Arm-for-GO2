@@ -10,9 +10,16 @@
   if (!T) { APP.log.error("three.js 未加载：三维视图不可用"); return; }
 
   var DEG = Math.PI / 180;
-  var JOINT_COLOR = 0x8bc34a;      /* 关节：亮绿（Light Green 500），亮度与橙色 #ff8c00 接近 */
-  var SENSOR_COLOR = 0xff8c00;     /* 传感器：橙色 */
   var LINK_COLOR = 0x5a6b7c;       /* 连杆默认色，可在编辑器里改 */
+  var AP_DEFAULT = { joint: { color: "#3fbf7f", rScale: 1.6, hScale: 2.0 }, sensor: { color: "#ff8c00", size: 0.03 } };
+  function ap() {
+    var a = (cfg().appearance) || {};
+    return {
+      joint: Object.assign({}, AP_DEFAULT.joint, a.joint || {}),
+      sensor: Object.assign({}, AP_DEFAULT.sensor, a.sensor || {})
+    };
+  }
+  function hexOf(s, fallback) { return (s && /^#[0-9a-fA-F]{6}$/.test(s)) ? parseInt(s.slice(1), 16) : fallback; }
   var renderer, scene, camPersp, camOrtho, cam, mode = "persp";
   var root = null, baseGroup = null, nodes_ = {}, meshes = {};
   var container, canvas;
@@ -165,9 +172,12 @@
     var rr2 = sensorNode.rot || [0, 0, 0];
     g.quaternion.setFromEuler(new T.Euler((Number(rr2[0]) || 0) * DEG, (Number(rr2[1]) || 0) * DEG, (Number(rr2[2]) || 0) * DEG, "XYZ"));
     if (showSensorModel) {
-      var box = new T.Mesh(new T.BoxGeometry(0.03, 0.03, 0.03), makeMat(SENSOR_COLOR));
+      var apS = ap().sensor;
+      var sz = Math.max(0.001, Number(apS.size) || 0.03);
+      var box = new T.Mesh(new T.BoxGeometry(sz, sz, sz), makeMat(hexOf(apS.color, 0xff8c00)));
       box.userData.nodeId = sensorNode.id;
       g.add(box);
+      box.userData.baseColor = hexOf(apS.color, 0xff8c00);
       meshes[sensorNode.id] = box;
       builtCount.sensor++;
     }
@@ -215,10 +225,14 @@
     var r = Math.max(0.02, Number(geo.r) || 0.04);
 
     if (showJointModel) {
-      var jb = new T.Mesh(new T.CylinderGeometry(r * 1.6, r * 1.6, r * 2.0, 22), makeMat(JOINT_COLOR));
+      var apJ = ap().joint;
+      var jr = r * (Number(apJ.rScale) || 1.6);
+      var jh = r * (Number(apJ.hScale) || 2.0);
+      var jb = new T.Mesh(new T.CylinderGeometry(jr, jr, jh, 22), makeMat(hexOf(apJ.color, 0x3fbf7f)));
       jb.rotation.x = Math.PI / 2;
       jb.userData.nodeId = jn.id;
       g.add(jb);
+      jb.userData.baseColor = hexOf(apJ.color, 0x3fbf7f);
       meshes[jn.id + ":joint"] = jb;
       builtCount.joint++;
     }
@@ -303,11 +317,11 @@
       var owner = k.split(":")[0];
       var on = owner === cur || owner === curJoint || (k.indexOf(":joint") >= 0 && owner === curJoint);
       if (k.indexOf(":joint") >= 0) {
-        m.material.color.setHex(on ? 0x2d7dd2 : JOINT_COLOR);
+        m.material.color.setHex(on ? 0x2d7dd2 : (m.userData.baseColor || hexOf(ap().joint.color, 0x3fbf7f)));
         if (m.material.emissive) m.material.emissive.setHex(on ? 0x12395c : 0x000000);
       } else {
         var node = nodeById(owner);
-        var base = (m.userData && m.userData.baseColor) || ((node && node.type === "sensor") ? SENSOR_COLOR : LINK_COLOR);
+        var base = (m.userData && m.userData.baseColor) || ((node && node.type === "sensor") ? hexOf(ap().sensor.color, 0xff8c00) : LINK_COLOR);
         m.material.color.setHex(on ? 0x2d7dd2 : base);
       }
     });
@@ -779,6 +793,7 @@
       counts: JSON.parse(JSON.stringify(builtCount)),
       labels: (function () { var n = 0; if (root) root.traverse(function (o) { if (o.isSprite) n++; }); return n; })(),
       sensorAxesCount: (function () { var n = 0; if (root) root.traverse(function (o) { if (o.userData && o.userData.sensorAxes) n++; }); return n; })(),
+      appearance: ap(),
       camera: [cam.position.x, cam.position.y, cam.position.z],
       target: [target.x, target.y, target.z], radius: radius,
       tip: [tip.x, tip.y, tip.z],
