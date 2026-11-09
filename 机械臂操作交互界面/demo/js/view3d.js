@@ -87,35 +87,48 @@
     baseGroup = new T.Group(); scene.add(baseGroup);
   }
 
-  function meshFor(geo) {
-    var shapeType = geo.shape || "cylinder";
-    var len = Number(geo.len) || 0.2, r = Number(geo.r) || 0.05;
-    var g;
-    if (shapeType === "box") g = new T.BoxGeometry(len, r * 1.4, r * 1.4);
-    else if (shapeType === "sphere") g = new T.SphereGeometry(r, 16, 12);
-    else if (shapeType === "mesh") g = null;
-    else g = new T.CylinderGeometry(r * 0.55, r * 0.55, len, 20);
-    return { geo: g, len: len, r: r, shape: shapeType };
-  }
-
   function drawLink(geo, parent, nodeId) {
-    var m = meshFor(geo);
-    var mesh;
-    if (m.shape === "mesh" && APP.mesh && APP.mesh.get(nodeId)) {
-      mesh = new T.Mesh(APP.mesh.get(nodeId), makeMat(0x7c8b99));
-    } else {
-      if (!m.geo) m.geo = new T.BoxGeometry(m.len, m.r * 1.4, m.r * 1.4);
-      mesh = new T.Mesh(m.geo, makeMat(0x5a6b7c));
+    geo = geo || {};
+    var shape = geo.shape || "none";
+    var off = geo.offset || [0, 0, 0];
+    var holder = new T.Group();
+    holder.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
+    parent.add(holder);
+
+    var r = Number(geo.r) || 0.04;
+    var h = Number(geo.h) || 0.1;
+    var sx = Number(geo.sx) || 0.1, sy = Number(geo.sy) || 0.1, sz = Number(geo.sz) || 0.1;
+    var mesh = null;
+    if (shape === "cylinder") {
+      mesh = new T.Mesh(new T.CylinderGeometry(r, r, h, 24), makeMat(0x5a6b7c));
+      mesh.rotation.z = -Math.PI / 2; mesh.position.x = h / 2;
+    } else if (shape === "capsule") {
+      var cg = (T.CapsuleGeometry ? new T.CapsuleGeometry(r, Math.max(0.001, h), 6, 16) : new T.CylinderGeometry(r, r, h, 20));
+      mesh = new T.Mesh(cg, makeMat(0x5a6b7c));
+      mesh.rotation.z = -Math.PI / 2; mesh.position.x = h / 2;
+    } else if (shape === "box") {
+      mesh = new T.Mesh(new T.BoxGeometry(sx, sy, sz), makeMat(0x5a6b7c));
+      mesh.position.x = sx / 2;
+    } else if (shape === "sphere") {
+      mesh = new T.Mesh(new T.SphereGeometry(r, 24, 16), makeMat(0x5a6b7c));
+      mesh.position.x = r;
+    } else if (shape === "mesh") {
+      var g = APP.mesh && APP.mesh.get(nodeId);
+      if (g) {
+        mesh = new T.Mesh(g, makeMat(0x7c8b99));
+        var scale = Number(geo.scale) || 1;
+        mesh.scale.set(scale, scale, scale);
+      }
     }
-    if (m.shape === "box" || m.shape === "sphere" || m.shape === "mesh") mesh.position.x = m.len / 2;
-    else { mesh.rotation.z = -Math.PI / 2; mesh.position.x = m.len / 2; }
-    mesh.userData.nodeId = nodeId;
-    parent.add(mesh);
-    meshes[nodeId] = mesh;
+    if (mesh) {
+      mesh.userData.nodeId = nodeId;
+      holder.add(mesh);
+      meshes[nodeId] = mesh;
+    }
     if (APP.scene) {
-      APP.scene.children(nodeId).forEach(function (k) { if (k.type === "sensor") drawSensor(k, parent); });
+      APP.scene.children(nodeId).forEach(function (k) { if (k.type === "sensor") drawSensor(k, holder); });
     }
-    return { mesh: mesh, len: m.len, r: m.r };
+    return holder;
   }
 
   function drawSensor(sensorNode, parent) {
@@ -134,9 +147,10 @@
     return g;
   }
 
-  function buildJoint(jn, parentObj, offsetX) {
+  function buildJoint(jn, parentObj) {
     var g = new T.Group();
-    g.position.set(offsetX || 0, 0, 0);
+    var mp = jn.mount || [0, 0, 0];
+    g.position.set(Number(mp[0]) || 0, Number(mp[1]) || 0, Number(mp[2]) || 0);
     g.userData.nodeId = jn.id;
     var oe = jn.origin || [0, 0, 0];
     g.userData.q0 = new T.Quaternion().setFromEuler(new T.Euler(
@@ -155,15 +169,9 @@
     g.add(linkGroup);
 
     var drawn = drawLink(geo, linkGroup, link ? link.id : jn.id);
-    if (geo.barrel) {
-      var br = new T.Mesh(new T.CylinderGeometry(drawn.r * 0.28, drawn.r * 0.28, Number(geo.barrel), 14), makeMat(0x8c3b2f));
-      br.rotation.z = -Math.PI / 2; br.position.x = drawn.len + Number(geo.barrel) / 2;
-      br.userData.nodeId = link ? link.id : jn.id;
-      linkGroup.add(br);
-      meshes[(link ? link.id : jn.id) + ":barrel"] = br;
-    }
+    var r = Math.max(0.02, Number(geo.r) || 0.04);
 
-    var jb = new T.Mesh(new T.CylinderGeometry(drawn.r * 1.6, drawn.r * 1.6, drawn.r * 2.0, 22), makeMat(0x8fa4b8));
+    var jb = new T.Mesh(new T.CylinderGeometry(r * 1.6, r * 1.6, r * 2.0, 22), makeMat(0x8fa4b8));
     jb.rotation.x = Math.PI / 2;
     jb.userData.nodeId = jn.id;
     g.add(jb);
@@ -171,15 +179,15 @@
 
     if (showJointAxes) {
       var ax = new T.Group();
-      ax.add(axisArrow(new T.Vector3(1, 0, 0), 0xff0000, Math.max(0.1, drawn.r * 2.6)));
-      ax.add(axisArrow(new T.Vector3(0, 1, 0), 0x00ff00, Math.max(0.1, drawn.r * 2.6)));
-      ax.add(axisArrow(new T.Vector3(0, 0, 1), 0x0000ff, Math.max(0.1, drawn.r * 2.6)));
+      ax.add(axisArrow(new T.Vector3(1, 0, 0), 0xff0000, Math.max(0.1, r * 2.6)));
+      ax.add(axisArrow(new T.Vector3(0, 1, 0), 0x00ff00, Math.max(0.1, r * 2.6)));
+      ax.add(axisArrow(new T.Vector3(0, 0, 1), 0x0000ff, Math.max(0.1, r * 2.6)));
       ax.userData.nodeId = jn.id;
       g.add(ax);
     }
     if (showNames) {
       var lab = makeLabel((jn.name || jn.id));
-      lab.position.set(drawn.r * 2.4, drawn.r * 1.6, 0);
+      lab.position.set(r * 2.4, r * 1.6, 0);
       lab.userData.nodeId = jn.id;
       g.add(lab);
     }
@@ -193,13 +201,13 @@
     kids.filter(function (k) { return k.type === "sensor"; }).forEach(function (k) { if (!link) drawSensor(k, linkGroup); });
 
     if (!childJoints.length) {
-      var tip = new T.Mesh(new T.ConeGeometry(drawn.r * 1.0, 0.07, 14), makeMat(0xd08a2a));
-      tip.rotation.z = -Math.PI / 2; tip.position.x = drawn.len + (Number(geo.barrel) || 0) + 0.035;
+      var tip = new T.Mesh(new T.ConeGeometry(r * 1.0, 0.07, 14), makeMat(0xd08a2a));
+      tip.rotation.z = -Math.PI / 2; tip.position.x = 0.05;
       tip.userData.nodeId = jn.id + ":tip";
       linkGroup.add(tip);
       meshes[jn.id + ":tip"] = tip;
     }
-    childJoints.forEach(function (c) { buildJoint(c, linkGroup, drawn.len); });
+    childJoints.forEach(function (c) { buildJoint(c, linkGroup); });
     return g;
   }
 
@@ -220,7 +228,7 @@
       if (k.type === "sensor") drawSensor(k, bg);
       else if (k.type === "link") drawLink(k.geometry || {}, bg, k.id);
     });
-    kids.filter(function (k) { return k.type === "joint"; }).forEach(function (c) { buildJoint(c, bg, 0); });
+    kids.filter(function (k) { return k.type === "joint"; }).forEach(function (c) { buildJoint(c, bg); });
     updateFK();
     refreshHighlight();
     return root;
@@ -370,8 +378,8 @@
     var hits = raycaster.intersectObjects(root.children, true);
     for (var i = 0; i < hits.length; i++) {
       var o = hits[i].object;
-      while (o && !o.userData.jointId) o = o.parent;
-      if (o && o.userData.jointId) return o.userData.jointId;
+      while (o && !o.userData.nodeId) o = o.parent;
+      if (o && o.userData.nodeId) return o.userData.nodeId;
     }
     return null;
   }
@@ -434,8 +442,8 @@
     var jid = null;
     for (var i = 0; i < hits.length && !jid; i++) {
       var o = hits[i].object;
-      while (o && !o.userData.jointId) o = o.parent;
-      if (o && o.userData.jointId) jid = o.userData.jointId;
+      while (o && !o.userData.nodeId) o = o.parent;
+      if (o && o.userData.nodeId) jid = o.userData.nodeId;
     }
     if (!jid) return;
     var n = nodeById(jid);

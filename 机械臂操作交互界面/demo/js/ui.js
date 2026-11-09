@@ -418,8 +418,13 @@
     }
     if (n.type === "link") {
       var g = n.geometry || {};
+      if (!g.shape || g.shape === "none") return "无模型";
       if (g.shape === "mesh") return "模型 " + (APP.mesh.names[n.id] || g.meshName || "(未载入)");
-      return (g.shape === "box" ? "长方" : (g.shape === "sphere" ? "球" : "圆柱")) + " " + U.fmt(g.len, 2) + " m";
+      if (g.shape === "cylinder") return "圆柱 r=" + U.fmt(g.r, 3) + " h=" + U.fmt(g.h, 3);
+      if (g.shape === "capsule") return "胶囊 r=" + U.fmt(g.r, 3) + " h=" + U.fmt(g.h, 3);
+      if (g.shape === "box") return "长方体 " + U.fmt(g.sx, 2) + "×" + U.fmt(g.sy, 2) + "×" + U.fmt(g.sz, 2);
+      if (g.shape === "sphere") return "球 r=" + U.fmt(g.r, 3);
+      return g.shape;
     }
     var s = n.sensor || {};
     return (s.role ? s.role + " " : "") + (s.uuid || s.kind || "");
@@ -543,11 +548,6 @@
     r.appendChild(U.el("span", "tbadge " + t.cls, t.tag));
     r.appendChild(U.el("span", "tname", n.name || n.id));
     r.appendChild(U.el("span", "tmeta", detailOf(n)));
-    if (n.type === "joint" && !n.special) {
-      var l = childrenOf(n.id).filter(function (k) { return k.type === "link"; })[0];
-      r.appendChild(U.el("span", "tchip", "连杆 " + (l && l.geometry ? U.fmt(l.geometry.len, 2) : "0.00") + " m"));
-      if (l) r.querySelector(".tchip") && (r.querySelector(".tchip").onclick = function (ev) { ev.stopPropagation(); ensureSelect(l.id); UI.renderSidebar(); UI.renderContext(); });
-    }
     r.oncontextmenu = function (ev) { openNodeMenu(ev, n); };
     r.title = "右键：编辑 / 添加子节点 / 删除";
     return r;
@@ -640,6 +640,7 @@
           if (x.type === "joint" && x.id !== n.id) parentOpts.push([x.id, x.id + " " + (x.name || "")]);
         });
         fields.parent = geomSel(form, "父关节", parentOpts, n.parent || "base");
+        fields.mount = geomVec(form, "安装位置 x/y/z m", n.mount || [0, 0, 0]);
         fields.axis = geomVec(form, "转轴（关节系）", n.axis || [0, 0, 1]);
         fields.origin = geomVec(form, "安装旋转 R/P/Y °", n.origin || [0, 0, 0]);
         fields.frame = geomVec(form, "连杆旋转 R/P/Y °", n.frame || [0, 0, 0]);
@@ -651,20 +652,39 @@
       }
     } else if (n.type === "link") {
       var g = n.geometry || (n.geometry = {});
-      fields.shape = geomSel(form, "几何来源", [["cylinder", "圆柱"], ["box", "长方体"], ["sphere", "球"], ["mesh", "导入模型（STL/OBJ）"]], g.shape || "cylinder");
-      fields.len = geomNum(form, "长度 m", g.len, "0.005");
-      fields.r = geomNum(form, "截面半径 m", g.r, "0.005");
-      fields.offset = geomVec(form, "偏移 x/y/z m", g.offset || [0, 0, 0]);
-      fields.barrel = geomNum(form, "枪管长度 m（0=无）", g.barrel || 0, "0.005");
-      var meshRow = U.el("div", "row");
-      meshRow.appendChild(U.el("label", null, "模型文件"));
-      var meshTxt = U.el("div", "v", APP.mesh.names[n.id] || g.meshName || "（未载入）");
-      meshRow.appendChild(meshTxt);
-      form.appendChild(meshRow);
-      var imp = U.el("button", "ghost", "导入 STL / OBJ");
-      imp.onclick = function () { pickMesh(n.id); };
-      form.appendChild(imp);
-      form.appendChild(hint("模型只存在内存里：刷新页面后文件名还在，几何需要重新导入（后续接 Jetson 文件系统后自动重载）。"));
+      fields.shape = geomSel(form, "几何模型", [["none", "无（只验证关节关系）"], ["cylinder", "圆柱"], ["capsule", "胶囊"], ["box", "长方体"], ["sphere", "球"], ["mesh", "导入模型（STL/OBJ）"]], g.shape || "none");
+      fields.shape.onchange = function () {
+        g.shape = fields.shape.value; store.save();
+        if (APP.view3d) APP.view3d.refresh();
+        UI.renderContext();
+      };
+      var shp = fields.shape.value;
+      if (shp === "none") {
+        form.appendChild(hint("无模型：三维里这个连杆不画几何，只保留关节坐标与轴线，用来单独验证关节关系。"));
+      } else if (shp === "cylinder") {
+        fields.r = geomNum(form, "半径 m", g.r, "0.005");
+        fields.h = geomNum(form, "高度 m", g.h, "0.005");
+      } else if (shp === "capsule") {
+        fields.r = geomNum(form, "半径 m", g.r, "0.005");
+        fields.h = geomNum(form, "柱段高度 m（不含两端半球）", g.h, "0.005");
+      } else if (shp === "box") {
+        fields.sx = geomNum(form, "长 x m", g.sx, "0.005");
+        fields.sy = geomNum(form, "宽 y m", g.sy, "0.005");
+        fields.sz = geomNum(form, "高 z m", g.sz, "0.005");
+      } else if (shp === "sphere") {
+        fields.r = geomNum(form, "半径 m", g.r, "0.005");
+      } else if (shp === "mesh") {
+        var meshRow = U.el("div", "row");
+        meshRow.appendChild(U.el("label", null, "模型文件"));
+        meshRow.appendChild(U.el("div", "v", APP.mesh.names[n.id] || g.meshName || "（未载入）"));
+        form.appendChild(meshRow);
+        fields.scale = geomNum(form, "缩放（毫米模型填 0.001）", g.scale || 1, "0.001");
+        var imp = U.el("button", "ghost", "导入 STL / OBJ");
+        imp.onclick = function () { pickMesh(n.id); };
+        form.appendChild(imp);
+        form.appendChild(hint("模型只存在内存里：刷新页面后文件名还在，几何需要重新导入。"));
+      }
+      fields.offset = geomVec(form, "模型偏移 x/y/z m", g.offset || [0, 0, 0]);
     } else {
       var s = n.sensor || (n.sensor = {});
       var linkOpts = [];
@@ -686,6 +706,7 @@
           return;
         }
         if (!APP.scene.reparent(n.id, fields.parent.value)) { log.warn("这个父节点会造成环，已拒绝"); return; }
+        n.mount = fields.mount.map(function (i) { return parseFloat(i.value) || 0; });
         n.axis = fields.axis.map(function (i) { return parseFloat(i.value) || 0; });
         n.origin = fields.origin.map(function (i) { return parseFloat(i.value) || 0; });
         n.frame = fields.frame.map(function (i) { return parseFloat(i.value) || 0; });
@@ -695,11 +716,13 @@
       } else if (n.type === "link") {
         var g2 = n.geometry || (n.geometry = {});
         g2.shape = fields.shape.value;
-        g2.len = Math.max(0.001, parseFloat(fields.len.value) || 0.001);
-        g2.r = Math.max(0.001, parseFloat(fields.r.value) || 0.001);
+        if (fields.r) g2.r = Math.max(0.0001, parseFloat(fields.r.value) || 0.0001);
+        if (fields.h) g2.h = Math.max(0.0001, parseFloat(fields.h.value) || 0.0001);
+        if (fields.sx) g2.sx = Math.max(0.0001, parseFloat(fields.sx.value) || 0.0001);
+        if (fields.sy) g2.sy = Math.max(0.0001, parseFloat(fields.sy.value) || 0.0001);
+        if (fields.sz) g2.sz = Math.max(0.0001, parseFloat(fields.sz.value) || 0.0001);
+        if (fields.scale) g2.scale = Math.max(0.000001, parseFloat(fields.scale.value) || 1);
         g2.offset = fields.offset.map(function (i) { return parseFloat(i.value) || 0; });
-        var b = parseFloat(fields.barrel.value) || 0;
-        if (b > 0) g2.barrel = b; else delete g2.barrel;
       } else if (n.type === "sensor") {
         if (fields.host && fields.host.value && fields.host.value !== n.parent && !APP.scene.reparent(n.id, fields.host.value)) {
           log.warn("sensor 只能挂在 link 下，已拒绝"); return;
