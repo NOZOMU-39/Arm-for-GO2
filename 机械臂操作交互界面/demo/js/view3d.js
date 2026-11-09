@@ -17,7 +17,9 @@
   var drag = null, moved = false, lastX = 0, lastY = 0;
   var frames = 0, fps = 0, fpsT = performance.now(), lastStats = 0;
   var raycaster = new T.Raycaster(), ndc = new T.Vector2();
+  var showJointModel = true, showLinkModel = true, showSensorModel = true;
   var showJointAxes = false, showNames = false, showSensorNames = false, showSensorAxes = false;
+  var builtCount = { link: 0, joint: 0, sensor: 0 };
   var started = false, warnShown = false;
   var pickedJoint = null;
 
@@ -121,10 +123,11 @@
         mesh.scale.set(scale, scale, scale);
       }
     }
-    if (mesh) {
+    if (mesh && showLinkModel) {
       mesh.userData.nodeId = nodeId;
       holder.add(mesh);
       meshes[nodeId] = mesh;
+      builtCount.link++;
     }
     if (APP.scene) {
       APP.scene.children(nodeId).forEach(function (k) { if (k.type === "sensor") drawSensor(k, holder); });
@@ -138,9 +141,13 @@
     g.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
     var rr2 = sensorNode.rot || [0, 0, 0];
     g.quaternion.setFromEuler(new T.Euler((Number(rr2[0]) || 0) * DEG, (Number(rr2[1]) || 0) * DEG, (Number(rr2[2]) || 0) * DEG, "XYZ"));
-    var box = new T.Mesh(new T.BoxGeometry(0.03, 0.022, 0.012), makeMat(0xd08a2a));
-    box.userData.nodeId = sensorNode.id;
-    g.add(box);
+    if (showSensorModel) {
+      var box = new T.Mesh(new T.BoxGeometry(0.03, 0.022, 0.012), makeMat(0xd08a2a));
+      box.userData.nodeId = sensorNode.id;
+      g.add(box);
+      meshes[sensorNode.id] = box;
+      builtCount.sensor++;
+    }
     if (showSensorNames) {
       var lab = makeLabel("传感器 " + (sensorNode.name || sensorNode.id));
       lab.position.set(0, 0, 0.07);
@@ -157,7 +164,6 @@
       g.add(sax);
     }
     parent.add(g);
-    meshes[sensorNode.id] = box;
     return g;
   }
 
@@ -185,11 +191,14 @@
     var drawn = drawLink(geo, linkGroup, link ? link.id : jn.id);
     var r = Math.max(0.02, Number(geo.r) || 0.04);
 
-    var jb = new T.Mesh(new T.CylinderGeometry(r * 1.6, r * 1.6, r * 2.0, 22), makeMat(0x8fa4b8));
-    jb.rotation.x = Math.PI / 2;
-    jb.userData.nodeId = jn.id;
-    g.add(jb);
-    meshes[jn.id + ":joint"] = jb;
+    if (showJointModel) {
+      var jb = new T.Mesh(new T.CylinderGeometry(r * 1.6, r * 1.6, r * 2.0, 22), makeMat(0x8fa4b8));
+      jb.rotation.x = Math.PI / 2;
+      jb.userData.nodeId = jn.id;
+      g.add(jb);
+      meshes[jn.id + ":joint"] = jb;
+      builtCount.joint++;
+    }
 
     if (showJointAxes) {
       var ax = new T.Group();
@@ -232,7 +241,7 @@
 
   function buildRobot() {
     if (root) baseGroup.remove(root);
-    nodes_ = {}; meshes = {};
+    nodes_ = {}; meshes = {}; builtCount = { link: 0, joint: 0, sensor: 0 };
     root = new T.Group(); baseGroup.add(root);
     if (!APP.scene) { APP.log.error("场景树未初始化"); return root; }
     var base = APP.scene.root();
@@ -580,10 +589,49 @@
       l.appendChild(cbx); l.appendChild(document.createTextNode(text));
       return l;
     }
-    bar.appendChild(toggle("关节名", showNames, function (v) { showNames = v; buildRobot(); }, "显示每个关节的名称标签（默认关）"));
-    bar.appendChild(toggle("关节坐标系", showJointAxes, function (v) { showJointAxes = v; buildRobot(); }, "显示每个关节自己的局部坐标系：红=X 绿=Y 蓝=Z（关节点上的坐标，不是世界坐标；默认关）"));
-    bar.appendChild(toggle("传感器名", showSensorNames, function (v) { showSensorNames = v; buildRobot(); }, "显示每个传感器的名称标签（默认关）"));
-    bar.appendChild(toggle("传感器坐标系", showSensorAxes, function (v) { showSensorAxes = v; buildRobot(); }, "显示每个传感器自己的局部坐标系：红=X 绿=Y 蓝=Z（默认关）"));
+    function dd(label, items) {
+      var wrap = document.createElement("div"); wrap.className = "dd";
+      var btn = document.createElement("button"); btn.className = "ghost dd-btn";
+      var menu = document.createElement("div"); menu.className = "dd-menu";
+      function refresh() {
+        var on = items.filter(function (i) { return i.get(); }).map(function (i) { return i.text; });
+        btn.textContent = label + "：" + (on.length ? on.join(" + ") : "全隐藏");
+      }
+      items.forEach(function (it) {
+        var l = document.createElement("label");
+        var cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = it.get();
+        cb.onchange = function () { it.set(cb.checked); buildRobot(); refresh(); };
+        l.appendChild(cb); l.appendChild(document.createTextNode(it.text));
+        menu.appendChild(l);
+      });
+      btn.onclick = function (e) {
+        e.stopPropagation();
+        var open = menu.classList.contains("open");
+        document.querySelectorAll(".dd-menu.open").forEach(function (m) { m.classList.remove("open"); });
+        if (!open) menu.classList.add("open");
+      };
+      wrap.appendChild(btn); wrap.appendChild(menu);
+      refresh();
+      return wrap;
+    }
+    bar.appendChild(dd("关节", [
+      { text: "模型", get: function () { return showJointModel; }, set: function (v) { showJointModel = v; } },
+      { text: "名称", get: function () { return showNames; }, set: function (v) { showNames = v; } },
+      { text: "坐标系", get: function () { return showJointAxes; }, set: function (v) { showJointAxes = v; } }
+    ]));
+    bar.appendChild(dd("传感器", [
+      { text: "模型", get: function () { return showSensorModel; }, set: function (v) { showSensorModel = v; } },
+      { text: "名称", get: function () { return showSensorNames; }, set: function (v) { showSensorNames = v; } },
+      { text: "坐标系", get: function () { return showSensorAxes; }, set: function (v) { showSensorAxes = v; } }
+    ]));
+    bar.appendChild(dd("连杆", [
+      { text: "模型", get: function () { return showLinkModel; }, set: function (v) { showLinkModel = v; } }
+    ]));
+    document.addEventListener("pointerdown", function (e) {
+      document.querySelectorAll(".dd").forEach(function (d) {
+        if (!d.contains(e.target)) { var m = d.querySelector(".dd-menu"); if (m) m.classList.remove("open"); }
+      });
+    });
 
     var st = document.createElement("div"); st.id = "v3dStats"; st.className = "v3d-stats";
     container.appendChild(st);
@@ -679,6 +727,8 @@
       ok: !!renderer, fps: fps, joints: jointNodes().length, mode: mode, base: baseSource(),
       baseImu: cfg().baseImuId || "base", names: showNames, jointAxes: showJointAxes,
       names: showNames, jointAxes: showJointAxes, sensorNames: showSensorNames, sensorAxes: showSensorAxes,
+      jointModel: showJointModel, linkModel: showLinkModel, sensorModel: showSensorModel,
+      counts: JSON.parse(JSON.stringify(builtCount)),
       labels: (function () { var n = 0; if (root) root.traverse(function (o) { if (o.isSprite) n++; }); return n; })(),
       sensorAxesCount: (function () { var n = 0; if (root) root.traverse(function (o) { if (o.userData && o.userData.sensorAxes) n++; }); return n; })(),
       camera: [cam.position.x, cam.position.y, cam.position.z],
