@@ -10,7 +10,7 @@
   if (!T) { APP.log.error("three.js 未加载：三维视图不可用"); return; }
 
   var DEG = Math.PI / 180;
-  var JOINT_COLOR = 0x3fae5a;      /* 关节：绿色 */
+  var JOINT_COLOR = 0x00ff00;      /* 关节：纯绿 RGB(0,255,0) */
   var SENSOR_COLOR = 0xff8c00;     /* 传感器：橙色 */
   var LINK_COLOR = 0x5a6b7c;       /* 连杆默认色，可在编辑器里改 */
   var renderer, scene, camPersp, camOrtho, cam, mode = "persp";
@@ -468,8 +468,16 @@
     applyCamera();
   }
 
+  function clearSelection() {
+    if (!APP.ui) return;
+    APP.ui.selNode = null; APP.ui.sel = null; APP.ui.selKind = null;
+    APP.ui.renderSidebar(); APP.ui.renderContext();
+    refreshHighlight();
+  }
+
   function onPointerUp(ev) {
     if (drag === "pick") { if (!moved) pick(ev); drag = null; return; }
+    if (drag === "pan" && !moved && !jointAt(ev)) { clearSelection(); }
     drag = null;
     if (canvas.releasePointerCapture) { try { canvas.releasePointerCapture(ev.pointerId); } catch (e) {} }
   }
