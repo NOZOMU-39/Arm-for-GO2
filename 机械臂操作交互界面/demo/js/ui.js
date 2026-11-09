@@ -168,13 +168,19 @@
       var it = U.el("div", "mitem online");
       it.appendChild(U.el("span", "dot"));
       it.appendChild(U.el("span", "nm", im.name + " · " + im.role));
-      it.appendChild(U.el("span", "meta", "1000 Hz"));
+      it.appendChild(U.el("span", "meta", im.hz + " Hz"));
       it.onclick = function () { UI.sel = "imu:" + im.id; UI.tab = "状态"; UI.renderContext(); };
       il.appendChild(it);
     });
-    host.appendChild(section("IMU", (mock.imus || []).length + " 台", [il,
-      hint("两路独立串口全速 1000 Hz（板上）；界面只取降频快照。曲线可切到 IMU 姿态/角速度。")
-    ], false));
+    var recRow = U.el("div", "btnrow");
+    var recBtn = U.el("button", "primary", mock.rec.active ? "■ 停止录制" : "● 开始录制");
+    recBtn.onclick = function () { if (mock.rec.active) mock.stopRecord(); else mock.startRecord(); UI.renderSidebar(); UI.renderContext(); };
+    recRow.appendChild(recBtn);
+    var recState = U.el("div", "hint"); recState.id = "rec_state";
+    recState.textContent = mock.rec.active ? ("录制中：" + mock.rec.tag) : ("会话 " + mock.rec.sessions.length + " 个");
+    host.appendChild(section("IMU", (mock.imus || []).length + " 台", [il, recRow, recState,
+      hint("两路独立串口全速 1000 Hz（板上）；界面只取降频快照。点一台看详细数值与质量位。")
+    ], true));
 
     var baseSel = U.el("select");
     [["fixed", "固定（世界水平）"], ["imu", "跟随底座 IMU"], ["manual", "手动欧拉角"]].forEach(function (o) {
@@ -217,13 +223,36 @@
     if (im) {
       title.textContent = im.name;
       var ci = U.el("div", "card");
-      ci.appendChild(U.el("h4", null, "IMU 实时（模拟）"));
-      ci.appendChild(kvRow("Roll °", "imu_roll"));
-      ci.appendChild(kvRow("Pitch °", "imu_pitch"));
-      ci.appendChild(kvRow("Yaw °", "imu_yaw"));
-      ci.appendChild(kvRow("角速度 °/s", "imu_gyr"));
+      ci.appendChild(U.el("h4", null, "姿态（欧拉 °）"));
+      ci.appendChild(kvRow("Roll", "imu_roll"));
+      ci.appendChild(kvRow("Pitch", "imu_pitch"));
+      ci.appendChild(kvRow("Yaw", "imu_yaw"));
       host.appendChild(ci);
-      host.appendChild(hint("型号 " + im.model + " · UUID " + im.uuid + " · 板上 1000 Hz，界面 20 Hz 快照"));
+      var c2 = U.el("div", "card");
+      c2.appendChild(U.el("h4", null, "角速度（°/s）与加计（g）"));
+      c2.appendChild(kvRow("Gyro X/Y/Z", "imu_gyr"));
+      c2.appendChild(kvRow("Acc X/Y/Z", "imu_acc"));
+      c2.appendChild(kvRow("|a|", "imu_amag"));
+      host.appendChild(c2);
+      var c3 = U.el("div", "card");
+      c3.appendChild(U.el("h4", null, "质量位（0x91 main_status 解析）"));
+      c3.appendChild(kvRow("ACC_SAT", "imu_accsat"));
+      c3.appendChild(kvRow("GYR_SAT", "imu_gyrsat"));
+      c3.appendChild(kvRow("STATIC", "imu_static"));
+      c3.appendChild(kvRow("温度", "imu_temp"));
+      host.appendChild(c3);
+      var c4 = U.el("div", "card");
+      c4.appendChild(U.el("h4", null, "设备与录制"));
+      c4.appendChild(kvRow("型号 / UUID", "imu_id"));
+      c4.appendChild(kvRow("板上速率", "imu_rate"));
+      c4.appendChild(kvRow("录制", "imu_rec"));
+      var rb = U.el("div", "btnrow");
+      var rbtn = U.el("button", "primary", mock.rec.active ? "停止录制" : "开始录制");
+      rbtn.onclick = function () { if (mock.rec.active) mock.stopRecord(); else mock.startRecord("imu_panel"); UI.renderContext(); UI.renderSidebar(); };
+      rb.appendChild(rbtn);
+      c4.appendChild(rb);
+      host.appendChild(c4);
+      host.appendChild(hint("双路时间差：当前显示模拟值 0.21 ms；真机由 Jetson 端给出实测（M3 结论：电学偏差 ≤0.5 ms）。"));
       UI.updateLive();
       return;
     }
@@ -392,6 +421,15 @@
       set("imu_pitch", U.fmt(im.pitch, 2));
       set("imu_yaw", U.fmt(im.yaw, 2));
       set("imu_gyr", U.fmt(im.gx, 2) + " / " + U.fmt(im.gy, 2) + " / " + U.fmt(im.gz, 2));
+      set("imu_acc", U.fmt(im.ax, 3) + " / " + U.fmt(im.ay, 3) + " / " + U.fmt(im.az, 3));
+      set("imu_amag", U.fmt(Math.sqrt(im.ax * im.ax + im.ay * im.ay + im.az * im.az), 3) + " g");
+      set("imu_accsat", im.accSat ? "是（饱和）" : "否");
+      set("imu_gyrsat", im.gyrSat ? "是（饱和）" : "否");
+      set("imu_static", im.isStatic ? "是（判静止）" : "否");
+      set("imu_temp", U.fmt(im.temp, 1) + " ℃");
+      set("imu_id", im.model + " / " + im.uuid);
+      set("imu_rate", im.hz + " Hz（两路独立串口全速）");
+      set("imu_rec", mock.rec.active ? ("录制中 " + mock.rec.tag) : ("未录制 · 会话 " + mock.rec.sessions.length + " 个"));
     }
   };
 
@@ -715,6 +753,8 @@
     bus.on("ui-tick", function () {
       UI.chart.push(); UI.chart.draw();
       U.$("#frameBadge").textContent = mock.framesPerSec + " 帧/秒";
+      var rs = document.getElementById("rec_state");
+      if (rs) rs.textContent = mock.rec.active ? ("录制中：" + mock.rec.tag + " · " + U.fmt((Date.now() - mock.rec.startedAt) / 1000, 1) + " s") : ("会话 " + mock.rec.sessions.length + " 个");
       if (UI.tab === "状态" || UI.tab === "标定") UI.updateLive();
     });
     bus.on("motors-changed", function () {

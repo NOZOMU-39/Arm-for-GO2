@@ -204,6 +204,8 @@ window.APP = window.APP || {};
     started: false,
     estop: false,
     imus: [],
+    rec: { active: false, startedAt: 0, tag: "", sessions: [] },
+    sync: { lagMs: 0.21, updatedAt: 0 },
     t0: Date.now(),
 
     attach: function (cfg) {
@@ -217,7 +219,9 @@ window.APP = window.APP || {};
       });
       this.imus = (cfg.imus || []).map(function (im) {
         return { id: im.id, name: im.name, role: im.role, model: im.model, uuid: im.uuid,
-                 roll: 0, pitch: 0, yaw: 0, gx: 0, gy: 0, gz: 0, temp: 30, phase: Math.random() * 6.283 };
+                 roll: 0, pitch: 0, yaw: 0, gx: 0, gy: 0, gz: 0,
+                 ax: 0, ay: 0, az: 1, temp: 30, phase: Math.random() * 6.283,
+                 accSat: false, gyrSat: false, isStatic: true, hz: 1000, lost: 0 };
       });
       this.started = true;
       log.ok("虚拟总线就绪：" + this.motors.length + " 台电机，设备侧全速模拟（不占真实总线）");
@@ -286,9 +290,52 @@ window.APP = window.APP || {};
         im.gx = 1.86 * Math.cos(tsec * 0.31 + im.phase) + 0.02 * (Math.random() - 0.5);
         im.gy = 1.72 * Math.cos(tsec * 0.43 + im.phase * 1.7) + 0.02 * (Math.random() - 0.5);
         im.gz = 1.32 * Math.cos(tsec * 0.11 + im.phase * 0.6) + 0.02 * (Math.random() - 0.5);
+        var rad = Math.PI / 180;
+        var pr = im.pitch * rad, rl = im.roll * rad;
+        im.ax = -Math.sin(pr) + 0.004 * (Math.random() - 0.5);
+        im.ay = Math.sin(rl) * Math.cos(pr) + 0.004 * (Math.random() - 0.5);
+        im.az = Math.cos(rl) * Math.cos(pr) + 0.004 * (Math.random() - 0.5);
+        var mag = Math.sqrt(im.gx * im.gx + im.gy * im.gy + im.gz * im.gz);
+        im.isStatic = mag < 0.5;
+        im.accSat = Math.abs(im.az) > 16;
+        im.gyrSat = mag > 3800;
         im.temp = 30 + Math.sin(tsec * 0.02 + im.phase) * 0.6;
       });
       bus.emit("polled", ms);
+    },
+    startRecord: function (tag) {
+      if (this.rec.active) { log.warn("已经在录制中：" + this.rec.tag); return; }
+      this.rec.active = true;
+      this.rec.startedAt = Date.now();
+      var d = new Date();
+      function p(n) { return String(n).length < 2 ? "0" + n : String(n); }
+      this.rec.tag = tag || ("rec_" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()));
+      log.ok("开始录制：" + this.rec.tag + "（两路各 1000 Hz，原始 64 B/帧）");
+      bus.emit("rec-changed");
+    },
+    stopRecord: function () {
+      if (!this.rec.active) { log.warn("当前没有在录制"); return; }
+      var dur = (Date.now() - this.rec.startedAt) / 1000;
+      var frames = Math.round(dur * 1000);
+      var d = new Date(this.rec.startedAt);
+      function p(n) { return String(n).length < 2 ? "0" + n : String(n); }
+      var session = {
+        name: this.rec.tag,
+        start: d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()),
+        dur: dur,
+        framesPerCh: frames,
+        sizeMB: (frames * 2 * 64) / (1024 * 1024),
+        keep: false
+      };
+      this.rec.sessions.unshift(session);
+      this.rec.active = false;
+      log.ok("录制结束：" + session.name + " · " + U.fmt(dur, 1) + " s · " + U.fmt(session.sizeMB, 1) + " MB");
+      bus.emit("rec-changed");
+    },
+    keepSession: function (name) {
+      this.rec.sessions.forEach(function (x) { if (x.name === name) x.keep = true; });
+      log.ok("已标记保留：" + name + "（配额不会删）");
+      bus.emit("rec-changed");
     },
     setEstop: function (on) {
       this.estop = !!on;
