@@ -17,7 +17,7 @@
   var drag = null, moved = false, lastX = 0, lastY = 0;
   var frames = 0, fps = 0, fpsT = performance.now(), lastStats = 0;
   var raycaster = new T.Raycaster(), ndc = new T.Vector2();
-  var showJointAxes = false, showNames = true, started = false, warnShown = false;
+  var showJointAxes = false, showNames = false, started = false, warnShown = false;
   var pickedJoint = null;
 
   function cfg() { return (APP.store.cfg && APP.store.cfg.robot) || {}; }
@@ -93,19 +93,15 @@
       var sh = j.shape || {};
       var r = Number(sh.r) || (Math.min(Number(sh.w) || 0.08, Number(sh.h) || 0.08) / 2) || 0.04;
 
-      var link;
-      if (sh.type === "box") {
-        link = new T.Mesh(new T.BoxGeometry(r * 1.1, r * 1.1, len), makeMat(0x5a6b7c));
-        link.position.z = len / 2;
-      } else {
-        link = new T.Mesh(new T.CylinderGeometry(r * 0.55, r * 0.55, len, 18), makeMat(0x5a6b7c));
-        link.rotation.x = Math.PI / 2; link.position.z = len / 2;
-      }
+      /* 代理几何统一圆柱，轴线沿局部 +Z */
+      var link = new T.Mesh(new T.CylinderGeometry(r * 0.55, r * 0.55, len, 20), makeMat(0x5a6b7c));
+      link.rotation.x = Math.PI / 2; link.position.z = len / 2;
       link.userData.jointId = j.id;
       g.add(link);
       meshes[j.id] = link;
 
-      var jb = new T.Mesh(new T.BoxGeometry(r * 2.2, r * 2.2, r * 2.2), makeMat(0x8fa4b8));
+      var jb = new T.Mesh(new T.CylinderGeometry(r * 1.6, r * 1.6, r * 2.0, 22), makeMat(0x8fa4b8));
+      jb.rotation.x = Math.PI / 2;
       jb.userData.jointId = j.id;
       g.add(jb);
       meshes[j.id + ":joint"] = jb;
@@ -361,6 +357,25 @@
     el.textContent = fps + " fps · 基座输入 " + srcName + " · 末端 (" + tip.x.toFixed(2) + ", " + tip.y.toFixed(2) + ", " + tip.z.toFixed(2) + ") m";
   }
 
+  function inputOptions() {
+    var out = [["fixed", "基座输入：固定"], ["manual", "基座输入：手动欧拉角"]];
+    imuList().forEach(function (x) { out.push(["imu:" + x.id, "基座输入：IMU #" + x.id + " " + x.name]); });
+    return out;
+  }
+
+  function currentInputValue() {
+    var s = baseSource();
+    return s === "input" ? ("imu:" + (cfg().baseImuId || "base")) : s;
+  }
+
+  function applyInputValue(v) {
+    var r = APP.store.cfg.robot;
+    if (v.indexOf("imu:") === 0) { r.baseSource = "input"; r.baseImuId = v.slice(4); }
+    else { r.baseSource = v; }
+    APP.store.save(); warnShown = false; applyBase(); APP.ui.renderSidebar();
+    APP.log.info("基座姿态输入改为：" + v);
+  }
+
   function buildBar() {
     var bar = document.getElementById("v3dBar");
     if (!bar) return;
@@ -378,8 +393,10 @@
       return s;
     }
 
+    var lab = document.createElement("span"); lab.className = "v3d-lab"; lab.textContent = "视图定向";
+    bar.appendChild(lab);
     bar.appendChild(sel([
-      ["iso", "视图定向：等轴测"], ["front", "前视"], ["back", "后视"], ["left", "左视"], ["right", "右视"],
+      ["iso", "等轴测"], ["front", "前视"], ["back", "后视"], ["left", "左视"], ["right", "右视"],
       ["top", "俯视"], ["bottom", "仰视"], ["iso2", "上下二等角轴测"], ["iso3", "左右二等角轴测"]
     ], "iso", function (v) { setView(v); }, "视图定向（SW 式）"));
 
@@ -390,41 +407,21 @@
     bar.appendChild(sel([["persp", "透视"], ["ortho", "正交"]], mode, function (v) { setMode(v); }, "投影类型"));
     var sep = document.createElement("span"); sep.className = "tb-sep"; bar.appendChild(sep);
 
-    bar.appendChild(sel([
-      ["fixed", "基座输入：固定"], ["input", "基座输入：IMU"], ["manual", "基座输入：手动欧拉角"]
-    ], baseSource(), function (v) {
-      var r = APP.store.cfg.robot;
-      r.baseSource = v;
-      if (v === "input") r.baseImuId = r.baseImuId || (imuList()[0] && imuList()[0].id) || "base";
-      APP.store.save(); warnShown = false; applyBase(); rebuildDevSel(); APP.ui.renderSidebar();
-      APP.log.info("基座姿态输入改为：" + v);
-    }, "基座姿态的输入量来源"));
-
-    var devSel = document.createElement("select");
-    devSel.id = "v3dBaseImu";
-    devSel.title = "选哪台 IMU 的姿态作为基座输入";
-    imuList().forEach(function (x) {
-      var op = document.createElement("option"); op.value = x.id; op.textContent = "输入设备：#" + x.id + " " + x.name;
-      if ((cfg().baseImuId || "base") === x.id) op.selected = true;
-      devSel.appendChild(op);
-    });
-    devSel.disabled = baseSource() !== "input";
-    devSel.onchange = function () {
-      APP.store.cfg.robot.baseImuId = devSel.value; APP.store.save(); warnShown = false; applyBase(); APP.ui.renderSidebar();
-    };
-    bar.appendChild(devSel);
+    var inSel = sel(inputOptions(), currentInputValue(), applyInputValue, "基座姿态的输入量来源（固定/手动/某台 IMU）");
+    inSel.id = "v3dBaseInput";
+    bar.appendChild(inSel);
 
     function toggle(text, on, cb, title) {
-      var lab = document.createElement("label");
-      lab.className = "chk" + (on ? " on" : "");
-      if (title) lab.title = title;
+      var l = document.createElement("label");
+      l.className = "chk" + (on ? " on" : "");
+      if (title) l.title = title;
       var cbx = document.createElement("input"); cbx.type = "checkbox"; cbx.checked = on;
-      cbx.onchange = function () { lab.classList.toggle("on", cbx.checked); cb(cbx.checked); };
-      lab.appendChild(cbx); lab.appendChild(document.createTextNode(text));
-      return lab;
+      cbx.onchange = function () { l.classList.toggle("on", cbx.checked); cb(cbx.checked); };
+      l.appendChild(cbx); l.appendChild(document.createTextNode(text));
+      return l;
     }
-    bar.appendChild(toggle("关节名", showNames, function (v) { showNames = v; buildRobot(); }, "在每个关节旁显示 J编号 与关节名称"));
-    bar.appendChild(toggle("关节轴", showJointAxes, function (v) { showJointAxes = v; buildRobot(); }, "显示每个关节自己的局部坐标轴：红=X 绿=Y 蓝=Z（关节坐标，不是世界坐标）"));
+    bar.appendChild(toggle("关节名", showNames, function (v) { showNames = v; buildRobot(); }, "在每个关节旁显示 J编号 与关节名称（默认关）"));
+    bar.appendChild(toggle("关节轴", showJointAxes, function (v) { showJointAxes = v; buildRobot(); }, "显示每个关节自己的局部坐标轴：红=X 绿=Y 蓝=Z（关节坐标，不是世界坐标；默认关）"));
 
     var st = document.createElement("div"); st.id = "v3dStats"; st.className = "v3d-stats";
     container.appendChild(st);
