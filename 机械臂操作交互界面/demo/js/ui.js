@@ -502,7 +502,7 @@
       card2.appendChild(U.el("h4", null, "电机参数（型号 / ID / 减速比 / 方向 / 备注 都在这里）"));
       card2.appendChild(f);
       host.appendChild(card2);
-      host.appendChild(hint("改完点『应用设置』；点顶栏『保存』才会写进导出文件。"));
+      host.appendChild(hint("改完点『应用设置』即自动存到本机（浏览器本地存储）；要给别人或换机器用，再点顶栏『导出』存成 json。"));
     }
 
     if (UI.tab === "安全") {
@@ -925,6 +925,16 @@
       r.classList.toggle("hidden", !on);
       al.classList.toggle("hidden", !on);
       if (on) al.textContent = "急停保持";
+    });
+    bus.on("saved", function (at) {
+      var s = document.getElementById("saveState");
+      if (!s) return;
+      var d = new Date(at);
+      function p(n) { return String(n).length < 2 ? "0" + n : String(n); }
+      s.textContent = "已自动保存 " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+      s.classList.add("on");
+      clearTimeout(UI.saveTimer);
+      UI.saveTimer = setTimeout(function () { s.classList.remove("on"); }, 1500);
     });
     bus.on("log", function (it) { UI.appendLog(it); });
     bus.on("log-clear", function () { U.$("#logList").innerHTML = ""; });

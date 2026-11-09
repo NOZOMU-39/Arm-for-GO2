@@ -158,8 +158,14 @@ window.APP = window.APP || {};
       return this.cfg;
     },
     save: function () {
-      try { localStorage.setItem(STORE_KEY, JSON.stringify(this.cfg)); return true; }
-      catch (e) { log.error("配置保存失败：" + e.message); return false; }
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify(this.cfg));
+        bus.emit("saved", Date.now());
+        return true;
+      } catch (e) {
+        log.error("配置保存失败：" + e.message);
+        return false;
+      }
     },
     reset: function () { this.cfg = this.defaults(); this.save(); return this.cfg; }
   };
