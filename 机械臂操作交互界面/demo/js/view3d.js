@@ -121,6 +121,14 @@
       linkGroup.add(link);
       meshes[j.id] = link;
 
+      if (j.barrel) {
+        var br = new T.Mesh(new T.CylinderGeometry(r * 0.28, r * 0.28, j.barrel, 14), makeMat(0x8c3b2f));
+        br.rotation.z = -Math.PI / 2; br.position.x = len + j.barrel / 2;
+        br.userData.jointId = j.id;
+        linkGroup.add(br);
+        meshes[j.id + ":barrel"] = br;
+      }
+
       var jb = new T.Mesh(new T.CylinderGeometry(r * 1.6, r * 1.6, r * 2.0, 22), makeMat(0x8fa4b8));
       jb.rotation.x = Math.PI / 2;
       jb.userData.jointId = j.id;
@@ -146,7 +154,7 @@
       var kids = list.filter(function (c) { return (c.parent || "") === j.id; });
       if (!kids.length) {
         var tip = new T.Mesh(new T.ConeGeometry(r * 1.0, 0.07, 14), makeMat(0xd08a2a));
-        tip.rotation.z = -Math.PI / 2; tip.position.x = len + 0.035;
+        tip.rotation.z = -Math.PI / 2; tip.position.x = len + (j.barrel || 0) + 0.035;
         tip.userData.jointId = j.id;
         linkGroup.add(tip);
         meshes[j.id + ":tip"] = tip;
@@ -509,7 +517,7 @@
     buildRobot();
     requestAnimationFrame(function () {
       resize();
-      setView("iso");
+      setView("front");   /* 默认侧视：与构型画布视角一致 */
       fit();
     });
 

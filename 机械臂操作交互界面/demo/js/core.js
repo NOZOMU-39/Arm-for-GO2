@@ -117,6 +117,7 @@ window.APP = window.APP || {};
       baseSource: "fixed",         /* fixed | input | manual —— 基座姿态的输入选择（默认固定） */
       baseImuId: "base",           /* baseSource=input 时，姿态取自哪台 IMU */
       baseEuler: [0, 0, 0],
+      pose0: [0, 0, 0, 0],   /* 上电显示姿态：画布默认竖直（各俯仰关节 0°） */
       joints: [
         /* URDF 约定：关节系 z = 转轴；frame 是关节系到连杆系的固定旋转 */
         { id: "j1", name: "云台Yaw", parent: "base", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, -90, 0], fk2: true,
@@ -126,7 +127,7 @@ window.APP = window.APP || {};
         { id: "j3", name: "小臂Pitch", parent: "j2", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], fk2: true,
           zero: 0, dir: 1, len: 0.30, motorId: 3, shape: { type: "box", w: 0.08, h: 0.08, d: 0.30 } },
         { id: "j4", name: "手腕Pitch", parent: "j3", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], fk2: true,
-          zero: 0, dir: 1, len: 0.10, motorId: 4, shape: { type: "box", w: 0.07, h: 0.07, d: 0.10 } }
+          zero: 0, dir: 1, len: 0.10, barrel: 0.13, motorId: 4, shape: { type: "box", w: 0.07, h: 0.07, d: 0.10 } }
       ]
     },
     poses: { rest: null, def: null },
@@ -245,11 +246,14 @@ window.APP = window.APP || {};
 
     attach: function (cfg) {
       var self = this;
-      this.motors = (cfg.motors || []).map(function (m) {
+      var p0 = (cfg.robot && cfg.robot.pose0) || [];
+      this.motors = (cfg.motors || []).map(function (m, i) {
         var mo = new Motor(U.clone(m));
-        mo.basePhase = Math.random() * Math.PI * 2;
+        mo.home = null;
+    mo.basePhase = Math.random() * Math.PI * 2;
         mo.gain = 8 + Math.random() * 12;
         mo.rateDegPerSec = 45 + Math.random() * 40;
+        if (typeof p0[i] === "number") { mo.home = p0[i]; mo.raw = mo.out2rot(p0[i]); }
         return mo;
       });
       this.imus = (cfg.imus || []).map(function (im) {
@@ -305,8 +309,8 @@ window.APP = window.APP || {};
         var target = m.targetOut;
         if (target == null) {
           var t = (now - self.t0) / 1000;
-          target = (m.limMinDeg == null ? -30 : m.limMinDeg) +
-                   ((m.limMaxDeg == null ? 30 : m.limMaxDeg) - (m.limMinDeg == null ? -30 : m.limMinDeg)) / 2 +
+          var ctr = (m.home == null) ? ((m.limMinDeg == null ? -30 : m.limMinDeg) + (m.limMaxDeg == null ? 30 : m.limMaxDeg)) / 2 : m.home;
+          target = ctr +
                    Math.sin(t * 0.5 + m.basePhase) * m.gain;
         }
         var step = m.rateDegPerSec * (ms / 1000);
