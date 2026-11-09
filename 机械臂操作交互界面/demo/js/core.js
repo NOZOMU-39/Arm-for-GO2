@@ -155,7 +155,6 @@ window.APP = window.APP || {};
         repeatRateMs: 60,
         map: {}
       },
-      keyboard: { stepDeg: 2, accelStepDeg: 10, holdRepeatMs: 100 }
     }
   };
 
@@ -186,6 +185,34 @@ window.APP = window.APP || {};
           merged.robot.links = lks;
         }
 
+        /* 配置自愈：关节 id 去重、父关节合法、无环、每节都有杆 */
+        if (merged.robot) {
+          var jj = merged.robot.joints || [];
+          var seenId = {};
+          jj.forEach(function (j, i) {
+            var id = j.id || ("j" + (i + 1));
+            if (seenId[id]) { var n = 2; while (seenId[id + "_" + n]) n++; id = id + "_" + n; j._renamed = j.id; j.id = id; }
+            seenId[id] = true;
+            j.id = id;
+          });
+          var ids = {}; jj.forEach(function (j) { ids[j.id] = true; });
+          jj.forEach(function (j) { if (j.parent !== "base" && !ids[j.parent]) j.parent = "base"; });
+          jj.forEach(function (j) {
+            var guard = {}, cur = j;
+            while (cur && cur.parent && cur.parent !== "base") {
+              if (guard[cur.id]) { j.parent = "base"; break; }
+              guard[cur.id] = true;
+              cur = jj.filter(function (x) { return x.id === cur.parent; })[0];
+            }
+          });
+          merged.robot.links = merged.robot.links || {};
+          jj.forEach(function (j) {
+            if (!merged.robot.links[j.id]) {
+              merged.robot.links[j.id] = { len: Number(j.len) || 0.15, r: 0.05, shape: "cylinder", offset: [0, 0, 0] };
+              if (j.barrel) merged.robot.links[j.id].barrel = j.barrel;
+            }
+          });
+        }
         if (merged.record && !merged.record.items) {
           var items = [];
           (merged.record.motorIds || []).forEach(function (id) {

@@ -458,7 +458,10 @@
       r.appendChild(U.el("span", "tmeta", im.uuid || ""));
       wrap.appendChild(r);
     }
+    var walked = {};
     function add(j, depth) {
+      if (walked[j.id] || depth > 40) { return; }
+      walked[j.id] = true;
       var idx = list.indexOf(j) + 1;
       var L = (r0.links || {})[j.id] || {};
       var r = U.el("div", "trow" + (UI.selKind === "joint" && UI.selJoint === j.id ? " active" : ""));
