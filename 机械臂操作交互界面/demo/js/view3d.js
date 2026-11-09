@@ -21,6 +21,7 @@
   }
   function hexOf(s, fallback) { return (s && /^#[0-9a-fA-F]{6}$/.test(s)) ? parseInt(s.slice(1), 16) : fallback; }
   var renderer, scene, camPersp, camOrtho, cam, mode = "persp";
+  var curView = "front", viewSel = null, modeSel = null, saveTimer = null;
   var root = null, baseGroup = null, nodes_ = {}, meshes = {};
   var container, canvas;
   var target = new T.Vector3(0, 0, 0.45), radius = 3.0, theta = -Math.PI / 2, phi = Math.PI / 2.6;
@@ -399,6 +400,7 @@
       var size = new T.Vector3(); box.getSize(size);
       radius = Math.max(size.length() * 1.15, 0.6);
     }
+    saveViewSoon();
     applyCamera();
   }
 
@@ -408,16 +410,37 @@
     iso: [1, -1, 0.75], iso2: [1, -1, 1], iso3: [-1, -1, 1]
   };
 
+  function viewCfg() { return (APP.store.cfg.view) || (APP.store.cfg.view = {}); }
+  function saveView() {
+    if (!APP.store || !APP.store.cfg) return;
+    var v = viewCfg();
+    v.saved = true; v.mode = mode; v.view = curView;
+    v.theta = theta; v.phi = phi; v.radius = radius;
+    v.target = [target.x, target.y, target.z];
+    APP.store.save();
+  }
+  function saveViewSoon() {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveView, 250);
+  }
+  function syncViewUI() {
+    if (viewSel) viewSel.value = curView;
+    if (modeSel) modeSel.value = mode;
+  }
+
   function setView(name) {
+    curView = VIEWS[name] ? name : "iso";
     var d = VIEWS[name] || VIEWS.iso;
     var off = new T.Vector3(d[0], d[1], d[2]).normalize().multiplyScalar(radius);
     phi = Math.acos(Math.max(-1, Math.min(1, off.z / radius)));
     theta = Math.atan2(off.y, off.x);
     applyCamera();
+    syncViewUI(); saveViewSoon();
   }
 
   function setMode(m) {
     mode = m;
+    syncViewUI(); saveViewSoon();
     var pos = cam.position.clone();
     cam = (m === "ortho") ? camOrtho : camPersp;
     cam.position.copy(pos);
@@ -486,6 +509,7 @@
   function onPointerUp(ev) {
     if (drag === "pick") { if (!moved) pick(ev); drag = null; return; }
     if (drag === "pan" && !moved && !jointAt(ev)) { clearSelection(); }
+    if (drag === "rotate" || drag === "pan") saveViewSoon();
     drag = null;
     if (canvas.releasePointerCapture) { try { canvas.releasePointerCapture(ev.pointerId); } catch (e) {} }
   }
@@ -493,6 +517,7 @@
   function onWheel(ev) {
     radius = Math.max(0.15, Math.min(40, radius * Math.exp(ev.deltaY * 0.0012)));
     applyCamera();
+    saveViewSoon();
     ev.preventDefault();
   }
 
@@ -605,16 +630,18 @@
 
     var lab = document.createElement("span"); lab.className = "v3d-lab"; lab.textContent = "视图定向";
     bar.appendChild(lab);
-    bar.appendChild(sel([
+    viewSel = sel([
       ["iso", "等轴测"], ["front", "前视"], ["back", "后视"], ["left", "左视"], ["right", "右视"],
       ["top", "俯视"], ["bottom", "仰视"], ["iso2", "上下二等角轴测"], ["iso3", "左右二等角轴测"]
-    ], "iso", function (v) { setView(v); }, "视图定向（SW 式）"));
+    ], curView, function (v) { setView(v); }, "视图定向（SW 式）");
+    bar.appendChild(viewSel);
 
     var fb = document.createElement("button");
     fb.className = "ghost"; fb.textContent = "适应"; fb.title = "缩放到合适大小（画布内双击同效）";
     fb.onclick = fit; bar.appendChild(fb);
 
-    bar.appendChild(sel([["persp", "透视"], ["ortho", "正交"]], mode, function (v) { setMode(v); }, "投影类型"));
+    modeSel = sel([["persp", "透视"], ["ortho", "正交"]], mode, function (v) { setMode(v); }, "投影类型");
+    bar.appendChild(modeSel);
     var sep = document.createElement("span"); sep.className = "tb-sep"; bar.appendChild(sep);
 
     function toggle(text, on, cb, title) {
@@ -710,8 +737,21 @@
     buildRobot();
     requestAnimationFrame(function () {
       resize();
-      setView("front");   /* 默认侧视：与构型画布视角一致 */
-      fit();
+      var sv = (APP.store.cfg && APP.store.cfg.view) || null;
+      if (sv && sv.saved) {
+        mode = (sv.mode === "ortho") ? "ortho" : "persp";
+        cam = (mode === "ortho") ? camOrtho : camPersp;
+        curView = sv.view || "front";
+        theta = Number(sv.theta); if (!isFinite(theta)) theta = 0;
+        phi = Number(sv.phi); if (!isFinite(phi)) phi = Math.PI / 2;
+        radius = Number(sv.radius); if (!isFinite(radius) || radius <= 0) radius = 1.2;
+        if (sv.target && sv.target.length === 3) target.set(Number(sv.target[0]) || 0, Number(sv.target[1]) || 0, Number(sv.target[2]) || 0);
+        applyCamera();
+      } else {
+        setView("front");   /* 默认侧视：与构型画布视角一致 */
+        fit();
+      }
+      syncViewUI();
     });
 
     canvas.addEventListener("pointerdown", onPointerDown);
@@ -797,6 +837,10 @@
   };
 
   /* 自检用：取某个连杆/传感器模型的整体位姿（holder 的局部平移 + 世界位姿） */
+  V.viewState = function () {
+    return { mode: mode, view: curView, theta: theta, phi: phi, radius: radius, target: [target.x, target.y, target.z], saved: !!(APP.store.cfg.view && APP.store.cfg.view.saved) };
+  };
+
   V.debugNode = function (id) {
     var m = meshes[id];
     if (!m || !m.parent) return null;
