@@ -119,13 +119,13 @@ window.APP = window.APP || {};
       baseEuler: [0, 0, 0],
       joints: [
         /* URDF 约定：关节系 z = 转轴；frame 是关节系到连杆系的固定旋转 */
-        { id: "j1", name: "云台Yaw", parent: "base", type: "revolute", axis: [0, 0, 1], frame: [0, 0, 0],
+        { id: "j1", name: "云台Yaw", parent: "base", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, -90, 0], fk2: true,
           zero: 0, dir: 1, len: 0.10, motorId: 1, shape: { type: "cylinder", r: 0.06, h: 0.12 } },
-        { id: "j2", name: "大臂Pitch", parent: "j1", type: "revolute", axis: [0, 0, 1], origin: [-90, 0, 0], frame: [90, 0, 0],
+        { id: "j2", name: "大臂Pitch", parent: "j1", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], fk2: true,
           zero: 0, dir: 1, len: 0.32, motorId: 2, shape: { type: "box", w: 0.09, h: 0.09, d: 0.32 } },
-        { id: "j3", name: "小臂Pitch", parent: "j2", type: "revolute", axis: [0, 0, 1], origin: [-90, 0, 0], frame: [90, 0, 0],
+        { id: "j3", name: "小臂Pitch", parent: "j2", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], fk2: true,
           zero: 0, dir: 1, len: 0.30, motorId: 3, shape: { type: "box", w: 0.08, h: 0.08, d: 0.30 } },
-        { id: "j4", name: "手腕Pitch", parent: "j3", type: "revolute", axis: [0, 0, 1], origin: [-90, 0, 0], frame: [90, 0, 0],
+        { id: "j4", name: "手腕Pitch", parent: "j3", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], fk2: true,
           zero: 0, dir: 1, len: 0.10, motorId: 4, shape: { type: "box", w: 0.07, h: 0.07, d: 0.10 } }
       ]
     },
@@ -463,6 +463,22 @@ window.APP = window.APP || {};
       this.rec.sessions.forEach(function (x) { if (x.name === name) x.keep = !!on; });
       log.ok((on ? "已锁定：" : "已解锁：") + name + (on ? "（配额清理不会删）" : ""));
       bus.emit("rec-changed");
+    },
+    saveSession: function (name) {
+      var s = this.rec.sessions.filter(function (x) { return x.name === name; })[0];
+      if (!s) return null;
+      var data = { schema: "arm-demo-session-v1", name: s.name, tag: s.tag, startedAt: s.startedAt,
+        dur_s: s.dur, channels: s.channels || [], sample_rate_hz: 20,
+        note: "演示数据；真机由 imu_daemon 按 imu-record-v1 二进制落盘" };
+      var txt = JSON.stringify(data, null, 2);
+      if (typeof document !== "undefined") {
+        var a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([txt], { type: "application/json" }));
+        a.download = (s.name || "session") + ".json";
+        document.body.appendChild(a); a.click(); a.remove();
+      }
+      log.ok("已导出会话：" + (s.name || ""));
+      return data;
     },
     removeSession: function (name) {
       this.rec.sessions = this.rec.sessions.filter(function (x) { return x.name !== name; });
