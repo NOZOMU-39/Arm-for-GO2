@@ -61,9 +61,32 @@
   S.geomLen = geomLen;
 
   /* 旧配置 → 画布结构 */
+  S.upgrade = function (nodes, from) {
+    if (from < 5) {
+      nodes.forEach(function (n) {
+        if (n.type === "link") {
+          n.geometry = n.geometry || {};
+          if (!n.geometry.rot) {
+            var p = null;
+            for (var i = 0; i < nodes.length; i++) if (nodes[i].id === n.parent) p = nodes[i];
+            n.geometry.rot = (p && p.frame) ? p.frame.slice() : [0, 0, 0];
+          }
+        }
+        if (n.type === "joint" && n.frame !== undefined) delete n.frame;
+        if (n.type === "sensor" && !n.rot) n.rot = [0, 0, 0];
+      });
+    }
+    return true;
+  };
+
   S.migrate = function (force) {
     var r = robot();
-    if (!force && r.scene && r.scene.nodes && r.scene.version >= S.VERSION) return r.scene;
+    if (!force && r.scene && r.scene.nodes && r.scene.nodes.length) {
+      if (r.scene.version >= S.VERSION) return r.scene;
+      S.upgrade(r.scene.nodes, r.scene.version || 1);
+      r.scene.version = S.VERSION;
+      return r.scene;
+    }
     var joints = r.joints || [];
     var links = r.links || {};
     var nodes = [];

@@ -140,10 +140,12 @@
     var box = new T.Mesh(new T.BoxGeometry(0.06, 0.045, 0.02), makeMat(0xd08a2a));
     box.userData.nodeId = sensorNode.id;
     g.add(box);
-    var lab = makeLabel("S " + (sensorNode.name || sensorNode.id));
-    lab.position.set(0, 0, 0.06);
-    lab.userData.nodeId = sensorNode.id;
-    g.add(lab);
+    if (showNames) {
+      var lab = makeLabel("S " + (sensorNode.name || sensorNode.id));
+      lab.position.set(0, 0, 0.06);
+      lab.userData.nodeId = sensorNode.id;
+      g.add(lab);
+    }
     parent.add(g);
     meshes[sensorNode.id] = box;
     return g;

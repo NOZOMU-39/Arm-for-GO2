@@ -44,8 +44,9 @@
     var sideW = b.contains("col-side") ? "30px" : v("--sideW", "270px");
     var ctxW = b.contains("col-ctx") ? "30px" : v("--ctxW", "320px");
     U.$("#layout").style.gridTemplateColumns = sideW + " 5px 1fr 5px " + ctxW;
-    var stageH = b.contains("col-stage") ? "30px" : v("--stageH", "62%");
-    var chartH = b.contains("col-chart") ? "30px" : "1fr";
+    var stageCollapsed = b.contains("col-stage"), chartCollapsed = b.contains("col-chart");
+    var stageH = stageCollapsed ? "30px" : (chartCollapsed ? "1fr" : v("--stageH", "62%"));
+    var chartH = chartCollapsed ? "30px" : "1fr";
     U.$("#center").style.gridTemplateRows = stageH + " 5px " + chartH;
     var logH = b.contains("col-log") ? "30px" : v("--logH", "150px");
     U.$("#workspace").style.gridTemplateRows = "1fr 5px " + logH;
@@ -53,6 +54,8 @@
   }
   function setCollapsed(w, on) {
     document.body.classList.toggle("col-" + w, on);
+    var btn = document.querySelector('[data-collapse="' + w + '"]');
+    if (btn) btn.textContent = on ? "▶" : "▼";
     applyLayout();
   }
   function wireCollapse() {
@@ -405,7 +408,9 @@
   function detailOf(n) {
     if (n.type === "joint") {
       if (n.special) return "世界根";
-      return n.motorId == null ? "无电机" : ("电机 #" + n.motorId);
+      if (n.motorId == null) return "无电机";
+      var mo = (store.cfg.motors || []).filter(function (x) { return x.id === n.motorId; })[0];
+      return mo ? mo.name : ("电机 #" + n.motorId);
     }
     if (n.type === "link") {
       var g = n.geometry || {};
@@ -418,7 +423,9 @@
       return g.shape;
     }
     var s = n.sensor || {};
-    return (s.role ? s.role + " " : "") + (s.uuid || s.kind || "");
+    var im = (store.cfg.imus || []).filter(function (x) { return s.uuid && x.uuid === s.uuid; })[0]
+      || (store.cfg.imus || []).filter(function (x) { return s.role && x.role === s.role; })[0];
+    return im ? im.name : (s.role || s.kind || "");
   }
   function ensureSelect(id) {
     UI.selNode = id;
