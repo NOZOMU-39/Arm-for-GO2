@@ -95,10 +95,19 @@ window.APP = window.APP || {};
     ],
     imus: [
       { id: "base", name: "基座 IMU", model: "HI12S2-MI1-000", uuid: "24B4EB573C480701",
-        role: "base", deviceHz: 1000, mountedOn: "base", enabled: true },
+        role: "base", roleLocked: false, port: "auto", baud: 921600, rateHz: 1000,
+        coord: "右-前-上（ENU）", mountNote: "X8 定子侧", enabled: true, mountedOn: "base" },
       { id: "muzzle", name: "枪口 IMU", model: "HI12S2-MI1-000", uuid: "243173AE3CCD8701",
-        role: "muzzle", deviceHz: 1000, mountedOn: "j4", enabled: true }
+        role: "muzzle", roleLocked: false, port: "auto", baud: 921600, rateHz: 1000,
+        coord: "右-前-上（ENU）", mountNote: "腕部/枪座", enabled: true, mountedOn: "j4" }
     ],
+    record: {
+      motorIds: [1, 2, 3, 4],
+      imuIds: ["base", "muzzle"],
+      motorParams: ["pos", "cur", "tmp"],
+      imuParams: ["att", "gyr", "acc"],
+      note: ""
+    },
     robot: {
       baseMode: "fixed",           /* fixed | imu | manual —— 默认固定（通用） */
       baseEuler: [0, 0, 0],
@@ -219,9 +228,13 @@ window.APP = window.APP || {};
       });
       this.imus = (cfg.imus || []).map(function (im) {
         return { id: im.id, name: im.name, role: im.role, model: im.model, uuid: im.uuid,
+                 roleLocked: !!im.roleLocked, port: im.port || "auto", baud: im.baud || 921600,
+                 rateHz: im.rateHz || 1000, coord: im.coord || "右-前-上（ENU）",
+                 mountNote: im.mountNote || "",
                  roll: 0, pitch: 0, yaw: 0, gx: 0, gy: 0, gz: 0,
                  ax: 0, ay: 0, az: 1, temp: 30, phase: Math.random() * 6.283,
-                 accSat: false, gyrSat: false, isStatic: true, hz: 1000, lost: 0 };
+                 accSat: false, gyrSat: false, isStatic: true, lost: 0,
+                 get hz() { return this.rateHz || 1000; } };
       });
       this.started = true;
       log.ok("虚拟总线就绪：" + this.motors.length + " 台电机，设备侧全速模拟（不占真实总线）");
@@ -303,14 +316,34 @@ window.APP = window.APP || {};
       });
       bus.emit("polled", ms);
     },
+    recordChannels: function () {
+      var cfg = store.cfg.record || {};
+      var out = [];
+      var mp = { pos: "位置", cur: "电流", tmp: "温度" };
+      var ip = { att: "姿态", gyr: "角速度", acc: "加计" };
+      (cfg.motorIds || []).forEach(function (id) {
+        var m = mock.find(id);
+        if (!m) return;
+        (cfg.motorParams || []).forEach(function (p) { out.push("#" + id + " " + m.name + "·" + (mp[p] || p)); });
+      });
+      (cfg.imuIds || []).forEach(function (id) {
+        var im = mock.imus.filter(function (x) { return x.id === id; })[0];
+        if (!im) return;
+        (cfg.imuParams || []).forEach(function (p) { out.push(im.name + "·" + (ip[p] || p)); });
+      });
+      return out;
+    },
     startRecord: function (tag) {
       if (this.rec.active) { log.warn("已经在录制中：" + this.rec.tag); return; }
+      var chans = this.recordChannels();
+      if (!chans.length) { log.error("录制没有选中任何通道：先在左侧『录制』里勾设备与参数"); return; }
       this.rec.active = true;
       this.rec.startedAt = Date.now();
       var d = new Date();
       function p(n) { return String(n).length < 2 ? "0" + n : String(n); }
       this.rec.tag = tag || ("rec_" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()));
-      log.ok("开始录制：" + this.rec.tag + "（两路各 1000 Hz，原始 64 B/帧）");
+      this.rec.channels = chans;
+      log.ok("开始录制：" + this.rec.tag + " · " + chans.length + " 个通道（" + chans.slice(0, 3).join("，") + (chans.length > 3 ? " 等" : "") + "）");
       bus.emit("rec-changed");
     },
     stopRecord: function () {
@@ -324,13 +357,58 @@ window.APP = window.APP || {};
         start: d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()),
         dur: dur,
         framesPerCh: frames,
-        sizeMB: (frames * 2 * 64) / (1024 * 1024),
+        sizeMB: (frames * (this.rec.channels ? this.rec.channels.length : 1) * 4) / (1024 * 1024),
+        channels: (this.rec.channels || []).slice(),
         keep: false
       };
       this.rec.sessions.unshift(session);
       this.rec.active = false;
       log.ok("录制结束：" + session.name + " · " + U.fmt(dur, 1) + " s · " + U.fmt(session.sizeMB, 1) + " MB");
       bus.emit("rec-changed");
+    },
+    applyImuCfg: function (id, patch) {
+      var im = this.imus.filter(function (x) { return x.id === id; })[0];
+      if (!im) return;
+      var oldId = im.id;
+      Object.assign(im, patch);
+      var arr = store.cfg.imus || [];
+      var ci = arr.filter(function (x) { return x.id === oldId; })[0];
+      if (ci) Object.assign(ci, patch);
+      if (patch.id && patch.id !== oldId) {
+        store.cfg.record.imuIds = (store.cfg.record.imuIds || []).map(function (x) { return x === oldId ? patch.id : x; });
+      }
+      store.save();
+      log.ok("IMU 设置已更新：" + im.name + "（" + im.model + "，" + im.rateHz + " Hz）");
+      bus.emit("motors-changed");
+    },
+    addImu: function () {
+      var n = (this.imus || []).length + 1;
+      var id = "imu" + n;
+      while (this.imus.filter(function (x) { return x.id === id; }).length) { n++; id = "imu" + n; }
+      var dev = { id: id, name: "新 IMU " + n, role: "unassigned", roleLocked: false,
+        model: "自定义型号", uuid: "", port: "auto", baud: 921600, rateHz: 1000,
+        coord: "右-前-上（ENU）", mountNote: "", enabled: true, phase: Math.random() * 6.283,
+        roll: 0, pitch: 0, yaw: 0, gx: 0, gy: 0, gz: 0, ax: 0, ay: 0, az: 1, temp: 30,
+        accSat: false, gyrSat: false, isStatic: true, lost: 0 };
+      this.imus.push(dev);
+      store.cfg.imus = store.cfg.imus || [];
+      store.cfg.imus.push({ id: id, name: dev.name, role: "unassigned", model: dev.model, uuid: "",
+        port: "auto", baud: 921600, rateHz: 1000, coord: dev.coord, mountNote: "", enabled: true });
+      store.save();
+      bus.emit("motors-changed");
+      log.ok("已新增 IMU：" + dev.name + "（角色未指定，可在设置里改）");
+      return dev;
+    },
+    removeImu: function (id) {
+      var i = this.imus.findIndex(function (x) { return x.id === id; });
+      if (i < 0) return;
+      var nm = this.imus[i].name;
+      this.imus.splice(i, 1);
+      store.cfg.imus = (store.cfg.imus || []).filter(function (x) { return x.id !== id; });
+      store.cfg.record.imuIds = (store.cfg.record.imuIds || []).filter(function (x) { return x !== id; });
+      store.save();
+      bus.emit("motors-changed");
+      log.warn("已删除 IMU：" + nm);
     },
     keepSession: function (name) {
       this.rec.sessions.forEach(function (x) { if (x.name === name) x.keep = true; });
