@@ -634,8 +634,8 @@
         if (!res.ok) { log.error("模型导入失败：" + res.error); return; }
         var n = nodeById(linkId);
         if (!n) return;
-        if (part) { part.shape = "mesh"; part.meshName = res.name; }
-        else { n.geometry = n.geometry || {}; n.geometry.shape = "mesh"; n.geometry.meshName = res.name; }
+        if (part) { part.shape = "mesh"; part.meshName = res.name; part.meshCenter = res.center; part.meshSize = res.size; if (part.autoCenter === undefined) part.autoCenter = true; }
+        else { n.geometry = n.geometry || {}; n.geometry.shape = "mesh"; n.geometry.meshName = res.name; n.geometry.meshCenter = res.center; n.geometry.meshSize = res.size; if (n.geometry.autoCenter === undefined) n.geometry.autoCenter = true; }
         store.save();
         if (APP.view3d) { APP.view3d.refresh(); if (APP.view3d.fit) APP.view3d.fit(); }
         UI.renderSidebar(); UI.renderContext();
@@ -743,7 +743,13 @@
         var imp = U.el("button", "ghost", "导入 STL / OBJ");
         imp.onclick = function () { pickMesh(n.id); };
         form.appendChild(imp);
-        form.appendChild(hint("模型只存在内存里：刷新页面后文件名还在，几何需要重新导入。"));
+        form.appendChild(hint("模型只存在内存里：刷新页面后文件名还在，几何需要重新导入（浏览器不允许 file:// 页面持久存大块几何）。"));
+        if (g.meshSize && g.meshSize.length === 3) {
+          form.appendChild(hint("模型原始包围盒：" + g.meshSize.map(function (x) { return (Number(x) || 0).toFixed(3); }).join(" × ") + "（模型单位，乘上面的缩放后是米）"));
+        }
+        fields.autoCenter = U.el("input"); fields.autoCenter.type = "checkbox";
+        fields.autoCenter.checked = g.autoCenter !== false;
+        var acRow = U.el("div", "row"); acRow.appendChild(U.el("label", null, "自动居中（按包围盒中心对到关节原点）")); acRow.appendChild(fields.autoCenter); form.appendChild(acRow);
       }
       fields.color = U.el("input");
       fields.color.type = "color";
@@ -779,6 +785,9 @@
             pf.r = geomNum(box2, "半径 m", pt.r, "0.005");
           } else if (sh === "mesh") {
             pf.scale = geomNum(box2, "缩放（毫米模型填 0.001）", pt.scale || 1, "0.001");
+            pf.autoCenter = U.el("input"); pf.autoCenter.type = "checkbox"; pf.autoCenter.checked = pt.autoCenter !== false;
+            var acr = U.el("div", "row"); acr.appendChild(U.el("label", null, "自动居中（按包围盒中心对到原点）")); acr.appendChild(pf.autoCenter); box2.appendChild(acr);
+            if (pt.meshSize && pt.meshSize.length === 3) box2.appendChild(hint("原始包围盒 " + pt.meshSize.map(function (x) { return (Number(x) || 0).toFixed(3); }).join(" × ")));
             var pb = U.el("button", "ghost", "导入 STL / OBJ");
             pb.onclick = function () { pickMesh(n.id, pt, n.id + ":" + pt.pid); };
             box2.appendChild(pb);
@@ -846,6 +855,7 @@
         if (fields.sy) g2.sy = Math.max(0.0001, parseFloat(fields.sy.value) || 0.0001);
         if (fields.sz) g2.sz = Math.max(0.0001, parseFloat(fields.sz.value) || 0.0001);
         if (fields.scale) g2.scale = Math.max(0.000001, parseFloat(fields.scale.value) || 1);
+        if (fields.autoCenter) g2.autoCenter = !!fields.autoCenter.checked;
         if (fields.color) g2.color = fields.color.value;
         g2.offset = fields.offset.map(function (i) { return parseFloat(i.value) || 0; });
         g2.rot = fields.rot.map(function (i) { return parseFloat(i.value) || 0; });
@@ -856,7 +866,7 @@
             if (sh === "cylinder" || sh === "capsule") { pt.r = Math.max(0.0001, parseFloat(f.r.value) || 0.02); pt.h = Math.max(0.0001, parseFloat(f.h.value) || 0.05); }
             else if (sh === "box") { pt.sx = Math.max(0.0001, parseFloat(f.sx.value) || 0.05); pt.sy = Math.max(0.0001, parseFloat(f.sy.value) || 0.05); pt.sz = Math.max(0.0001, parseFloat(f.sz.value) || 0.05); }
             else if (sh === "sphere") { pt.r = Math.max(0.0001, parseFloat(f.r.value) || 0.02); }
-            else if (sh === "mesh") { pt.scale = Math.max(0.000001, parseFloat(f.scale.value) || 1); }
+            else if (sh === "mesh") { pt.scale = Math.max(0.000001, parseFloat(f.scale.value) || 1); if (f.autoCenter) pt.autoCenter = !!f.autoCenter.checked; }
             pt.offset = f.offset.map(function (i) { return parseFloat(i.value) || 0; });
             pt.rot = f.rot.map(function (i) { return parseFloat(i.value) || 0; });
             pt.color = f.color.value;
