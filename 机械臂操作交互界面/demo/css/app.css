@@ -245,3 +245,11 @@ body.col-chart #chartList{display:none}
 #chartPanel .pane-head #btnAddChart{margin-left:auto}
 body.col-chart #chartList{display:none}
 body.col-chart #chartPanel{overflow:hidden}
+
+/* 三维工具栏下拉 */
+.dd{position:relative;display:inline-block}
+.dd-btn{min-width:130px;text-align:left}
+.dd-menu{display:none;position:absolute;z-index:50;top:100%;left:0;margin-top:2px;min-width:130px;background:#111a24;border:1px solid #2a3a4a;border-radius:5px;padding:4px 0;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.dd-menu.open{display:block}
+.dd-menu label{display:flex;align-items:center;gap:6px;padding:5px 10px;font-size:12px;cursor:pointer}
+.dd-menu label:hover{background:#1d3348}
