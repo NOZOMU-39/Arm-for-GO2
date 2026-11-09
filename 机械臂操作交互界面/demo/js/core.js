@@ -139,6 +139,15 @@ window.APP = window.APP || {};
         buttons: { unlock: 4, left: 5, right: 4, accel: 9, decel: 8, vibe: 6 },
         enabled: false
       },
+      /* P4：键盘方向键点动（多电机）——先占位，做成每关节一对步进键 */
+      keyboard: {
+        enabled: false,
+        stepDeg: 1,
+        fastStepDeg: 5,
+        repeatDelayMs: 350,
+        repeatRateMs: 60,
+        map: {}
+      },
       keyboard: { stepDeg: 2, accelStepDeg: 10, holdRepeatMs: 100 }
     }
   };
@@ -522,6 +531,14 @@ window.APP = window.APP || {};
       if (!m.online) { log.error(m.name + " 离线，命令未发送"); return; }
       m.targetOut = deg;
       log.tx("TX 0xA4 " + m.name + " 目标 " + U.fmt(deg, 2) + "°（多圈绝对角）");
+    },
+    moveBy: function (id, delta) {
+      var m = this.find(id); if (!m) return;
+      var tgt = m.angle() + (Number(delta) || 0);
+      if (m.limMinDeg != null && tgt < m.limMinDeg) tgt = m.limMinDeg;
+      if (m.limMaxDeg != null && tgt > m.limMaxDeg) tgt = m.limMaxDeg;
+      log.info("电机 #" + id + " 相对移动 " + delta + "° → 目标 " + tgt.toFixed(2) + "°");
+      this.moveTo(id, tgt);
     },
     stop: function (id) {
       var m = this.find(id);

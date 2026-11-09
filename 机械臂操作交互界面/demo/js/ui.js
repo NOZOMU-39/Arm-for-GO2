@@ -382,6 +382,7 @@
     var gp = cfg.inputs.gamepad;
     host.appendChild(section("输入映射", gp.enabled ? "已启用" : "未启用", [
       hint("手柄：" + gp.model), hint("连接：" + gp.link),
+      hint("键盘方向键点动（多电机）＝ P4 必做项：每个关节一对步进键，按住连续走、Shift 加速；实现时与手柄共用同一张映射表。"),
       hint("P4 做实装：独立控制器设置页，映射表存 JSON。")
     ], false));
   };
@@ -540,18 +541,39 @@
     }
 
     if (UI.tab === "控制") {
+      store.cfg.ui = store.cfg.ui || {};
+      var mode = store.cfg.ui.moveMode || "abs";
       var inp = U.el("input"); inp.type = "number"; inp.step = "1"; inp.value = U.fmt(m.angle(), 2);
+      var targetRow = row("目标 °", inp);
+      var modeSel = U.el("select");
+      [["abs", "绝对位置（以世界零点为基准）"], ["rel", "相对位置（以当前位置为基准）"]].forEach(function (o) {
+        var op = U.el("option", null, o[1]); op.value = o[0];
+        if (mode === o[0]) op.selected = true; modeSel.appendChild(op);
+      });
       var br = U.el("div", "btnrow");
-      var go = U.el("button", "primary", "移动到该角度");
-      go.onclick = function () { mock.moveTo(m.id, parseFloat(inp.value)); };
+      var go = U.el("button", "primary", mode === "rel" ? "相对移动" : "移动到该角度");
+      function syncMode() {
+        targetRow.firstChild.textContent = (mode === "rel") ? "增量 °" : "目标 °";
+        go.textContent = (mode === "rel") ? "相对移动" : "移动到该角度";
+        inp.step = (mode === "rel") ? "0.5" : "1";
+      }
+      modeSel.onchange = function () { mode = modeSel.value; store.cfg.ui.moveMode = mode; store.save(); syncMode(); };
+      syncMode();
+      go.onclick = function () {
+        var v = parseFloat(inp.value);
+        if (isNaN(v)) { log.warn("目标角度不是数字"); return; }
+        if (mode === "rel") mock.moveBy(m.id, v); else mock.moveTo(m.id, v);
+      };
       var st = U.el("button", "ghost", "停止"); st.onclick = function () { mock.stop(m.id); };
       var def = U.el("button", "ghost", "移动到默认位置"); def.onclick = function () { mock.goDefault(m.id); };
       var dis = U.el("button", "danger", "失能"); dis.onclick = function () { mock.disable(m.id); };
       br.appendChild(go); br.appendChild(st); br.appendChild(def); br.appendChild(dis);
       var card = U.el("div", "card");
       card.appendChild(U.el("h4", null, "位置控制"));
-      card.appendChild(row("目标 °", inp));
+      card.appendChild(row("模式", modeSel));
+      card.appendChild(targetRow);
       card.appendChild(br);
+      card.appendChild(hint("绝对 = 直接走到这个角度；相对 = 在当前角度上加减（到限位会被夹住）。"));
       card.appendChild(hint("急停保持中时，这里的运动指令会被拦截。"));
       host.appendChild(card);
     }
