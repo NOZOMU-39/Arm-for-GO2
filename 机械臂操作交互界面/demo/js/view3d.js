@@ -363,6 +363,14 @@
     return out;
   }
 
+  function refreshBaseShow() {
+    var el = document.getElementById("v3dBaseShow");
+    if (!el) return;
+    var s = baseSource();
+    var txt = s === "fixed" ? "基座输入：固定" : (s === "manual" ? "基座输入：手动" : ("基座输入：IMU #" + (cfg().baseImuId || "base")));
+    el.textContent = txt;
+  }
+
   function currentInputValue() {
     var s = baseSource();
     return s === "input" ? ("imu:" + (cfg().baseImuId || "base")) : s;
@@ -407,9 +415,11 @@
     bar.appendChild(sel([["persp", "透视"], ["ortho", "正交"]], mode, function (v) { setMode(v); }, "投影类型"));
     var sep = document.createElement("span"); sep.className = "tb-sep"; bar.appendChild(sep);
 
-    var inSel = sel(inputOptions(), currentInputValue(), applyInputValue, "基座姿态的输入量来源（固定/手动/某台 IMU）");
-    inSel.id = "v3dBaseInput";
-    bar.appendChild(inSel);
+    var show = document.createElement("span");
+    show.className = "v3d-show"; show.id = "v3dBaseShow";
+    show.title = "在左侧『关节与 3D → 基座姿态输入』里修改";
+    bar.appendChild(show);
+    refreshBaseShow();
 
     function toggle(text, on, cb, title) {
       var l = document.createElement("label");
@@ -459,9 +469,11 @@
 
     initScene();
     buildRobot();
-    resize();
-    setView("iso");
-    fit();
+    requestAnimationFrame(function () {
+      resize();
+      setView("iso");
+      fit();
+    });
 
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointermove", onPointerMove);
@@ -474,7 +486,7 @@
     window.addEventListener("resize", resize);
 
     buildBar();
-    APP.bus.on("motors-changed", function () { buildRobot(); rebuildDevSel(); });
+    APP.bus.on("motors-changed", function () { buildRobot(); refreshBaseShow(); });
     APP.bus.on("motor-cfg-changed", refreshHighlight);
 
     started = true;
@@ -490,7 +502,8 @@
     var r = canvas.getBoundingClientRect();
     return { x: r.left + (p.x + 1) / 2 * r.width, y: r.top + (1 - p.y) / 2 * r.height };
   };
-  V.refresh = function () { buildRobot(); };
+  V.refresh = function () { buildRobot(); refreshBaseShow(); };
+  V.refreshBaseShow = refreshBaseShow;
   V.fit = fit;
   V.setView = setView;
   V.setMode = setMode;

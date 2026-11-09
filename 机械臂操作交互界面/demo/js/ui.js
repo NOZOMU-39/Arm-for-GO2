@@ -220,7 +220,7 @@
     function paramOpts(kind) {
       return kind === "imu"
         ? [["att", "姿态"], ["gyr", "角速度"], ["acc", "加计"]]
-        : [["pos", "位置"], ["cur", "电流"], ["tmp", "温度"]];
+        : [["pos", "位置"], ["vel", "速度"], ["cur", "电流"], ["tmp", "温度"]];
     }
     function devOpts() {
       var out = [];
@@ -292,12 +292,17 @@
     (mock.rec.sessions || []).slice(0, 6).forEach(function (x) {
       var row = U.el("div", "mitem online");
       row.appendChild(U.el("span", "nm", x.name));
-      row.appendChild(U.el("span", "meta", U.fmt(x.dur, 1) + "s / " + U.fmt(x.sizeMB, 1) + "MB" + (x.keep ? " / 已锁定" : "")));
-      var kb = U.el("button", "ghost", x.keep ? "已锁定" : "锁定");
-      kb.title = "锁定后配额清理不会删掉这个会话";
+      row.appendChild(U.el("span", "meta", U.fmt(x.dur, 1) + "s / " + U.fmt(x.sizeMB, 1) + "MB"));
+      var kb = U.el("button", "ghost" + (x.keep ? " on" : ""), x.keep ? "已锁定" : "锁定");
+      kb.title = x.keep ? "点一下解除锁定" : "锁定后配额清理不会删掉这个会话";
       kb.style.padding = "0 6px";
-      kb.onclick = function (ev) { ev.stopPropagation(); mock.keepSession(x.name); UI.renderSidebar(); };
+      kb.onclick = function (ev) { ev.stopPropagation(); mock.setKeep(x.name, !x.keep); UI.renderSidebar(); };
       row.appendChild(kb);
+      var db = U.el("button", "ghost", "删除");
+      db.title = "从列表里删除这个录制会话";
+      db.style.padding = "0 6px";
+      db.onclick = function (ev) { ev.stopPropagation(); mock.removeSession(x.name); UI.renderSidebar(); };
+      row.appendChild(db);
       sesWrap.appendChild(row);
     });
 
@@ -318,19 +323,29 @@
       if ((cfg.robot.baseImuId || "base") === im.id) op.selected = true;
       baseDev.appendChild(op);
     });
-    baseDev.disabled = (cfg.robot.baseSource || "fixed") !== "input";
+    var baseDevRow = null, baseSelRow = null, baseHint = null;
+    function syncBaseRows() {
+      var mode = cfg.robot.baseSource || "fixed";
+      if (baseDevRow) baseDevRow.style.display = mode === "input" ? "" : "none";
+      if (rpyWrap) rpyWrap.style.display = mode === "manual" ? "" : "none";
+      if (baseHint) baseHint.textContent = mode === "fixed"
+        ? "固定：基座按世界水平处理，不需要别的输入。"
+        : mode === "input"
+          ? "IMU 输入：把所选 IMU 的姿态当作基座输入量；IMU 掉线会自动回退固定并告警。"
+          : "手动：用上面三个欧拉角作为基座姿态。";
+    }
     baseSel.onchange = function () {
       cfg.robot.baseSource = baseSel.value;
       if (baseSel.value === "input") cfg.robot.baseImuId = cfg.robot.baseImuId || (mock.imus[0] && mock.imus[0].id) || "base";
       store.save();
       log.info("基座姿态输入：" + baseSel.options[baseSel.selectedIndex].text);
-      if (APP.view3d) APP.view3d.refresh();
+      if (APP.view3d) { APP.view3d.refresh(); if (APP.view3d.refreshBaseShow) APP.view3d.refreshBaseShow(); }
       UI.renderSidebar();
     };
     baseDev.onchange = function () {
       cfg.robot.baseImuId = baseDev.value; store.save();
       log.info("基座姿态输入设备：" + baseDev.options[baseDev.selectedIndex].text);
-      if (APP.view3d) APP.view3d.refresh();
+      if (APP.view3d) { APP.view3d.refresh(); if (APP.view3d.refreshBaseShow) APP.view3d.refreshBaseShow(); }
     };
 
     var rpy = cfg.robot.baseEuler || [0, 0, 0];
@@ -339,7 +354,7 @@
     ["roll", "pitch", "yaw"].forEach(function (k, i) {
       var inp = U.el("input"); inp.type = "number"; inp.step = "0.5"; inp.value = rpy[i];
       inp.style.maxWidth = "62px";
-      inp.disabled = (cfg.robot.baseSource || "fixed") !== "manual";
+
       inp.onchange = function () {
         cfg.robot.baseEuler = cfg.robot.baseEuler || [0, 0, 0];
         cfg.robot.baseEuler[i] = parseFloat(inp.value) || 0;
@@ -350,11 +365,15 @@
       rpyWrap.appendChild(inp);
     });
 
+    baseSelRow = row("基座姿态输入", baseSel);
+    baseDevRow = row("输入设备", baseDev);
+    baseHint = hint("");
+    syncBaseRows();
     host.appendChild(section("关节与 3D", (cfg.robot.joints || []).length + " 关节", [
-      row("基座姿态输入", baseSel),
-      row("输入设备", baseDev),
+      baseSelRow,
+      baseDevRow,
       rpyWrap,
-      hint("固定=世界水平；IMU 输入=把所选那台 IMU 的姿态当作基座输入量（掉线自动回退固定并告警）；手动=用上面三个欧拉角。"),
+      baseHint,
       hint("三维操作（SW 习惯）：中键拖旋转、右键或 Ctrl+中键拖平移、滚轮缩放、双击适应；点关节方块或连杆会选中对应电机。"),
       hint("工具栏「关节轴」= 在每个关节上画出它自己的局部坐标轴（红 X / 绿 Y / 蓝 Z），用来核对关节转向；默认关。")
     ], true));
@@ -669,16 +688,16 @@
 
   /* ================= 曲线（多个图表窗口，每个独立选变量） ================= */
   var charts = [], chartSeq = 0;
-  var CHART_UNITS = [["mpos", "电机位置 °"], ["mcur", "电机电流 A"], ["mtmp", "电机温度 ℃"], ["iatt", "IMU 姿态 °"], ["igyr", "IMU 角速度 °/s"]];
+  var CHART_UNITS = [["mpos", "电机位置 °"], ["mvel", "电机速度 °/s"], ["mcur", "电机电流 A"], ["mtmp", "电机温度 ℃"], ["iatt", "IMU 姿态 °"], ["igyr", "IMU 角速度 °/s"]];
   var CHART_COLORS = ["#3ea6ff", "#3ecf8e", "#f5a524", "#c792ea", "#ff7b72", "#7ee787", "#79c0ff", "#ffa657"];
 
   function chartChannels(item) {
     var unit = item.unit, out = [];
-    if (unit === "mpos" || unit === "mcur" || unit === "mtmp") {
+    if (unit === "mpos" || unit === "mvel" || unit === "mcur" || unit === "mtmp") {
       mock.motors.forEach(function (m) {
         out.push({
           id: unit + ":" + m.id, label: "#" + m.id + " " + m.name,
-          get: function () { return unit === "mpos" ? m.angle() : (unit === "mcur" ? m.current : m.temp); }
+          get: function () { return unit === "mpos" ? m.angle() : (unit === "mvel" ? m.velDps : (unit === "mcur" ? m.current : m.temp)); }
         });
       });
     } else {
@@ -975,6 +994,7 @@
   UI.init = function () {
     initSplitters();
     wireCollapse();
+    applyLayout();
     charts.push(makeChart("mpos"));
     renderCharts();
     if (UI.sel == null && mock.motors.length) UI.sel = mock.motors[0].id;
