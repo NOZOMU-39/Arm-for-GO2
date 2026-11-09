@@ -174,12 +174,25 @@
     (mock.imus || []).forEach(function (im) {
       var it = U.el("div", "mitem online");
       it.appendChild(U.el("span", "dot"));
-      it.appendChild(U.el("span", "nm", im.name + " · " + im.role));
-      it.appendChild(U.el("span", "meta", im.hz + " Hz"));
+      it.appendChild(U.el("span", "nm", "#" + im.id + " " + im.name + (im.role === "unassigned" ? "（未指定）" : "")));
+      it.appendChild(U.el("span", "meta", (im.hz || 0) + " Hz"));
+      var delX = U.el("button", "ghost", "×");
+      delX.style.cssText = "padding:0 6px;margin-left:4px";
+      delX.title = "删除这个 IMU";
+      delX.onclick = function (ev) {
+        ev.stopPropagation();
+        mock.removeImu(im.id);
+        if (UI.sel === "imu:" + im.id) UI.sel = null;
+        UI.renderSidebar(); UI.renderContext();
+      };
+      it.appendChild(delX);
       it.onclick = function () { UI.sel = "imu:" + im.id; UI.tab = "状态"; UI.renderContext(); };
       il.appendChild(it);
     });
     var bb2 = U.el("div", "btnrow");
+    var iscan = U.el("button", "ghost", "扫描");
+    iscan.onclick = function () { mock.scanImu(); UI.renderSidebar(); };
+    bb2.appendChild(iscan);
     var iadd = U.el("button", "ghost", "＋ IMU");
     iadd.onclick = function () { var dev = mock.addImu(); UI.sel = "imu:" + dev.id; UI.tab = "设置"; UI.renderSidebar(); UI.renderContext(); };
     bb2.appendChild(iadd);
@@ -322,10 +335,19 @@
         var fModel = fld("型号", im.model);
         var fUuid = fld("UUID", im.uuid);
         var fPort = fld("端口", im.port);
-        var fBaud = fld("波特率", im.baud, "number", "1");
+        var fBaud = U.el("select");
+        var bauds = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000, 2000000];
+        if (bauds.indexOf(im.baud) < 0) bauds.push(im.baud);
+        bauds.sort(function (a, b) { return a - b; });
+        bauds.forEach(function (b) {
+          var op = U.el("option", null, String(b)); op.value = String(b); if (b === im.baud) op.selected = true; fBaud.appendChild(op);
+        });
+        fI.appendChild(row("波特率", fBaud));
         var fRate = fld("速率 Hz", im.rateHz, "number", "1");
         var fCoord = U.el("select");
-        ["右-前-上（ENU）", "右-前-上（NWU）", "自定义（填 URFR 码）"].forEach(function (c) {
+        var coords = ["ENU 世界系（东-北-天）", "NWU 世界系（北-西-天）", "自定义 URFR 码（如 024）"];
+        if (coords.indexOf(im.coord) < 0) coords.push(im.coord);
+        coords.forEach(function (c) {
           var op = U.el("option", null, c); op.value = c; if (im.coord === c) op.selected = true; fCoord.appendChild(op);
         });
         fI.appendChild(row("坐标系", fCoord));
@@ -357,6 +379,7 @@
         host.appendChild(cardS);
         host.appendChild(hint("角色允许留『未指定』：认不出设备时照样出数，只报警不拒跑；哪台是基座、哪台是末端可以现场再确认。"));
         host.appendChild(hint("端口留 auto = 由驱动按 UUID 或物理口自动找；已知端口可直接填（如 1-3.2.1）。"));
+        host.appendChild(hint("波特率只能选设备支持的档位：HI12S2 手册附录 C 最高 921600（对应 1000 Hz）；换型号按其手册的档位表选。"));
         return;
       }
 

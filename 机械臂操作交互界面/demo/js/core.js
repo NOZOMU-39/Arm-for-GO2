@@ -229,7 +229,7 @@ window.APP = window.APP || {};
       this.imus = (cfg.imus || []).map(function (im) {
         return { id: im.id, name: im.name, role: im.role, model: im.model, uuid: im.uuid,
                  roleLocked: !!im.roleLocked, port: im.port || "auto", baud: im.baud || 921600,
-                 rateHz: im.rateHz || 1000, coord: im.coord || "右-前-上（ENU）",
+                 rateHz: im.rateHz || 1000, coord: mock.normCoord(im.coord),
                  mountNote: im.mountNote || "",
                  roll: 0, pitch: 0, yaw: 0, gx: 0, gy: 0, gz: 0,
                  ax: 0, ay: 0, az: 1, temp: 30, phase: Math.random() * 6.283,
@@ -315,6 +315,23 @@ window.APP = window.APP || {};
         im.temp = 30 + Math.sin(tsec * 0.02 + im.phase) * 0.6;
       });
       bus.emit("polled", ms);
+    },
+    normCoord: function (c) {
+      var map = { "右-前-上（ENU）": "ENU 世界系（东-北-天）", "右-前-上（NWU）": "NWU 世界系（北-西-天）", "自定义（填 URFR 码）": "自定义 URFR 码（如 024）" };
+      return map[c] || c || "ENU 世界系（东-北-天）";
+    },
+    scanImu: function () {
+      log.info("扫描 USB 串口：枚举 CH340 / CP210x / FTDI …");
+      var found = [];
+      (this.imus || []).forEach(function (im) {
+        found.push({ id: im.id, name: im.name, port: im.port === "auto" ? ("ttyUSB" + found.length) : im.port });
+      });
+      if (!found.length) { log.warn("扫描完成：没有发现串口设备"); return []; }
+      found.forEach(function (f) { log.ok("发现设备 " + f.port + " → " + f.name + "（" + f.id + "）"); });
+      var un = (this.imus || []).filter(function (x) { return x.role === "unassigned"; });
+      if (un.length) log.warn("有 " + un.length + " 台角色未指定：不会拒跑，但录制/曲线里按未指定处理");
+      log.ok("扫描完成：共 " + found.length + " 台；换型号请到该设备『设置』里改型号与波特率档位");
+      return found;
     },
     recordChannels: function () {
       var cfg = store.cfg.record || {};
