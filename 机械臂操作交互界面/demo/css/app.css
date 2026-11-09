@@ -268,3 +268,8 @@ body.col-chart #chartPanel{overflow:hidden}
 .aptitle:hover{color:#cfe3f5}
 .apbox.collapsed{padding-bottom:6px}
 .apbox .form{margin-top:6px}
+
+/* 附加几何卡片 */
+.parthead{margin:10px 0 4px;font-size:12px;color:#9fb3c8}
+.partcard{border:1px solid #243444;border-radius:6px;padding:6px 8px 8px;margin-bottom:6px;background:#0e151d}
+.parttitle{font-size:12px;color:#8fa6bb;margin-bottom:4px}
