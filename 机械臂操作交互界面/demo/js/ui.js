@@ -372,7 +372,7 @@
     syncBaseRows();
     host.appendChild(section("关节与 3D", (cfg.robot.joints || []).length + " 关节", [
       buildTree(),
-      addJointBtn(),
+      treeActions(),
       baseSelRow,
       baseDevRow,
       rpyWrap,
@@ -429,6 +429,44 @@
     return b;
   }
 
+  function removeJoint(id) {
+    var r = store.cfg.robot, list = r.joints || [];
+    var j = list.filter(function (x) { return x.id === id; })[0];
+    if (!j) return;
+    list.forEach(function (x) { if (x.parent === id) x.parent = j.parent || "base"; });
+    r.joints = list.filter(function (x) { return x.id !== id; });
+    if (r.links) delete r.links[id];
+    store.save();
+    if (APP.view3d) { APP.view3d.refresh(); if (APP.view3d.fit) APP.view3d.fit(); }
+    bus.emit("motors-changed");
+    if (UI.selKind === "joint" && UI.selJoint === id) { UI.selKind = null; UI.selJoint = null; }
+    if (UI.selKind === "link" && UI.selLink === id) { UI.selKind = null; UI.selLink = null; }
+    log.warn("已删除关节 " + (j.name || id));
+    UI.renderSidebar(); UI.renderContext();
+  }
+
+  function cleanEmptyJoints() {
+    var removed = 0;
+    for (var guard = 0; guard < 200; guard++) {
+      var r = store.cfg.robot, list = r.joints || [];
+      var leaf = list.filter(function (j) { return j.motorId == null && !list.some(function (k) { return k.parent === j.id; }); })[0];
+      if (!leaf) break;
+      removeJoint(leaf.id);
+      removed++;
+    }
+    if (!removed) { log.info("没有可清理的空关节（无电机且无子关节）"); return; }
+    log.ok("已清理 " + removed + " 个空关节");
+  }
+
+  function treeActions() {
+    var box = U.el("div", "btnrow");
+    var add = addJointBtn();
+    var clean = U.el("button", "ghost", "清理空关节");
+    clean.title = "删除所有没有绑定电机、也没有子关节的关节";
+    clean.onclick = cleanEmptyJoints;
+    box.appendChild(add); box.appendChild(clean);
+    return box;
+  }
   function addJoint() {
     var list = store.cfg.robot.joints || (store.cfg.robot.joints = []);
     var nid = "j" + (list.length + 1);
@@ -473,6 +511,10 @@
       var lc = U.el("span", "tchip" + (UI.selKind === "link" && UI.selLink === j.id ? " active" : ""), "杆 " + U.fmt(L.len, 2) + " m");
       lc.onclick = function () { UI.selKind = "link"; UI.selLink = j.id; UI.renderSidebar(); UI.renderContext(); };
       r.appendChild(lc);
+      var del = U.el("span", "tdel", "×");
+      del.title = "删除这个关节（子关节会挂到它的父关节上）";
+      del.onclick = function (ev) { ev.stopPropagation(); removeJoint(j.id); };
+      r.appendChild(del);
       wrap.appendChild(r);
       (mock.imus || []).forEach(function (im) { if (im.mountedOn === j.id) leafImu(im, depth + 1); });
       list.filter(function (c) { return c.parent === j.id; }).forEach(function (c) { add(c, depth + 1); });
