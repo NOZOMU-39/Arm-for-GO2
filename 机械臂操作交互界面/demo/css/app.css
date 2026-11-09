@@ -257,3 +257,14 @@ body.col-chart #chartPanel{overflow:hidden}
 /* 外观设置盒 */
 .apbox{margin-top:8px;border:1px solid #243444;border-radius:6px;padding:8px 8px 4px;background:#0f1720}
 .aptitle{font-size:12px;color:#9fb3c8;margin-bottom:6px}
+
+.apbox>div>.aptitle,.aptitle{cursor:pointer;user-select:none}
+.apbody{padding-top:2px}
+.apbody .form .row:first-child{margin-top:0}
+
+/* 小字与外观盒：收一点，别抢镜 */
+.hint{margin:4px 0 0}
+.aptitle{padding:2px 0}
+.aptitle:hover{color:#cfe3f5}
+.apbox.collapsed{padding-bottom:6px}
+.apbox .form{margin-top:6px}
