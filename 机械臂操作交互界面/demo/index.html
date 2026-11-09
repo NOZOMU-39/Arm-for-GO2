@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>机械臂操作交互界面 · DEMO</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">ARM · GO2 <span class="tag">DEMO</span></div>
+  <div class="conn">
+    <label class="switch"><input type="checkbox" id="mockSwitch" checked> 虚拟数据</label>
+    <span id="busBadge" class="badge ok">虚拟总线运行</span>
+    <span id="frameBadge" class="badge">— 帧/秒</span>
+    <span id="alarmBadge" class="badge warn hidden">告警 0</span>
+  </div>
+  <div class="top-actions">
+    <button id="btnDisableAll" class="danger">一键失能</button>
+    <button id="btnGoDefault">回默认位置</button>
+    <button id="btnSaveCfg" class="ghost">保存配置</button>
+    <button id="btnExportCfg" class="ghost">导出</button>
+    <button id="btnImportCfg" class="ghost">导入</button>
+    <input type="file" id="fileCfg" accept=".json" hidden>
+  </div>
+</header>
+
+<main id="layout">
+  <aside id="sidebar">
+    <div class="pane-head"><span>硬件与配置</span><span class="muted">①</span></div>
+    <div id="sidebarBody" class="pane-body"></div>
+  </aside>
+  <div class="splitter v" data-split="sideW"></div>
+  <section id="center">
+    <div id="stage">
+      <div class="pane-head"><span>三维视图</span><span class="muted">P3 实现 · 当前占位</span></div>
+      <div class="stage-body" id="stageBody">
+        <div class="ph-title">三维主视图占位</div>
+        <div class="ph-sub">P3 阶段在此实现：SW 式自由旋转/平移/缩放、关节树驱动、建模模式、基座姿态三档（默认固定）</div>
+      </div>
+    </div>
+    <div class="splitter h" data-split="stageH"></div>
+    <div id="chartPanel">
+      <div class="pane-head"><span>实时曲线</span><span id="chartHint" class="muted">角度 deg</span></div>
+      <canvas id="chartCanvas"></canvas>
+    </div>
+  </section>
+  <div class="splitter v" data-split="ctxW"></div>
+  <aside id="context">
+    <div class="pane-head"><span>上下文面板</span><span id="ctxTitle" class="muted">未选择设备</span></div>
+    <div id="ctxBody" class="pane-body"></div>
+  </aside>
+</main>
+
+<footer id="logbar">
+  <div class="pane-head">
+    <span>日志</span>
+    <span class="log-tools">
+      <select id="logLevel"><option value="all">全部</option><option value="info">信息</option><option value="warn">警告</option><option value="error">错误</option><option value="tx">收发</option></select>
+      <input id="logFilter" placeholder="过滤关键字">
+      <button id="logClear" class="ghost">清空</button>
+    </span>
+  </div>
+  <div id="logList"></div>
+</footer>
+
+<script src="vendor/three.min.js"></script>
+<script src="js/core.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
