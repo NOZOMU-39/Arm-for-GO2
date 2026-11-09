@@ -268,15 +268,22 @@
     ], false));
 
     var baseSel = U.el("select");
-    [["fixed", "固定（世界水平）"], ["imu", "跟随底座 IMU"], ["manual", "手动欧拉角"]].forEach(function (o) {
+    [["fixed", "固定（世界水平）"], ["input", "IMU 输入（base）"], ["manual", "手动欧拉角"]].forEach(function (o) {
       var op = U.el("option", null, o[1]); op.value = o[0];
-      if (cfg.robot.baseMode === o[0]) op.selected = true;
+      if ((cfg.robot.baseSource || cfg.robot.baseMode) === o[0]) op.selected = true;
       baseSel.appendChild(op);
     });
-    baseSel.onchange = function () { cfg.robot.baseMode = baseSel.value; store.save(); log.info("基座姿态：" + baseSel.options[baseSel.selectedIndex].text); };
+    baseSel.onchange = function () {
+      cfg.robot.baseSource = baseSel.value;
+      if (baseSel.value === "input") cfg.robot.baseImuId = cfg.robot.baseImuId || "base";
+      store.save();
+      log.info("基座姿态输入：" + baseSel.options[baseSel.selectedIndex].text);
+      if (APP.view3d) APP.view3d.refresh();
+    };
     host.appendChild(section("关节与 3D", (cfg.robot.joints || []).length + " 关节", [
-      row("基座姿态", baseSel),
-      hint("默认固定，便于通用化；IMU 前期待验证。P3 在这里加关节树编辑与建模模式。")
+      row("基座姿态输入", baseSel),
+      hint("固定=世界水平；IMU 输入=把 base IMU 读到的姿态当作输入量（掉线自动回退固定并告警）；手动=用配置里的欧拉角。"),
+      hint("三维视图可用：中键拖旋转、右键或 Ctrl+中键拖平移、滚轮缩放、双击适应；点杆件会选中对应电机。")
     ], false));
 
     var gp = cfg.inputs.gamepad;

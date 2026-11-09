@@ -176,3 +176,12 @@ body.col-chart #chartList{display:none}
 /* 顶栏自动保存状态 */
 .save-state{font-size:11px;color:#6b7d92;padding:0 6px;align-self:center;transition:color .2s}
 .save-state.on{color:#3fb950}
+/* ===== P3 三维视图 ===== */
+#stageBody.stage-body{padding:0;align-items:stretch;justify-content:flex-start;background:#0d1117}
+.v3d{position:relative;flex:1;min-height:0;width:100%;overflow:hidden}
+.v3d canvas{display:block;width:100%;height:100%;cursor:crosshair}
+.v3d-bar{position:absolute;left:8px;top:8px;display:flex;gap:4px;align-items:center;flex-wrap:wrap;max-width:calc(100% - 16px)}
+.v3d-bar button{padding:1px 8px;font-size:12px}
+.v3d-bar select{font-size:12px;padding:2px 4px}
+.v3d-bar .chk{font-size:12px;background:rgba(13,17,23,.6);border-radius:4px}
+.v3d-stats{position:absolute;left:8px;bottom:8px;font-size:11px;color:#8fa3b8;background:rgba(13,17,23,.72);padding:2px 7px;border-radius:4px;pointer-events:none}

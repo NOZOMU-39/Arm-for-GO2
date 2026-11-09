@@ -43,10 +43,12 @@
     <div class="splitter v" data-split="sideW"></div>
     <section id="center">
       <div id="stage">
-        <div class="pane-head"><span class="pane-title">三维视图</span><span class="muted">P3 实现 · 当前占位</span><button class="collapse" data-collapse="stage" title="折叠/展开">▼</button></div>
+        <div class="pane-head"><span class="pane-title">三维视图</span><span class="muted">代理几何 · 中键旋转 / 右键平移 / 滚轮缩放 / 双击适应</span><button class="collapse" data-collapse="stage" title="折叠/展开">▼</button></div>
         <div id="stageBody" class="stage-body">
-          <div class="ph-title">三维主视图占位</div>
-          <div class="ph-sub">P3 在此实现：SolidWorks 式自由旋转/平移/缩放、关节树驱动、建模模式、基座姿态三档（默认固定）</div>
+          <div id="v3d" class="v3d">
+            <canvas id="v3dCanvas"></canvas>
+            <div id="v3dBar" class="v3d-bar"></div>
+          </div>
         </div>
       </div>
       <div class="splitter h" data-split="stageH"></div>
@@ -84,6 +86,7 @@
 <script src="vendor/three.min.js"></script>
 <script src="js/core.js"></script>
 <script src="js/ui.js"></script>
+<script src="js/view3d.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
