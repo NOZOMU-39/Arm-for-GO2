@@ -138,11 +138,11 @@
     g.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
     var rr2 = sensorNode.rot || [0, 0, 0];
     g.quaternion.setFromEuler(new T.Euler((Number(rr2[0]) || 0) * DEG, (Number(rr2[1]) || 0) * DEG, (Number(rr2[2]) || 0) * DEG, "XYZ"));
-    var box = new T.Mesh(new T.BoxGeometry(0.06, 0.045, 0.02), makeMat(0xd08a2a));
+    var box = new T.Mesh(new T.BoxGeometry(0.03, 0.022, 0.012), makeMat(0xd08a2a));
     box.userData.nodeId = sensorNode.id;
     g.add(box);
     if (showSensorNames) {
-      var lab = makeLabel("S " + (sensorNode.name || sensorNode.id));
+      var lab = makeLabel("传感器 " + (sensorNode.name || sensorNode.id));
       lab.position.set(0, 0, 0.07);
       lab.userData.nodeId = sensorNode.id;
       g.add(lab);
@@ -200,7 +200,7 @@
       g.add(ax);
     }
     if (showNames) {
-      var lab = makeLabel((jn.name || jn.id));
+      var lab = makeLabel("关节 " + (jn.name || jn.id));
       lab.position.set(r * 2.4, r * 1.6, 0);
       lab.userData.nodeId = jn.id;
       g.add(lab);
@@ -219,11 +219,11 @@
       if (geo.shape === "cylinder" || geo.shape === "capsule") endX = Number(geo.h) || 0.05;
       else if (geo.shape === "box") endX = Number(geo.sx) || 0.05;
       else if (geo.shape === "sphere") endX = 2 * (Number(geo.r) || 0.03);
-      var tip = new T.Mesh(new T.ConeGeometry(r * 1.0, 0.07, 14), makeMat(0xd08a2a));
-      tip.rotation.z = -Math.PI / 2; tip.position.x = endX + 0.035;
-      tip.userData.nodeId = jn.id + ":tip";
-      linkGroup.add(tip);
-      meshes[jn.id + ":tip"] = tip;
+      var tipMark = new T.Object3D();
+      tipMark.position.x = endX;
+      tipMark.userData.nodeId = jn.id + ":tip";
+      linkGroup.add(tipMark);
+      meshes[jn.id + ":tip"] = tipMark;
     }
     /* 关节挂在父关节下：与 link 是兄弟，不受 link 的平移/旋转影响 */
     childJoints.forEach(function (c) { buildJoint(c, g); });
