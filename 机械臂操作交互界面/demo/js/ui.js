@@ -327,16 +327,8 @@
         var fName = fld("名称", im.name);
         var fRole = U.el("input");
         fRole.value = (im.role && im.role !== "unassigned") ? im.role : "";
-        fRole.placeholder = "可留空；如 base / muzzle / 腕部 / 左腿";
-        fRole.setAttribute("list", "imuTagList");
+        fRole.placeholder = "可留空，如 base / muzzle / 腕部";
         fI.appendChild(row("用途标签", fRole));
-        if (!document.getElementById("imuTagList")) {
-          var dl = U.el("datalist"); dl.id = "imuTagList";
-          ["base", "muzzle", "shoulder", "wrist", "head", "left_leg", "right_leg"].forEach(function (v) {
-            var op = U.el("option"); op.value = v; dl.appendChild(op);
-          });
-          document.body.appendChild(dl);
-        }
         var fModel = fld("型号", im.model);
         var fUuid = fld("UUID", im.uuid);
         var fPort = fld("端口", im.port);
