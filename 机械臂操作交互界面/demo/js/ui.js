@@ -19,7 +19,11 @@
           var d = (vert ? e.clientX : e.clientY) - start, v;
           if (key === "sideW") v = U.clamp(cur + d, 180, 560);
           else if (key === "ctxW") v = U.clamp(cur - d, 220, 640);
-          else if (key === "stageH") v = U.clamp(cur + d, 90, window.innerHeight - 320);
+          else if (key === "stageH") {
+            /* 保证曲线区至少留 190px，避免把曲线挤没 */
+            var centerH = (U.$("#center").getBoundingClientRect().height || window.innerHeight);
+            v = U.clamp(cur + d, 90, Math.max(140, centerH - 190));
+          }
           else v = U.clamp(cur - d, 60, window.innerHeight - 300);
           root.style.setProperty("--" + key, v + "px");
           applyLayout();
@@ -202,55 +206,82 @@
     ], true));
 
     var rc = store.cfg.record || (store.cfg.record = {});
+    function toggleIn(arr, v, on) {
+      var i = arr.indexOf(v);
+      if (on && i < 0) arr.push(v);
+      if (!on && i >= 0) arr.splice(i, 1);
+    }
+
+    var devHead = U.el("div", "grp-head", "设备（要录哪几台）");
     var devWrap = U.el("div", "chk-wrap");
     mock.motors.forEach(function (m) {
       devWrap.appendChild(chip("#" + m.id + " " + m.name, (rc.motorIds || []).indexOf(m.id) >= 0, function (on) {
-        rc.motorIds = rc.motorIds || [];
-        var i = rc.motorIds.indexOf(m.id);
-        if (on && i < 0) rc.motorIds.push(m.id);
-        if (!on && i >= 0) rc.motorIds.splice(i, 1);
-        store.save(); UI.renderSidebar();
+        rc.motorIds = rc.motorIds || []; toggleIn(rc.motorIds, m.id, on); store.save(); UI.renderSidebar();
       }));
     });
     mock.imus.forEach(function (im) {
       devWrap.appendChild(chip("#" + im.id + " " + im.name, (rc.imuIds || []).indexOf(im.id) >= 0, function (on) {
-        rc.imuIds = rc.imuIds || [];
-        var i = rc.imuIds.indexOf(im.id);
-        if (on && i < 0) rc.imuIds.push(im.id);
-        if (!on && i >= 0) rc.imuIds.splice(i, 1);
-        store.save(); UI.renderSidebar();
+        rc.imuIds = rc.imuIds || []; toggleIn(rc.imuIds, im.id, on); store.save(); UI.renderSidebar();
       }));
     });
+
+    var parHead = U.el("div", "grp-head", "参数（每台各录哪些量）");
     var mw = U.el("div", "chk-wrap");
     [["pos", "电机位置"], ["cur", "电机电流"], ["tmp", "电机温度"]].forEach(function (x) {
       mw.appendChild(chip(x[1], (rc.motorParams || []).indexOf(x[0]) >= 0, function (on) {
-        rc.motorParams = rc.motorParams || [];
-        var i = rc.motorParams.indexOf(x[0]);
-        if (on && i < 0) rc.motorParams.push(x[0]);
-        if (!on && i >= 0) rc.motorParams.splice(i, 1);
-        store.save(); UI.renderSidebar();
+        rc.motorParams = rc.motorParams || []; toggleIn(rc.motorParams, x[0], on); store.save(); UI.renderSidebar();
       }));
     });
     [["att", "IMU 姿态"], ["gyr", "IMU 角速度"], ["acc", "IMU 加计"]].forEach(function (x) {
       mw.appendChild(chip(x[1], (rc.imuParams || []).indexOf(x[0]) >= 0, function (on) {
-        rc.imuParams = rc.imuParams || [];
-        var i = rc.imuParams.indexOf(x[0]);
-        if (on && i < 0) rc.imuParams.push(x[0]);
-        if (!on && i >= 0) rc.imuParams.splice(i, 1);
-        store.save(); UI.renderSidebar();
+        rc.imuParams = rc.imuParams || []; toggleIn(rc.imuParams, x[0], on); store.save(); UI.renderSidebar();
       }));
     });
+
+    var quick = U.el("div", "btnrow");
+    var bAll = U.el("button", "ghost", "全选");
+    bAll.onclick = function () {
+      rc.motorIds = mock.motors.map(function (m) { return m.id; });
+      rc.imuIds = mock.imus.map(function (im) { return im.id; });
+      rc.motorParams = ["pos", "cur", "tmp"];
+      rc.imuParams = ["att", "gyr", "acc"];
+      store.save(); UI.renderSidebar();
+    };
+    var bNone = U.el("button", "ghost", "清空");
+    bNone.onclick = function () {
+      rc.motorIds = []; rc.imuIds = []; rc.motorParams = []; rc.imuParams = [];
+      store.save(); UI.renderSidebar();
+    };
+    quick.appendChild(bAll); quick.appendChild(bNone);
+
+    var sumBox = U.el("div", "rec-summary");
+    sumBox.id = "rec_summary";
+    var chans = mock.recordChannels ? mock.recordChannels() : [];
+    var devCount = (rc.motorIds || []).length + (rc.imuIds || []).length;
+    if (!devCount) {
+      sumBox.textContent = "还没选设备 → 不会录到任何东西";
+      sumBox.className = "rec-summary warn";
+    } else if (!chans.length) {
+      sumBox.textContent = "选了 " + devCount + " 台设备，但没勾参数 → 不会录到任何东西";
+      sumBox.className = "rec-summary warn";
+    } else {
+      var show = chans.slice(0, 6).join("、") + (chans.length > 6 ? " 等" : "");
+      sumBox.textContent = "将录制 " + chans.length + " 个通道：" + show;
+      sumBox.className = "rec-summary ok";
+    }
+
     var rbtn = U.el("button", mock.rec.active ? "danger" : "primary", mock.rec.active ? "■ 停止录制" : "● 开始录制");
     rbtn.onclick = function () {
       if (mock.rec.active) mock.stopRecord(); else mock.startRecord();
       UI.renderSidebar(); UI.renderContext();
     };
     var rbr = U.el("div", "btnrow"); rbr.appendChild(rbtn);
+
     var rst = U.el("div", "hint"); rst.id = "rec_state";
-    var nch = mock.recordChannels ? mock.recordChannels().length : 0;
     rst.textContent = mock.rec.active
       ? ("录制中：" + mock.rec.tag + " · " + ((mock.rec.channels || []).length) + " 通道")
-      : ("未录制 · 已选 " + nch + " 个通道 · 会话 " + mock.rec.sessions.length + " 个");
+      : ("未录制 · 会话 " + mock.rec.sessions.length + " 个");
+
     var sesWrap = U.el("div", "mlist");
     (mock.rec.sessions || []).slice(0, 6).forEach(function (x) {
       var row = U.el("div", "mitem online");
@@ -262,28 +293,62 @@
       row.appendChild(kb);
       sesWrap.appendChild(row);
     });
-    host.appendChild(section("录制", mock.rec.sessions.length + " 个会话", [
-      hint("要录什么在这里勾：设备（电机 / IMU）与参数都算通道，两边组合起来就是一次录制的全部通道。"),
-      devWrap, mw, rbr, rst, sesWrap
+
+    host.appendChild(section("录制", chans.length + " 通道", [
+      devHead, devWrap, parHead, mw, quick, sumBox, rbr, rst, sesWrap
     ], false));
 
     var baseSel = U.el("select");
-    [["fixed", "固定（世界水平）"], ["input", "IMU 输入（base）"], ["manual", "手动欧拉角"]].forEach(function (o) {
+    [["fixed", "固定（世界水平）"], ["input", "IMU 输入"], ["manual", "手动欧拉角"]].forEach(function (o) {
       var op = U.el("option", null, o[1]); op.value = o[0];
       if ((cfg.robot.baseSource || cfg.robot.baseMode) === o[0]) op.selected = true;
       baseSel.appendChild(op);
     });
+    var baseDev = U.el("select");
+    mock.imus.forEach(function (im) {
+      var op = U.el("option", null, "#" + im.id + " " + im.name); op.value = im.id;
+      if ((cfg.robot.baseImuId || "base") === im.id) op.selected = true;
+      baseDev.appendChild(op);
+    });
+    baseDev.disabled = (cfg.robot.baseSource || "fixed") !== "input";
     baseSel.onchange = function () {
       cfg.robot.baseSource = baseSel.value;
-      if (baseSel.value === "input") cfg.robot.baseImuId = cfg.robot.baseImuId || "base";
+      if (baseSel.value === "input") cfg.robot.baseImuId = cfg.robot.baseImuId || (mock.imus[0] && mock.imus[0].id) || "base";
       store.save();
       log.info("基座姿态输入：" + baseSel.options[baseSel.selectedIndex].text);
       if (APP.view3d) APP.view3d.refresh();
+      UI.renderSidebar();
     };
+    baseDev.onchange = function () {
+      cfg.robot.baseImuId = baseDev.value; store.save();
+      log.info("基座姿态输入设备：" + baseDev.options[baseDev.selectedIndex].text);
+      if (APP.view3d) APP.view3d.refresh();
+    };
+
+    var rpy = cfg.robot.baseEuler || [0, 0, 0];
+    var rpyWrap = U.el("div", "row");
+    rpyWrap.appendChild(U.el("label", null, "手动 R/P/Y °"));
+    ["roll", "pitch", "yaw"].forEach(function (k, i) {
+      var inp = U.el("input"); inp.type = "number"; inp.step = "0.5"; inp.value = rpy[i];
+      inp.style.maxWidth = "62px";
+      inp.disabled = (cfg.robot.baseSource || "fixed") !== "manual";
+      inp.onchange = function () {
+        cfg.robot.baseEuler = cfg.robot.baseEuler || [0, 0, 0];
+        cfg.robot.baseEuler[i] = parseFloat(inp.value) || 0;
+        store.save();
+        if (APP.view3d) APP.view3d.refresh();
+        log.info("手动欧拉角：" + cfg.robot.baseEuler.join(", "));
+      };
+      rpyWrap.appendChild(inp);
+    });
+
     host.appendChild(section("关节与 3D", (cfg.robot.joints || []).length + " 关节", [
       row("基座姿态输入", baseSel),
-      hint("固定=世界水平；IMU 输入=把 base IMU 读到的姿态当作输入量（掉线自动回退固定并告警）；手动=用配置里的欧拉角。"),
-      hint("三维视图可用：中键拖旋转、右键或 Ctrl+中键拖平移、滚轮缩放、双击适应；点杆件会选中对应电机。")
+      row("输入设备", baseDev),
+      rpyWrap,
+      hint("固定=世界水平；IMU 输入=把所选那台 IMU 的姿态当作基座输入量（掉线自动回退固定并告警）；手动=用上面三个欧拉角。"),
+      hint("三维操作（SW 习惯）：中键拖旋转、右键或 Ctrl+中键拖平移、滚轮缩放、双击适应；点关节方块或连杆会选中对应电机。"),
+      hint("工具栏「关节轴」= 在每个关节上画出它自己的局部坐标轴（红 X / 绿 Y / 蓝 Z），用来核对关节转向；默认关。")
     ], false));
 
     var gp = cfg.inputs.gamepad;

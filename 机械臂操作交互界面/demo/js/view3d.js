@@ -1,7 +1,7 @@
-/* view3d.js — 三维主视图（P3 A 档：能看能动）
- * 约定：世界系 Z 朝上；连杆沿各自局部 +Z 延伸；关节绕配置里的 axis 向量旋转。
- * 视角操作沿用 SolidWorks 习惯：中键拖=旋转，Ctrl/Shift+中键拖=平移，右键拖=平移，滚轮=缩放，双击=适应。
- * 只做显示与预演，不下发任何指令。
+/* view3d.js — 三维主视图（P3 A 档）
+ * 世界系 Z 朝上；连杆沿局部 +Z；关节绕配置 axis 旋转；每个关节有独立方块 + 名称标签。
+ * 视角沿用 SolidWorks：中键拖=旋转，右键/Ctrl+中键拖=平移，滚轮=缩放，双击=适应。
+ * 坐标配色按 MuJoCo：X 纯红 / Y 纯绿 / Z 纯蓝（不受色调映射影响）。
  */
 (function (APP) {
   "use strict";
@@ -17,7 +17,8 @@
   var drag = null, moved = false, lastX = 0, lastY = 0;
   var frames = 0, fps = 0, fpsT = performance.now(), lastStats = 0;
   var raycaster = new T.Raycaster(), ndc = new T.Vector2();
-  var showAxes = false, started = false, warnShown = false;
+  var showJointAxes = false, showNames = true, started = false, warnShown = false;
+  var pickedJoint = null;
 
   function cfg() { return (APP.store.cfg && APP.store.cfg.robot) || {}; }
   function joints() { return cfg().joints || []; }
@@ -26,45 +27,62 @@
     var s = r.baseSource || r.baseMode || "fixed";
     return s === "imu" ? "input" : s;
   }
+  function imuList() { return (APP.mock && APP.mock.imus) || []; }
 
-  /* ---------- 场景 ---------- */
+  function makeMat(color) {
+    return new T.MeshStandardMaterial({ color: color, metalness: 0.2, roughness: 0.6 });
+  }
+  function pureMat(hex) { return new T.MeshBasicMaterial({ color: hex, toneMapped: false }); }
+
+  function axisArrow(dir, hex, len) {
+    var g = new T.Group();
+    var mat = pureMat(hex);
+    var L = len || 0.5;
+    var shaft = new T.Mesh(new T.CylinderGeometry(L * 0.012, L * 0.012, L, 8), mat);
+    shaft.rotation.x = Math.PI / 2; shaft.position.z = L / 2;
+    var tip = new T.Mesh(new T.ConeGeometry(L * 0.04, L * 0.12, 10), mat);
+    tip.rotation.x = Math.PI / 2; tip.position.z = L + L * 0.05;
+    g.add(shaft); g.add(tip);
+    g.quaternion.setFromUnitVectors(new T.Vector3(0, 0, 1), dir.clone().normalize());
+    return g;
+  }
+
+  function makeLabel(text) {
+    var c = document.createElement("canvas");
+    c.width = 320; c.height = 72;
+    var x = c.getContext("2d");
+    x.fillStyle = "rgba(8,12,17,0.72)"; x.fillRect(0, 0, 320, 72);
+    x.strokeStyle = "rgba(90,120,150,0.8)"; x.lineWidth = 3; x.strokeRect(1.5, 1.5, 317, 69);
+    x.fillStyle = "#cfe0f2"; x.font = "30px sans-serif"; x.textBaseline = "middle";
+    x.fillText(text, 12, 38);
+    var sp = new T.Sprite(new T.SpriteMaterial({ map: new T.CanvasTexture(c), transparent: true, depthWrite: false, depthTest: false }));
+    sp.scale.set(0.34, 0.077, 1);
+    return sp;
+  }
+
   function initScene() {
     scene = new T.Scene();
     scene.background = new T.Color(0x0d1117);
-
-    var hemi = new T.HemisphereLight(0xbfd4ea, 0x1a2028, 1.0); scene.add(hemi);
+    scene.add(new T.HemisphereLight(0xbfd4ea, 0x1a2028, 1.0));
     var d1 = new T.DirectionalLight(0xffffff, 1.1); d1.position.set(2.5, -3, 4); scene.add(d1);
-    var d2 = new T.DirectionalLight(0x88aaff, 0.5); d2.position.set(-3, 2, 1.5); scene.add(d2);
-
+    var d2 = new T.DirectionalLight(0x88aaff, 0.45); d2.position.set(-3, 2, 1.5); scene.add(d2);
     var grid = new T.GridHelper(6, 60, 0x2a3642, 0x1b242e);
     grid.rotation.x = Math.PI / 2; scene.add(grid);
-
-    var wAxes = new T.AxesHelper(0.6); scene.add(wAxes);
-
+    var axes = new T.Group();
+    axes.add(axisArrow(new T.Vector3(1, 0, 0), 0xff0000, 0.5));
+    axes.add(axisArrow(new T.Vector3(0, 1, 0), 0x00ff00, 0.5));
+    axes.add(axisArrow(new T.Vector3(0, 0, 1), 0x0000ff, 0.5));
+    scene.add(axes);
     baseGroup = new T.Group(); scene.add(baseGroup);
   }
 
-  function makeMat(color) {
-    return new T.MeshStandardMaterial({ color: color, metalness: 0.25, roughness: 0.65 });
-  }
-
   function buildRobot() {
-    if (root) { baseGroup.remove(root); root = null; }
+    if (root) baseGroup.remove(root);
     nodes = {}; meshes = {};
     root = new T.Group(); baseGroup.add(root);
-
     var list = joints();
-    var byId = {};
-    list.forEach(function (j) { byId[j.id] = j; });
 
-    function axisVec(j) {
-      var a = j.axis || [0, 0, 1];
-      var v = new T.Vector3(a[0] || 0, a[1] || 0, a[2] || 0);
-      if (v.length() < 1e-6) v.set(0, 0, 1);
-      return v.normalize();
-    }
-
-    function addOne(j, parentGroup, offsetZ) {
+    function addOne(j, parentGroup, offsetZ, idx) {
       var g = new T.Group();
       g.position.set(0, 0, offsetZ || 0);
       g.userData.jointId = j.id;
@@ -73,49 +91,55 @@
 
       var len = Number(j.len) || 0.2;
       var sh = j.shape || {};
-      var r = Number(sh.r) || Math.min(Number(sh.w) || 0.08, Number(sh.h) || 0.08) / 2 || 0.04;
+      var r = Number(sh.r) || (Math.min(Number(sh.w) || 0.08, Number(sh.h) || 0.08) / 2) || 0.04;
 
-      var mat = makeMat(j.id === selectedJointId() ? 0x2d7dd2 : 0x46596c);
-      var link, geo;
+      var link;
       if (sh.type === "box") {
-        geo = new T.BoxGeometry(Number(sh.w) || r * 2, Number(sh.h) || r * 2, len);
-        link = new T.Mesh(geo, mat);
+        link = new T.Mesh(new T.BoxGeometry(r * 1.1, r * 1.1, len), makeMat(0x5a6b7c));
         link.position.z = len / 2;
       } else {
-        geo = new T.CylinderGeometry(r, r, len, 20);
-        link = new T.Mesh(geo, mat);
-        link.rotation.x = Math.PI / 2;
-        link.position.z = len / 2;
+        link = new T.Mesh(new T.CylinderGeometry(r * 0.55, r * 0.55, len, 18), makeMat(0x5a6b7c));
+        link.rotation.x = Math.PI / 2; link.position.z = len / 2;
       }
       link.userData.jointId = j.id;
       g.add(link);
       meshes[j.id] = link;
 
-      var hub = new T.Mesh(new T.BoxGeometry(r * 2.4, r * 2.4, Math.min(0.07, len * 0.4)), makeMat(0x2b3a4a));
-      hub.userData.jointId = j.id;
-      g.add(hub);
-      meshes[j.id + ":hub"] = hub;
+      var jb = new T.Mesh(new T.BoxGeometry(r * 2.2, r * 2.2, r * 2.2), makeMat(0x8fa4b8));
+      jb.userData.jointId = j.id;
+      g.add(jb);
+      meshes[j.id + ":joint"] = jb;
 
-      if (showAxes) {
-        var ax = new T.AxesHelper(Math.max(0.12, r * 3));
+      if (showJointAxes) {
+        var ax = new T.Group();
+        ax.add(axisArrow(new T.Vector3(1, 0, 0), 0xff0000, Math.max(0.1, r * 2.6)));
+        ax.add(axisArrow(new T.Vector3(0, 1, 0), 0x00ff00, Math.max(0.1, r * 2.6)));
+        ax.add(axisArrow(new T.Vector3(0, 0, 1), 0x0000ff, Math.max(0.1, r * 2.6)));
         ax.userData.jointId = j.id;
         g.add(ax);
       }
 
+      if (showNames) {
+        var lab = makeLabel("J" + idx + " " + (j.name || j.id));
+        lab.position.set(r * 2.4, r * 1.6, 0);
+        lab.userData.jointId = j.id;
+        g.add(lab);
+      }
+
       var kids = list.filter(function (c) { return (c.parent || "") === j.id; });
       if (!kids.length) {
-        var tip = new T.Mesh(new T.ConeGeometry(r * 1.1, 0.07, 14), makeMat(0xd08a2a));
-        tip.rotation.x = Math.PI / 2;
-        tip.position.z = len + 0.035;
+        var tip = new T.Mesh(new T.ConeGeometry(r * 1.0, 0.07, 14), makeMat(0xd08a2a));
+        tip.rotation.x = Math.PI / 2; tip.position.z = len + 0.035;
         tip.userData.jointId = j.id;
         g.add(tip);
         meshes[j.id + ":tip"] = tip;
       }
-      kids.forEach(function (c) { addOne(c, g, len); });
+      kids.forEach(function (c) { addOne(c, g, len, list.indexOf(c) + 1); });
     }
 
-    list.filter(function (j) { return !j.parent || j.parent === "base"; }).forEach(function (j) { addOne(j, root, 0); });
+    list.filter(function (j) { return !j.parent || j.parent === "base"; }).forEach(function (j) { addOne(j, root, 0, list.indexOf(j) + 1); });
     updateFK();
+    refreshHighlight();
     return root;
   }
 
@@ -129,23 +153,25 @@
   function refreshHighlight() {
     var cur = selectedJointId();
     Object.keys(meshes).forEach(function (k) {
-      if (k.indexOf(":") >= 0) return;
       var m = meshes[k];
-      if (!m) return;
-      m.material.color.setHex(k === cur ? 0x2d7dd2 : 0x46596c);
-      m.material.emissive.setHex(k === cur ? 0x123a5c : 0x000000);
+      if (!m || !m.material) return;
+      if (k.indexOf(":joint") >= 0) {
+        var id = k.split(":")[0];
+        m.material.color.setHex(id === cur ? 0x2d7dd2 : 0x8fa4b8);
+        m.material.emissive.setHex(id === cur ? 0x12395c : 0x000000);
+      } else if (k.indexOf(":") < 0) {
+        m.material.color.setHex(k === cur ? 0x2d7dd2 : 0x5a6b7c);
+      }
     });
   }
 
-  /* ---------- 正向运动学 ---------- */
   function motorAngle(motorId) {
     var m = APP.mock && APP.mock.find ? APP.mock.find(motorId) : null;
     return m ? m.angle() : 0;
   }
 
   function updateFK() {
-    var list = joints();
-    list.forEach(function (j) {
+    joints().forEach(function (j) {
       var g = nodes[j.id];
       if (!g) return;
       var a = (motorAngle(j.motorId) - (Number(j.zero) || 0)) * (Number(j.dir) || 1) * DEG;
@@ -164,7 +190,7 @@
     var e = new T.Euler(0, 0, 0, "ZYX");
     if (src === "input") {
       var id = r.baseImuId || "base";
-      var im = (APP.mock.imus || []).filter(function (x) { return x.id === id; })[0];
+      var im = imuList().filter(function (x) { return x.id === id; })[0];
       if (im && !im.lost) {
         e.set(im.roll * DEG, im.pitch * DEG, im.yaw * DEG, "ZYX");
       } else if (!warnShown) {
@@ -178,7 +204,6 @@
     baseGroup.quaternion.setFromEuler(e);
   }
 
-  /* ---------- 相机与交互 ---------- */
   function applyCamera() {
     var sinp = Math.sin(phi);
     var pos = new T.Vector3(
@@ -192,7 +217,7 @@
     if (cam.isOrthographicCamera) {
       var h = radius * 0.5, w = h * cam.aspect;
       cam.left = -w; cam.right = w; cam.top = h; cam.bottom = -h;
-      cam.near = -100; cam.far = 100;
+      cam.near = -200; cam.far = 200;
       cam.updateProjectionMatrix();
     }
   }
@@ -203,23 +228,20 @@
       var c = new T.Vector3(); box.getCenter(c);
       target.copy(c);
       var size = new T.Vector3(); box.getSize(size);
-      radius = Math.max(size.length() * 1.1, 0.6);
+      radius = Math.max(size.length() * 1.15, 0.6);
     }
     applyCamera();
   }
 
   var VIEWS = {
     front: [0, -1, 0], back: [0, 1, 0], left: [-1, 0, 0], right: [1, 0, 0],
-    top: [0, 0, 1], iso: [1, -1, 0.75]
+    top: [0, 0, 1], bottom: [0, 0, -1],
+    iso: [1, -1, 0.75], iso2: [1, -1, 1], iso3: [-1, -1, 1]
   };
 
   function setView(name) {
     var d = VIEWS[name] || VIEWS.iso;
-    var v = new T.Vector3(d[0], d[1], d[2]).normalize();
-    var r0 = radius;
-    var p = new T.Vector3().copy(target).add(v.multiplyScalar(r0));
-    var off = new T.Vector3().subVectors(p, target);
-    radius = off.length();
+    var off = new T.Vector3(d[0], d[1], d[2]).normalize().multiplyScalar(radius);
     phi = Math.acos(Math.max(-1, Math.min(1, off.z / radius)));
     theta = Math.atan2(off.y, off.x);
     applyCamera();
@@ -240,7 +262,7 @@
     if (ev.button === 1 || ev.button === 2) {
       drag = (ev.ctrlKey || ev.shiftKey || ev.button === 2) ? "pan" : "rotate";
       moved = false; lastX = ev.clientX; lastY = ev.clientY;
-      canvas.setPointerCapture && canvas.setPointerCapture(ev.pointerId);
+      if (canvas.setPointerCapture) { try { canvas.setPointerCapture(ev.pointerId); } catch (e) {} }
       ev.preventDefault();
     }
   }
@@ -253,9 +275,10 @@
     if (drag === "rotate") {
       theta -= dx * 0.008;
       phi = Math.max(0.05, Math.min(Math.PI - 0.05, phi - dy * 0.008));
-    } else {
-      var right = new T.Vector3().subVectors(cam.position, target).cross(cam.up).normalize();
-      var up = new T.Vector3().crossVectors(right, new T.Vector3().subVectors(cam.position, target)).normalize();
+    } else if (drag === "pan") {
+      var dir = new T.Vector3().subVectors(target, cam.position).normalize();
+      var right = new T.Vector3().crossVectors(dir, cam.up).normalize();
+      var up = new T.Vector3().crossVectors(right, dir).normalize();
       var k = radius * 0.0016;
       target.addScaledVector(right, -dx * k);
       target.addScaledVector(up, dy * k);
@@ -265,14 +288,12 @@
 
   function onPointerUp(ev) {
     if (drag === "pick") { if (!moved) pick(ev); drag = null; return; }
-    if (drag && !moved && ev.button === 0) pick(ev);
     drag = null;
-    if (canvas.releasePointerCapture) try { canvas.releasePointerCapture(ev.pointerId); } catch (e) {}
+    if (canvas.releasePointerCapture) { try { canvas.releasePointerCapture(ev.pointerId); } catch (e) {} }
   }
 
   function onWheel(ev) {
-    var f = Math.exp(ev.deltaY * 0.0012);
-    radius = Math.max(0.15, Math.min(40, radius * f));
+    radius = Math.max(0.15, Math.min(40, radius * Math.exp(ev.deltaY * 0.0012)));
     applyCamera();
     ev.preventDefault();
   }
@@ -294,15 +315,13 @@
     if (!jid) return;
     var j = joints().filter(function (x) { return x.id === jid; })[0];
     if (!j || j.motorId == null) return;
+    pickedJoint = jid;
     APP.ui.sel = j.motorId; APP.ui.tab = "状态";
     APP.ui.renderSidebar(); APP.ui.renderContext();
     refreshHighlight();
-    APP.log.info("三维视图选中：" + j.name + "（电机 #" + j.motorId + "）");
+    APP.log.info("三维视图选中：关节 " + (j.name || j.id) + " → 电机 #" + j.motorId);
   }
 
-  function onDoubleClick() { fit(); }
-
-  /* ---------- 尺寸 ---------- */
   function resize() {
     if (!renderer || !container) return;
     var w = container.clientWidth, h = container.clientHeight;
@@ -313,7 +332,6 @@
     applyCamera();
   }
 
-  /* ---------- 循环 ---------- */
   function frame() {
     if (!started) return;
     requestAnimationFrame(frame);
@@ -326,17 +344,109 @@
     if (now - lastStats > 250) { lastStats = now; paintStats(); }
   }
 
+  function tipWorld() {
+    var tip = new T.Vector3();
+    var list = joints();
+    var last = list.filter(function (j) { return !list.some(function (c) { return c.parent === j.id; }); })[0];
+    if (last && meshes[last.id + ":tip"]) meshes[last.id + ":tip"].getWorldPosition(tip);
+    return tip;
+  }
+
   function paintStats() {
     var el = document.getElementById("v3dStats");
     if (!el) return;
-    var tip = new T.Vector3();
-    var last = joints().filter(function (j) { return !joints().some(function (c) { return c.parent === j.id; }); })[0];
-    if (last && meshes[last.id + ":tip"]) meshes[last.id + ":tip"].getWorldPosition(tip);
-    var srcName = { fixed: "固定（世界水平）", input: "IMU 输入", manual: "手动欧拉角" }[baseSource()] || baseSource();
-    el.textContent = fps + " fps · 基座 " + srcName + " · 末端 (" + tip.x.toFixed(2) + ", " + tip.y.toFixed(2) + ", " + tip.z.toFixed(2) + ") m";
+    var tip = tipWorld();
+    var srcName = baseSource() === "input" ? ("IMU 输入（" + (cfg().baseImuId || "base") + "）")
+      : (baseSource() === "manual" ? "手动欧拉角" : "固定（世界水平）");
+    el.textContent = fps + " fps · 基座输入 " + srcName + " · 末端 (" + tip.x.toFixed(2) + ", " + tip.y.toFixed(2) + ", " + tip.z.toFixed(2) + ") m";
   }
 
-  /* ---------- 对外 ---------- */
+  function buildBar() {
+    var bar = document.getElementById("v3dBar");
+    if (!bar) return;
+    bar.innerHTML = "";
+    function sel(opts, val, onChange, title) {
+      var s = document.createElement("select");
+      if (title) s.title = title;
+      opts.forEach(function (o) {
+        var op = document.createElement("option");
+        op.value = o[0]; op.textContent = o[1];
+        if (o[0] === val) op.selected = true;
+        s.appendChild(op);
+      });
+      s.onchange = function () { onChange(s.value); };
+      return s;
+    }
+
+    bar.appendChild(sel([
+      ["iso", "视图定向：等轴测"], ["front", "前视"], ["back", "后视"], ["left", "左视"], ["right", "右视"],
+      ["top", "俯视"], ["bottom", "仰视"], ["iso2", "上下二等角轴测"], ["iso3", "左右二等角轴测"]
+    ], "iso", function (v) { setView(v); }, "视图定向（SW 式）"));
+
+    var fb = document.createElement("button");
+    fb.className = "ghost"; fb.textContent = "适应"; fb.title = "缩放到合适大小（画布内双击同效）";
+    fb.onclick = fit; bar.appendChild(fb);
+
+    bar.appendChild(sel([["persp", "透视"], ["ortho", "正交"]], mode, function (v) { setMode(v); }, "投影类型"));
+    var sep = document.createElement("span"); sep.className = "tb-sep"; bar.appendChild(sep);
+
+    bar.appendChild(sel([
+      ["fixed", "基座输入：固定"], ["input", "基座输入：IMU"], ["manual", "基座输入：手动欧拉角"]
+    ], baseSource(), function (v) {
+      var r = APP.store.cfg.robot;
+      r.baseSource = v;
+      if (v === "input") r.baseImuId = r.baseImuId || (imuList()[0] && imuList()[0].id) || "base";
+      APP.store.save(); warnShown = false; applyBase(); rebuildDevSel(); APP.ui.renderSidebar();
+      APP.log.info("基座姿态输入改为：" + v);
+    }, "基座姿态的输入量来源"));
+
+    var devSel = document.createElement("select");
+    devSel.id = "v3dBaseImu";
+    devSel.title = "选哪台 IMU 的姿态作为基座输入";
+    imuList().forEach(function (x) {
+      var op = document.createElement("option"); op.value = x.id; op.textContent = "输入设备：#" + x.id + " " + x.name;
+      if ((cfg().baseImuId || "base") === x.id) op.selected = true;
+      devSel.appendChild(op);
+    });
+    devSel.disabled = baseSource() !== "input";
+    devSel.onchange = function () {
+      APP.store.cfg.robot.baseImuId = devSel.value; APP.store.save(); warnShown = false; applyBase(); APP.ui.renderSidebar();
+    };
+    bar.appendChild(devSel);
+
+    function toggle(text, on, cb, title) {
+      var lab = document.createElement("label");
+      lab.className = "chk" + (on ? " on" : "");
+      if (title) lab.title = title;
+      var cbx = document.createElement("input"); cbx.type = "checkbox"; cbx.checked = on;
+      cbx.onchange = function () { lab.classList.toggle("on", cbx.checked); cb(cbx.checked); };
+      lab.appendChild(cbx); lab.appendChild(document.createTextNode(text));
+      return lab;
+    }
+    bar.appendChild(toggle("关节名", showNames, function (v) { showNames = v; buildRobot(); }, "在每个关节旁显示 J编号 与关节名称"));
+    bar.appendChild(toggle("关节轴", showJointAxes, function (v) { showJointAxes = v; buildRobot(); }, "显示每个关节自己的局部坐标轴：红=X 绿=Y 蓝=Z（关节坐标，不是世界坐标）"));
+
+    var st = document.createElement("div"); st.id = "v3dStats"; st.className = "v3d-stats";
+    container.appendChild(st);
+  }
+
+  function rebuildDevSel() {
+    var old = document.getElementById("v3dBaseImu");
+    if (!old) return;
+    var s = document.createElement("select");
+    s.id = "v3dBaseImu"; s.title = old.title;
+    imuList().forEach(function (x) {
+      var op = document.createElement("option"); op.value = x.id; op.textContent = "输入设备：#" + x.id + " " + x.name;
+      if ((cfg().baseImuId || "base") === x.id) op.selected = true;
+      s.appendChild(op);
+    });
+    s.disabled = baseSource() !== "input";
+    s.onchange = function () {
+      APP.store.cfg.robot.baseImuId = s.value; APP.store.save(); warnShown = false; applyBase(); APP.ui.renderSidebar();
+    };
+    old.parentNode.replaceChild(s, old);
+  }
+
   V.init = function () {
     container = document.getElementById("v3d");
     canvas = document.getElementById("v3dCanvas");
@@ -344,9 +454,10 @@
 
     renderer = new T.WebGLRenderer({ canvas: canvas, antialias: true });
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    renderer.toneMapping = T.NoToneMapping;
 
-    camPersp = new T.PerspectiveCamera(45, 1, 0.01, 200);
-    camOrtho = new T.OrthographicCamera(-1, 1, 1, -1, -100, 100);
+    camPersp = new T.PerspectiveCamera(45, 1, 0.01, 400);
+    camOrtho = new T.OrthographicCamera(-1, 1, 1, -1, -200, 200);
     cam = camPersp;
 
     initScene();
@@ -359,72 +470,21 @@
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerup", onPointerUp);
     canvas.addEventListener("wheel", onWheel, { passive: false });
-    canvas.addEventListener("dblclick", onDoubleClick);
+    canvas.addEventListener("dblclick", function () { fit(); });
     canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 
     if (window.ResizeObserver) new ResizeObserver(resize).observe(container);
     window.addEventListener("resize", resize);
 
     buildBar();
-    APP.bus.on("motors-changed", function () { buildRobot(); refreshHighlight(); });
+    APP.bus.on("motors-changed", function () { buildRobot(); rebuildDevSel(); });
     APP.bus.on("motor-cfg-changed", refreshHighlight);
 
     started = true;
     requestAnimationFrame(frame);
-    APP.log.ok("三维视图就绪：代理几何 " + joints().length + " 关节（SolidWorks 式视角：中键旋转 / 右键或 Ctrl+中键平移 / 滚轮缩放 / 双击适应）");
+    APP.log.ok("三维视图就绪：" + joints().length + " 个关节（中键旋转 / 右键或 Ctrl+中键平移 / 滚轮缩放 / 双击适应）");
     return true;
   };
-
-  function buildBar() {
-    var bar = document.getElementById("v3dBar");
-    if (!bar) return;
-    bar.innerHTML = "";
-
-    [["front", "前"], ["back", "后"], ["left", "左"], ["right", "右"], ["top", "俯"], ["iso", "等轴"]].forEach(function (v) {
-      var b = document.createElement("button");
-      b.className = "ghost"; b.textContent = v[1]; b.title = v[0] + " 视图";
-      b.onclick = function () { setView(v[0]); };
-      bar.appendChild(b);
-    });
-    var fb = document.createElement("button");
-    fb.className = "ghost"; fb.textContent = "适应"; fb.title = "缩放到合适大小（双击画布同效）";
-    fb.onclick = fit; bar.appendChild(fb);
-
-    var sep = document.createElement("span"); sep.className = "tb-sep"; bar.appendChild(sep);
-
-    var ms = document.createElement("select");
-    [["persp", "透视"], ["ortho", "正交"]].forEach(function (o) {
-      var op = document.createElement("option"); op.value = o[0]; op.textContent = o[1]; if (mode === o[0]) op.selected = true; ms.appendChild(op);
-    });
-    ms.onchange = function () { setMode(ms.value); };
-    bar.appendChild(ms);
-
-    var bs = document.createElement("select");
-    [["fixed", "基座输入：固定（世界水平）"], ["input", "基座输入：IMU（base）"], ["manual", "基座输入：手动欧拉角"]].forEach(function (o) {
-      var op = document.createElement("option"); op.value = o[0]; op.textContent = o[1];
-      if (baseSource() === o[0]) op.selected = true; bs.appendChild(op);
-    });
-    bs.onchange = function () {
-      var r = APP.store.cfg.robot;
-      r.baseSource = bs.value;
-      if (bs.value === "input") r.baseImuId = r.baseImuId || "base";
-      APP.store.save();
-      APP.log.info("基座姿态输入：" + bs.options[bs.selectedIndex].text);
-      warnShown = false;
-      applyBase();
-    };
-    bar.appendChild(bs);
-
-    var ax = document.createElement("label");
-    ax.className = "chk on";
-    var cb = document.createElement("input"); cb.type = "checkbox";
-    cb.onchange = function () { showAxes = cb.checked; buildRobot(); refreshHighlight(); };
-    ax.appendChild(cb); ax.appendChild(document.createTextNode("局部轴"));
-    bar.appendChild(ax);
-
-    var st = document.createElement("div"); st.id = "v3dStats"; st.className = "v3d-stats";
-    container.appendChild(st);
-  }
 
   V.screenOf = function (jid) {
     var g = nodes[jid];
@@ -433,20 +493,20 @@
     var r = canvas.getBoundingClientRect();
     return { x: r.left + (p.x + 1) / 2 * r.width, y: r.top + (1 - p.y) / 2 * r.height };
   };
-  V.refresh = function () { buildRobot(); refreshHighlight(); };
+  V.refresh = function () { buildRobot(); };
   V.fit = fit;
   V.setView = setView;
   V.setMode = setMode;
   V.state = function () {
-    var tip = new T.Vector3();
-    var last = joints().filter(function (j) { return !joints().some(function (c) { return c.parent === j.id; }); })[0];
-    if (last && meshes[last.id + ":tip"]) meshes[last.id + ":tip"].getWorldPosition(tip);
+    var tip = tipWorld();
     return {
-      ok: !!renderer, fps: fps, joints: joints().length, mode: mode,
-      base: baseSource(), camera: [cam.position.x, cam.position.y, cam.position.z],
+      ok: !!renderer, fps: fps, joints: joints().length, mode: mode, base: baseSource(),
+      baseImu: cfg().baseImuId || "base", names: showNames, jointAxes: showJointAxes,
+      camera: [cam.position.x, cam.position.y, cam.position.z],
       target: [target.x, target.y, target.z], radius: radius,
       tip: [tip.x, tip.y, tip.z],
-      drawCalls: renderer ? renderer.info.render.calls : 0
+      drawCalls: renderer ? renderer.info.render.calls : 0,
+      selected: selectedJointId(), picked: pickedJoint
     };
   };
 })(window.APP);

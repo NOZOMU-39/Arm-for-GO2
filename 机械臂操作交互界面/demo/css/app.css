@@ -185,3 +185,8 @@ body.col-chart #chartList{display:none}
 .v3d-bar select{font-size:12px;padding:2px 4px}
 .v3d-bar .chk{font-size:12px;background:rgba(13,17,23,.6);border-radius:4px}
 .v3d-stats{position:absolute;left:8px;bottom:8px;font-size:11px;color:#8fa3b8;background:rgba(13,17,23,.72);padding:2px 7px;border-radius:4px;pointer-events:none}
+/* 录制分区：分组标题与结算条 */
+.grp-head{font-size:11px;color:#8fa3b8;margin:3px 0 0}
+.rec-summary{font-size:12px;line-height:1.5;padding:4px 7px;border-radius:4px;border:1px solid #2b3a4a;background:#0e1620;color:#c8d6e5}
+.rec-summary.ok{color:#8fd0a0;border-color:#25503a}
+.rec-summary.warn{color:#e0b050;border-color:#5a4420}
