@@ -437,24 +437,30 @@
   }
   function openNodeMenu(ev, n) {
     ev.stopPropagation();
+    if (ev.preventDefault) ev.preventDefault();
     closeNodeMenu();
     var menu = U.el("div", "nodemenu"); menu.id = "nodeMenu";
-    var r = ev.currentTarget.getBoundingClientRect();
-    menu.style.left = Math.round(r.left) + "px";
-    menu.style.top = Math.round(r.bottom + 4) + "px";
+    menu.style.left = Math.round(ev.clientX || 0) + "px";
+    menu.style.top = Math.round(ev.clientY || 0) + "px";
     function item(text, fn, cls) {
       var b = U.el("div", "nodemenu-item " + (cls || ""), text);
       b.onclick = function (e) { e.stopPropagation(); closeNodeMenu(); fn(); };
       menu.appendChild(b);
     }
+    item("编辑 " + (n.name || n.id), function () { ensureSelect(n.id); UI.renderSidebar(); UI.renderContext(); });
     if (n.type === "joint" || n.type === "link") {
+      menu.appendChild(U.el("div", "nodemenu-sep"));
       item("添加关节 joint", function () { addSceneNode("joint", n.id); });
       item("添加连杆 link", function () { addSceneNode("link", n.id); });
     }
-    if (n.type === "link") item("添加传感器 sensor", function () { addSceneNode("sensor", n.id); });
-    if (n.type !== "sensor") menu.appendChild(U.el("div", "nodemenu-sep"));
-    if (!n.special) item("删除（连同子节点）", function () { deleteSceneNode(n.id); }, "danger");
-    if (n.type === "link") item("导入模型 STL/OBJ", function () { pickMesh(n.id); });
+    if (n.type === "link") {
+      item("添加传感器 sensor", function () { addSceneNode("sensor", n.id); });
+      item("导入模型 STL/OBJ", function () { pickMesh(n.id); });
+    }
+    if (!n.special) {
+      menu.appendChild(U.el("div", "nodemenu-sep"));
+      item("删除（连同子节点）…", function () { confirmDeleteNode(n); }, "danger");
+    }
     document.body.appendChild(menu);
     setTimeout(function () {
       document.addEventListener("pointerdown", function once() { closeNodeMenu(); document.removeEventListener("pointerdown", once); });
@@ -476,6 +482,33 @@
     bus.emit("motors-changed");
     UI.renderSidebar(); UI.renderContext();
     log.ok("已添加" + TYPES[type].label + "：" + (n.name || n.id) + "（父节点 " + parentId + "）");
+  }
+
+  function confirmDialog(text, onYes) {
+    var mask = U.el("div", "dlgmask");
+    var box = U.el("div", "dlgbox");
+    box.appendChild(U.el("div", "dlgtext", text));
+    var rowb = U.el("div", "btnrow");
+    var no = U.el("button", "ghost", "取消");
+    var yes = U.el("button", "danger", "删除");
+    no.onclick = function () { mask.parentNode && mask.parentNode.removeChild(mask); };
+    yes.onclick = function () { mask.parentNode && mask.parentNode.removeChild(mask); onYes(); };
+    rowb.appendChild(no); rowb.appendChild(yes);
+    box.appendChild(rowb);
+    mask.appendChild(box);
+    mask.onclick = function (ev) { if (ev.target === mask) mask.parentNode.removeChild(mask); };
+    document.body.appendChild(mask);
+  }
+  function subtreeCount(id) {
+    var n = 1;
+    childrenOf(id).forEach(function (c) { n += subtreeCount(c.id); });
+    return n;
+  }
+  function confirmDeleteNode(node) {
+    var cnt = subtreeCount(node.id);
+    confirmDialog("删除 " + TYPES[node.type].label + "「" + (node.name || node.id) + "」" + (cnt > 1 ? "及其 " + (cnt - 1) + " 个子节点" : "") + "？", function () {
+      deleteSceneNode(node.id);
+    });
   }
 
   function deleteSceneNode(id) {
@@ -515,14 +548,8 @@
       r.appendChild(U.el("span", "tchip", "连杆 " + (l && l.geometry ? U.fmt(l.geometry.len, 2) : "0.00") + " m"));
       if (l) r.querySelector(".tchip") && (r.querySelector(".tchip").onclick = function (ev) { ev.stopPropagation(); ensureSelect(l.id); UI.renderSidebar(); UI.renderContext(); });
     }
-    var add = U.el("span", "tact", "＋");
-    add.title = "在这个节点下添加子节点";
-    add.onclick = function (ev) { openNodeMenu(ev, n); };
-    r.appendChild(add);
-    var del = U.el("span", "tact tx", "×");
-    del.title = n.special ? "base 不能删除" : "删除（连同子节点）";
-    del.onclick = function (ev) { ev.stopPropagation(); deleteSceneNode(n.id); };
-    r.appendChild(del);
+    r.oncontextmenu = function (ev) { openNodeMenu(ev, n); };
+    r.title = "右键：编辑 / 添加子节点 / 删除";
     return r;
   }
 
@@ -545,12 +572,7 @@
   }
 
   function treeActions() {
-    var box = U.el("div", "btnrow");
-    var b = U.el("button", "ghost", "＋ 节点");
-    b.onclick = function (ev) { openNodeMenu(ev, nodeById(UI.selNode) || nodeById("base")); };
-    b.title = "在选中的节点下添加 joint / link / sensor";
-    box.appendChild(b);
-    return box;
+    return hint("操作在右键菜单里：右键节点 → 编辑 / 添加关节或连杆（link 下还可加 sensor）/ 导入模型 / 删除（会二次确认）。");
   }
 
   function pickMesh(linkId) {
@@ -672,11 +694,6 @@
     var back = U.el("button", "ghost", "返回");
     back.onclick = function () { UI.selNode = null; UI.renderSidebar(); UI.renderContext(); };
     var rb = U.el("div", "btnrow"); rb.appendChild(apply); rb.appendChild(back);
-    if (!n.special) {
-      var d = U.el("button", "danger", "删除（连同子节点）");
-      d.onclick = function () { deleteSceneNode(n.id); };
-      rb.appendChild(d);
-    }
     form.appendChild(rb);
     if (n.type === "joint") form.appendChild(hint("转轴写关节系方向（URDF：z 为转轴）；安装旋转把关节系摆到父节点；连杆旋转把杆的 +X 摆进关节系。"));
     if (n.type === "sensor") form.appendChild(hint("sensor 是 link 的子类：它自己不产生运动，只是挂在父节点上的一个测点（IMU 装在哪就挂哪）。"));
@@ -1409,4 +1426,21 @@
     U.$("#logFilter").oninput = function () { UI.renderLogAll(); };
     U.$("#logClear").onclick = function () { log.clear(); log.info("日志已清空"); };
   }
+  /* 安全包装：渲染入口出错时把函数名和真实消息写进日志（file:// 下外部脚本异常会被抹成 Script error） */
+  (function () {
+    var rc = UI.renderContext, rs = UI.renderSidebar, ul = UI.updateLive;
+    function safe(name, fn) {
+      return function () {
+        try { return fn.apply(this, arguments); }
+        catch (e) {
+          log.error("界面错误[" + name + "]：" + (e && e.message || e) + (e && e.stack ? " @" + String(e.stack).split("\n")[1].trim() : ""));
+          try { console.error(name, e); } catch (x) {}
+        }
+      };
+    }
+    UI.renderContext = safe("renderContext", rc);
+    UI.renderSidebar = safe("renderSidebar", rs);
+    if (ul) UI.updateLive = safe("updateLive", ul);
+    UI.__safeWrapped = true;
+  })();
 })(window.APP);

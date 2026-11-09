@@ -235,3 +235,9 @@ body.col-chart #chartList{display:none}
 .nodemenu-item:hover{background:#1d3348}
 .nodemenu-item.danger{color:#ff8a80}
 .nodemenu-sep{height:1px;background:#243444;margin:4px 0}
+
+/* 删除确认对话框 */
+.dlgmask{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10000;display:flex;align-items:center;justify-content:center}
+.dlgbox{min-width:320px;max-width:460px;background:#141d27;border:1px solid #2c3d4f;border-radius:8px;padding:16px 18px;box-shadow:0 12px 40px rgba(0,0,0,.6)}
+.dlgtext{color:#d7e2ee;font-size:13px;line-height:1.6;margin-bottom:12px}
+.dlgbox .btnrow{display:flex;gap:8px;justify-content:flex-end}
