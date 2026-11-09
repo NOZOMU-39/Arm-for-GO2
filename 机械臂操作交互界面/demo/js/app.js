@@ -25,6 +25,13 @@
     bus.on("motor-cfg-changed", function () { APP.ui.renderSidebar(); });
   }
 
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
-  else boot();
+  function safeBoot() {
+    try { boot(); }
+    catch (e) {
+      APP.log.error("启动失败：" + (e && e.message || e) + (e && e.stack ? " | " + String(e.stack).split("\n").slice(0, 4).join(" / ") : ""));
+      try { console.error(e); } catch (x) {}
+    }
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", safeBoot);
+  else safeBoot();
 })(window.APP);

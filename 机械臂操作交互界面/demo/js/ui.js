@@ -447,12 +447,12 @@
       b.onclick = function (e) { e.stopPropagation(); closeNodeMenu(); fn(); };
       menu.appendChild(b);
     }
-    if (n.type !== "sensor") {
+    if (n.type === "joint" || n.type === "link") {
       item("添加关节 joint", function () { addSceneNode("joint", n.id); });
       item("添加连杆 link", function () { addSceneNode("link", n.id); });
-      item("添加传感器 sensor", function () { addSceneNode("sensor", n.id); });
-      menu.appendChild(U.el("div", "nodemenu-sep"));
     }
+    if (n.type === "link") item("添加传感器 sensor", function () { addSceneNode("sensor", n.id); });
+    if (n.type !== "sensor") menu.appendChild(U.el("div", "nodemenu-sep"));
     if (!n.special) item("删除（连同子节点）", function () { deleteSceneNode(n.id); }, "danger");
     if (n.type === "link") item("导入模型 STL/OBJ", function () { pickMesh(n.id); });
     document.body.appendChild(menu);
@@ -462,6 +462,12 @@
   }
 
   function addSceneNode(type, parentId) {
+    if (!APP.scene.canAdd(type, parentId)) {
+      var host = nodeById(parentId);
+      log.warn("结构不允许：" + TYPES[type].label + " 不能挂在 " + (host ? (TYPES[host.type].label + " " + (host.name || host.id)) : parentId) + " 下。" +
+        (type === "sensor" ? "sensor 必须是 link 的子节点（按构型画布）。" : "joint / link 只能挂在 joint 或 link 下。"));
+      return;
+    }
     var n = APP.scene.add(type, parentId);
     if (!n) { log.warn("不能挂到这个节点下：" + parentId); return; }
     store.save();
@@ -614,6 +620,9 @@
       form.appendChild(hint("模型只存在内存里：刷新页面后文件名还在，几何需要重新导入（后续接 Jetson 文件系统后自动重载）。"));
     } else {
       var s = n.sensor || (n.sensor = {});
+      var linkOpts = [];
+      sceneNodes().forEach(function (x) { if (x.type === "link") linkOpts.push([x.id, x.id + " " + (x.name || "")]); });
+      fields.host = geomSel(form, "挂在（link）", linkOpts, n.parent || "");
       fields.kind = geomSel(form, "类型", [["imu", "IMU"], ["encoder", "编码器"], ["other", "其他"]], s.kind || "imu");
       var roleIn = U.el("input"); roleIn.value = s.role || ""; form.appendChild(row("角色", roleIn));
       var uuidIn = U.el("input"); uuidIn.value = s.uuid || ""; form.appendChild(row("UUID / 序号", uuidIn));
@@ -623,7 +632,12 @@
     var apply = U.el("button", "primary", "应用");
     apply.onclick = function () {
       n.name = (nameIn.value || n.id).trim();
-      if (n.type === "joint" && !n.special) {
+      if (n.type === "joint") {
+        if (n.special) {
+          store.save(); UI.renderSidebar(); UI.renderContext();
+          log.ok("已更新基座节点：" + n.name);
+          return;
+        }
         if (!APP.scene.reparent(n.id, fields.parent.value)) { log.warn("这个父节点会造成环，已拒绝"); return; }
         n.axis = fields.axis.map(function (i) { return parseFloat(i.value) || 0; });
         n.origin = fields.origin.map(function (i) { return parseFloat(i.value) || 0; });
@@ -639,7 +653,10 @@
         g2.offset = fields.offset.map(function (i) { return parseFloat(i.value) || 0; });
         var b = parseFloat(fields.barrel.value) || 0;
         if (b > 0) g2.barrel = b; else delete g2.barrel;
-      } else {
+      } else if (n.type === "sensor") {
+        if (fields.host && fields.host.value && fields.host.value !== n.parent && !APP.scene.reparent(n.id, fields.host.value)) {
+          log.warn("sensor 只能挂在 link 下，已拒绝"); return;
+        }
         var s2 = n.sensor || (n.sensor = {});
         s2.kind = fields.kind.value;
         s2.role = roleIn.value.trim();

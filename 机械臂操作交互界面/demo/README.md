@@ -7,6 +7,15 @@
 
 双击 index.html，或拖进 Edge。file:// 直开即可，不需要服务器、不需要联网。
 
+## 第二十八版改了什么
+
+- 场景树严格按构型画布：base 下挂 link（基座云台连接）和 joint（云台Yaw）；joint 下挂它的 link 和下一级 joint；sensor 只能挂 link，不能直接挂 joint 或 base。
+- 迁移后的默认树：base → link基座云台连接 → sensor基座IMU；base → joint云台Yaw → link云台肩关节连接、joint肩关节Pitch → link大臂、joint肘关节Pitch → link小臂、joint腕关节Pitch → link手枪与固定座 → sensor枪口IMU。
+- 「＋」菜单按节点类型给项：joint/link 下可加 joint/link，只有 link 下能加 sensor；加了非法父子会被拒绝并在日志说明。
+- sensor 编辑器多一项「挂在（link）」，可以改挂到别的连杆上；改父节点会先查环。
+- 修 bug：点基座节点再点「应用」会掉进 sensor 分支报 TypeError（日志里一串 Script error）；现在基座节点只改名字，不再走 sensor 逻辑。
+- 启动加了保护：初始化失败会把真实错误写进日志，不再只剩一行 Script error。
+
 ## 第二十七版改了什么
 
 - 三维改成 Webots 式场景树：节点分三类——joint（关节，含特殊的 base 根）、link（连杆，管几何/可导入模型）、sensor（传感器，link 的子类）；旧配置自动迁移成 base + 4 关节 + 4 连杆 + 2 传感器。

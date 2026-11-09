@@ -112,6 +112,9 @@
     mesh.userData.nodeId = nodeId;
     parent.add(mesh);
     meshes[nodeId] = mesh;
+    if (APP.scene) {
+      APP.scene.children(nodeId).forEach(function (k) { if (k.type === "sensor") drawSensor(k, parent); });
+    }
     return { mesh: mesh, len: m.len, r: m.r };
   }
 
@@ -186,11 +189,8 @@
     kids.filter(function (k) { return k.type === "link" && k.id !== (link && link.id); }).forEach(function (k) {
       drawLink(k.geometry || {}, linkGroup, k.id);
     });
-    kids.filter(function (k) { return k.type === "sensor"; }).forEach(function (k) { drawSensor(k, linkGroup); });
-    if (link) APP.scene.children(link.id).forEach(function (k) {
-      if (k.type === "sensor") drawSensor(k, linkGroup);
-      if (k.type === "link") drawLink(k.geometry || {}, linkGroup, k.id);
-    });
+    kids.filter(function (k) { return k.type === "link" && k.id !== (link && link.id); }).forEach(function (k) { drawLink(k.geometry || {}, linkGroup, k.id); });
+    kids.filter(function (k) { return k.type === "sensor"; }).forEach(function (k) { if (!link) drawSensor(k, linkGroup); });
 
     if (!childJoints.length) {
       var tip = new T.Mesh(new T.ConeGeometry(drawn.r * 1.0, 0.07, 14), makeMat(0xd08a2a));
@@ -644,6 +644,7 @@
   V.setView = setView;
   V.setMode = setMode;
   V.state = function () {
+    if (!renderer || !cam) return { ok: false, joints: 0, tip: [0, 0, 0], camera: [0, 0, 0], target: [0, 0, 0], radius: 0 };
     var tip = tipWorld();
     return {
       ok: !!renderer, fps: fps, joints: jointNodes().length, mode: mode, base: baseSource(),
