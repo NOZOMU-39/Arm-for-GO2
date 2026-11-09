@@ -340,7 +340,12 @@
       c3.appendChild(row("输入值 °", x));
       var b3 = U.el("div", "btnrow"); b3.appendChild(z); c3.appendChild(b3);
       host.appendChild(c3);
-      host.appendChild(hint("上电位置与默认位置是整机批量动作，已移到顶栏右侧：记录上电位置 / 设为默认位置 / 回默认位置，对所有电机同时生效。单台零点仍在这里设。"));
+      var c4 = U.el("div", "card");
+      c4.appendChild(U.el("h4", null, "整机位置快照（顶栏三个按钮记录）"));
+      c4.appendChild(kvRow("上电位置", "live_rest_snap"));
+      c4.appendChild(kvRow("默认位置", "live_def_snap"));
+      host.appendChild(c4);
+      host.appendChild(hint("上电位置与默认位置都是『一组关节角』，一次记录整机；回默认位置按这组角一起下发。单台零点仍在这里设。"));
       UI.updateLive();
     }
 
@@ -377,6 +382,9 @@
       set("live_alarm", m.alarm || "无");
       set("live_rest", m.restDeg == null ? "未标定" : U.fmt(m.restDeg, 2) + "°（" + (m.restDegDate || "") + "）");
       set("live_def", m.defaultPosDeg == null ? "—" : U.fmt(m.defaultPosDeg, 2) + "°");
+      var ps = mock.poses();
+      set("live_rest_snap", mock.poseText(ps.rest));
+      set("live_def_snap", mock.poseText(ps.def));
     } else if (typeof UI.sel === "string" && UI.sel.indexOf("imu:") === 0) {
       var im = mock.imus.filter(function (x) { return x.id === UI.sel.slice(4); })[0];
       if (!im) return;
@@ -434,19 +442,35 @@
     if (!cv || !c || !cv.clientWidth) return;
     var w = cv.clientWidth, h = cv.clientHeight;
     c.clearRect(0, 0, w, h);
-    var pad = { l: 48, r: 10, t: 12, b: 16 };
+    var pad = { l: 48, r: 10, t: 12, b: 24 };
     var iw = Math.max(10, w - pad.l - pad.r), ih = Math.max(10, h - pad.t - pad.b);
     var keys = Object.keys(item.buf), min = Infinity, max = -Infinity;
     keys.forEach(function (k) { item.buf[k].forEach(function (v) { if (v < min) min = v; if (v > max) max = v; }); });
     if (!isFinite(min)) { min = -180; max = 180; }
     if (max - min < 1e-6) { min -= 1; max += 1; }
     var sp = max - min; min -= sp * 0.08; max += sp * 0.08;
-    c.strokeStyle = "#232a33"; c.fillStyle = "#8b98a8"; c.font = "11px Consolas,monospace"; c.lineWidth = 1;
+    c.fillStyle = "#8b98a8"; c.font = "11px Consolas,monospace"; c.lineWidth = 1;
     for (var g = 0; g <= 4; g++) {
       var y = pad.t + ih * g / 4;
+      c.strokeStyle = "#232a33";
       c.beginPath(); c.moveTo(pad.l, y); c.lineTo(pad.l + iw, y); c.stroke();
+      c.fillStyle = "#8b98a8";
       c.fillText(U.fmt(max - (max - min) * g / 4, 1), 4, y + 4);
     }
+    var hz = Math.max(1, Number(store.cfg.rates.uiPushHz) || 20);
+    var lenMax = 0;
+    keys.forEach(function (k) { lenMax = Math.max(lenMax, item.buf[k].length); });
+    var spanSec = lenMax / hz;
+    c.textAlign = "center";
+    for (var tx = 0; tx <= 4; tx++) {
+      var xx = pad.l + iw * tx / 4;
+      c.strokeStyle = "#1b232c";
+      c.beginPath(); c.moveTo(xx, pad.t); c.lineTo(xx, pad.t + ih); c.stroke();
+      c.fillStyle = "#8b98a8";
+      var sec = spanSec * (1 - tx / 4);
+      c.fillText((sec < 0.05 ? "0.0" : "-" + U.fmt(sec, 1)) + "s", xx, pad.t + ih + 13);
+    }
+    c.textAlign = "start";
     var labelMap = {};
     chartChannels(item).forEach(function (ch) { labelMap[ch.id] = ch.label; });
     keys.forEach(function (k, i) {
