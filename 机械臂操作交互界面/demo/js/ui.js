@@ -87,6 +87,13 @@
     return r;
   }
   function hint(t, cls) { return U.el("div", "hint" + (cls ? " " + cls : ""), t); }
+  function chip(label, checked, onChange) {
+    var lab = U.el("label", "chk" + (checked ? " on" : ""));
+    var cb = U.el("input"); cb.type = "checkbox"; cb.checked = !!checked;
+    cb.onchange = function () { lab.classList.toggle("on", cb.checked); onChange(cb.checked); };
+    lab.appendChild(cb); lab.appendChild(document.createTextNode(label));
+    return lab;
+  }
 
   UI.renderSidebar = function () {
     var cfg = store.cfg, host = U.$("#sidebarBody");
@@ -172,15 +179,79 @@
       it.onclick = function () { UI.sel = "imu:" + im.id; UI.tab = "状态"; UI.renderContext(); };
       il.appendChild(it);
     });
-    var recRow = U.el("div", "btnrow");
-    var recBtn = U.el("button", "primary", mock.rec.active ? "■ 停止录制" : "● 开始录制");
-    recBtn.onclick = function () { if (mock.rec.active) mock.stopRecord(); else mock.startRecord(); UI.renderSidebar(); UI.renderContext(); };
-    recRow.appendChild(recBtn);
-    var recState = U.el("div", "hint"); recState.id = "rec_state";
-    recState.textContent = mock.rec.active ? ("录制中：" + mock.rec.tag) : ("会话 " + mock.rec.sessions.length + " 个");
-    host.appendChild(section("IMU", (mock.imus || []).length + " 台", [il, recRow, recState,
-      hint("两路独立串口全速 1000 Hz（板上）；界面只取降频快照。点一台看详细数值与质量位。")
+    var bb2 = U.el("div", "btnrow");
+    var iadd = U.el("button", "ghost", "＋ IMU");
+    iadd.onclick = function () { var dev = mock.addImu(); UI.sel = "imu:" + dev.id; UI.tab = "设置"; UI.renderSidebar(); UI.renderContext(); };
+    bb2.appendChild(iadd);
+    host.appendChild(section("IMU", (mock.imus || []).length + " 台", [il, bb2,
+      hint("点一台进右侧：状态 / 设置（名称、ID、角色、型号、端口、波特率、速率、坐标系）。角色可留空为未指定。")
     ], true));
+
+    var rc = store.cfg.record || (store.cfg.record = {});
+    var devWrap = U.el("div", "chk-wrap");
+    mock.motors.forEach(function (m) {
+      devWrap.appendChild(chip("#" + m.id + " " + m.name, (rc.motorIds || []).indexOf(m.id) >= 0, function (on) {
+        rc.motorIds = rc.motorIds || [];
+        var i = rc.motorIds.indexOf(m.id);
+        if (on && i < 0) rc.motorIds.push(m.id);
+        if (!on && i >= 0) rc.motorIds.splice(i, 1);
+        store.save(); UI.renderSidebar();
+      }));
+    });
+    mock.imus.forEach(function (im) {
+      devWrap.appendChild(chip(im.name, (rc.imuIds || []).indexOf(im.id) >= 0, function (on) {
+        rc.imuIds = rc.imuIds || [];
+        var i = rc.imuIds.indexOf(im.id);
+        if (on && i < 0) rc.imuIds.push(im.id);
+        if (!on && i >= 0) rc.imuIds.splice(i, 1);
+        store.save(); UI.renderSidebar();
+      }));
+    });
+    var mw = U.el("div", "chk-wrap");
+    [["pos", "电机位置"], ["cur", "电机电流"], ["tmp", "电机温度"]].forEach(function (x) {
+      mw.appendChild(chip(x[1], (rc.motorParams || []).indexOf(x[0]) >= 0, function (on) {
+        rc.motorParams = rc.motorParams || [];
+        var i = rc.motorParams.indexOf(x[0]);
+        if (on && i < 0) rc.motorParams.push(x[0]);
+        if (!on && i >= 0) rc.motorParams.splice(i, 1);
+        store.save(); UI.renderSidebar();
+      }));
+    });
+    [["att", "IMU 姿态"], ["gyr", "IMU 角速度"], ["acc", "IMU 加计"]].forEach(function (x) {
+      mw.appendChild(chip(x[1], (rc.imuParams || []).indexOf(x[0]) >= 0, function (on) {
+        rc.imuParams = rc.imuParams || [];
+        var i = rc.imuParams.indexOf(x[0]);
+        if (on && i < 0) rc.imuParams.push(x[0]);
+        if (!on && i >= 0) rc.imuParams.splice(i, 1);
+        store.save(); UI.renderSidebar();
+      }));
+    });
+    var rbtn = U.el("button", mock.rec.active ? "danger" : "primary", mock.rec.active ? "■ 停止录制" : "● 开始录制");
+    rbtn.onclick = function () {
+      if (mock.rec.active) mock.stopRecord(); else mock.startRecord();
+      UI.renderSidebar(); UI.renderContext();
+    };
+    var rbr = U.el("div", "btnrow"); rbr.appendChild(rbtn);
+    var rst = U.el("div", "hint"); rst.id = "rec_state";
+    var nch = mock.recordChannels ? mock.recordChannels().length : 0;
+    rst.textContent = mock.rec.active
+      ? ("录制中：" + mock.rec.tag + " · " + ((mock.rec.channels || []).length) + " 通道")
+      : ("未录制 · 已选 " + nch + " 个通道 · 会话 " + mock.rec.sessions.length + " 个");
+    var sesWrap = U.el("div", "mlist");
+    (mock.rec.sessions || []).slice(0, 6).forEach(function (x) {
+      var row = U.el("div", "mitem online");
+      row.appendChild(U.el("span", "nm", x.name));
+      row.appendChild(U.el("span", "meta", U.fmt(x.dur, 1) + "s / " + U.fmt(x.sizeMB, 1) + "MB" + (x.keep ? " / 保留" : "")));
+      var kb = U.el("button", "ghost", x.keep ? "已保留" : "保留");
+      kb.style.padding = "0 6px";
+      kb.onclick = function (ev) { ev.stopPropagation(); mock.keepSession(x.name); UI.renderSidebar(); };
+      row.appendChild(kb);
+      sesWrap.appendChild(row);
+    });
+    host.appendChild(section("录制", mock.rec.sessions.length + " 个会话", [
+      hint("要录什么在这里勾：设备（电机 / IMU）与参数都算通道，两边组合起来就是一次录制的全部通道。"),
+      devWrap, mw, rbr, rst, sesWrap
+    ], false));
 
     var baseSel = U.el("select");
     [["fixed", "固定（世界水平）"], ["imu", "跟随底座 IMU"], ["manual", "手动欧拉角"]].forEach(function (o) {
@@ -221,7 +292,74 @@
       return;
     }
     if (im) {
-      title.textContent = im.name;
+      title.textContent = im.name + (im.role === "unassigned" ? "（角色未指定）" : "");
+      var tabsI = ["状态", "设置"];
+      var barI = U.el("div", "tabs");
+      tabsI.forEach(function (t) {
+        var b = U.el("button", t === UI.tab ? "active" : "", t);
+        b.onclick = function () { UI.tab = t; UI.renderContext(); };
+        barI.appendChild(b);
+      });
+      host.appendChild(barI);
+
+      if (UI.tab === "设置") {
+        var fI = U.el("div", "form");
+        function fld(label, value, type, step) {
+          var i = U.el("input");
+          if (type) i.type = type;
+          if (step) i.step = step;
+          i.value = value == null ? "" : value;
+          fI.appendChild(row(label, i));
+          return i;
+        }
+        var fName = fld("名称", im.name);
+        var fId = fld("ID", im.id);
+        var fRole = U.el("select");
+        [["base", "base（基座）"], ["muzzle", "muzzle（枪口/末端）"], ["unassigned", "未指定"]].forEach(function (o) {
+          var op = U.el("option", null, o[1]); op.value = o[0]; if (im.role === o[0]) op.selected = true; fRole.appendChild(op);
+        });
+        fI.appendChild(row("角色", fRole));
+        var fModel = fld("型号", im.model);
+        var fUuid = fld("UUID", im.uuid);
+        var fPort = fld("端口", im.port);
+        var fBaud = fld("波特率", im.baud, "number", "1");
+        var fRate = fld("速率 Hz", im.rateHz, "number", "1");
+        var fCoord = U.el("select");
+        ["右-前-上（ENU）", "右-前-上（NWU）", "自定义（填 URFR 码）"].forEach(function (c) {
+          var op = U.el("option", null, c); op.value = c; if (im.coord === c) op.selected = true; fCoord.appendChild(op);
+        });
+        fI.appendChild(row("坐标系", fCoord));
+        var fNote = fld("安装备注", im.mountNote);
+        var apply = U.el("button", "primary", "应用设置");
+        apply.onclick = function () {
+          mock.applyImuCfg(im.id, {
+            id: fId.value.trim() || im.id,
+            name: fName.value.trim() || im.name,
+            role: fRole.value,
+            model: fModel.value.trim() || im.model,
+            uuid: fUuid.value.trim(),
+            port: fPort.value.trim() || "auto",
+            baud: parseInt(fBaud.value, 10) || 921600,
+            rateHz: U.clamp(parseInt(fRate.value, 10) || 1000, 1, 10000),
+            coord: fCoord.value,
+            mountNote: fNote.value.trim()
+          });
+          UI.sel = "imu:" + (fId.value.trim() || im.id);
+          UI.renderSidebar(); UI.renderContext();
+        };
+        var delI = U.el("button", "danger", "删除这个 IMU");
+        delI.onclick = function () { mock.removeImu(im.id); UI.sel = null; UI.renderSidebar(); UI.renderContext(); };
+        var bbI = U.el("div", "btnrow"); bbI.appendChild(apply); bbI.appendChild(delI);
+        fI.appendChild(bbI);
+        var cardS = U.el("div", "card");
+        cardS.appendChild(U.el("h4", null, "IMU 参数（可换型号、可改速率，不锁定 1000 Hz）"));
+        cardS.appendChild(fI);
+        host.appendChild(cardS);
+        host.appendChild(hint("角色允许留『未指定』：认不出设备时照样出数，只报警不拒跑；哪台是基座、哪台是末端可以现场再确认。"));
+        host.appendChild(hint("端口留 auto = 由驱动按 UUID 或物理口自动找；已知端口可直接填（如 1-3.2.1）。"));
+        return;
+      }
+
       var ci = U.el("div", "card");
       ci.appendChild(U.el("h4", null, "姿态（欧拉 °）"));
       ci.appendChild(kvRow("Roll", "imu_roll"));
@@ -235,7 +373,7 @@
       c2.appendChild(kvRow("|a|", "imu_amag"));
       host.appendChild(c2);
       var c3 = U.el("div", "card");
-      c3.appendChild(U.el("h4", null, "质量位（0x91 main_status 解析）"));
+      c3.appendChild(U.el("h4", null, "质量位（main_status 解析）"));
       c3.appendChild(kvRow("ACC_SAT", "imu_accsat"));
       c3.appendChild(kvRow("GYR_SAT", "imu_gyrsat"));
       c3.appendChild(kvRow("STATIC", "imu_static"));
@@ -246,16 +384,13 @@
       c4.appendChild(kvRow("型号 / UUID", "imu_id"));
       c4.appendChild(kvRow("板上速率", "imu_rate"));
       c4.appendChild(kvRow("录制", "imu_rec"));
-      var rb = U.el("div", "btnrow");
-      var rbtn = U.el("button", "primary", mock.rec.active ? "停止录制" : "开始录制");
-      rbtn.onclick = function () { if (mock.rec.active) mock.stopRecord(); else mock.startRecord("imu_panel"); UI.renderContext(); UI.renderSidebar(); };
-      rb.appendChild(rbtn);
-      c4.appendChild(rb);
       host.appendChild(c4);
+      host.appendChild(hint("录制入口统一在左侧『录制』分区（选设备与参数），这里只显示状态，避免两处按钮打架。"));
       host.appendChild(hint("双路时间差：当前显示模拟值 0.21 ms；真机由 Jetson 端给出实测（M3 结论：电学偏差 ≤0.5 ms）。"));
       UI.updateLive();
       return;
     }
+
     title.textContent = "#" + m.id + " " + m.name;
     var tabs = ["状态", "控制", "设置", "安全", "标定", "原始"], bar = U.el("div", "tabs");
     tabs.forEach(function (t) {

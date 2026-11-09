@@ -166,3 +166,8 @@ body.col-side #sidebar .pane-head,body.col-ctx #context .pane-head{height:100%}
 .chart-add{padding:1px 8px;font-size:12px}
 .tb-safety .ghost{font-size:12px}
 body.col-chart #chartList{display:none}
+/* ===== v7：子栏三角加大、录制通道选择 ===== */
+.sec>summary{padding:8px 10px}
+.sec>summary::before{font-size:15px;line-height:1;margin-right:7px;color:#9fb0c4}
+.chk-wrap{display:flex;flex-wrap:wrap;gap:4px}
+.chk{font-size:12px;padding:2px 8px}
