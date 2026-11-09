@@ -10,7 +10,7 @@
   if (!T) { APP.log.error("three.js 未加载：三维视图不可用"); return; }
 
   var DEG = Math.PI / 180;
-  var JOINT_COLOR = 0x4caf50;      /* 关节：中绿（Material Green 500），介于刺眼与发暗之间 */
+  var JOINT_COLOR = 0x8bc34a;      /* 关节：亮绿（Light Green 500），亮度与橙色 #ff8c00 接近 */
   var SENSOR_COLOR = 0xff8c00;     /* 传感器：橙色 */
   var LINK_COLOR = 0x5a6b7c;       /* 连杆默认色，可在编辑器里改 */
   var renderer, scene, camPersp, camOrtho, cam, mode = "persp";
