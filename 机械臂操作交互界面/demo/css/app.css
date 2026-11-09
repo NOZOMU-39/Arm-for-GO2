@@ -149,3 +149,20 @@ body.col-side #sidebar .pane-head .muted,body.col-ctx #context .pane-head .muted
 
 /* 日志折叠时隐藏控件 */
 body.col-log #logbar .log-tools{display:none}
+/* ===== v3：三角形增大/方向、多图表、顶栏运动组 ===== */
+.collapse{font-size:16px;line-height:1;padding:2px 6px;color:#9fb0c4}
+.collapse:hover{color:var(--accent)}
+body.col-side #sidebar .collapse,body.col-ctx #context .collapse,
+body.col-stage #stage .collapse,body.col-chart #chartPanel .collapse,
+body.col-log #logbar .collapse{transform:rotate(-90deg)}
+body.col-side #sidebar .pane-head,body.col-ctx #context .pane-head{height:100%}
+.chart-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:6px}
+.chart-card{display:flex;flex-direction:column;min-height:150px;flex:1 0 150px;border:1px solid var(--border);border-radius:5px;background:#10151b;overflow:hidden}
+.chart-card .chart-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:3px 6px;background:var(--panel2);border-bottom:1px solid var(--border);font-size:12px}
+.chart-card .chart-head .grow{flex:1}
+.chart-card canvas{flex:1;width:100%;min-height:0;display:block}
+.chart-card .x{background:transparent;border:none;color:var(--muted);font-size:15px;padding:0 4px}
+.chart-card .x:hover{color:var(--danger)}
+.chart-add{padding:1px 8px;font-size:12px}
+.tb-safety .ghost{font-size:12px}
+body.col-chart #chartList{display:none}

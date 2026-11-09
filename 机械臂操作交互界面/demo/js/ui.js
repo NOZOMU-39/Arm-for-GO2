@@ -22,7 +22,7 @@
           else if (key === "stageH") v = U.clamp(cur + d, 90, window.innerHeight - 320);
           else v = U.clamp(cur - d, 60, window.innerHeight - 300);
           root.style.setProperty("--" + key, v + "px");
-          UI.chart.resize();
+          applyLayout();
         }
         function up() { sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); }
         sp.addEventListener("pointermove", move);
@@ -31,9 +31,22 @@
       sp.addEventListener("dblclick", resetLayout);
     });
   }
+  function applyLayout() {
+    var b = document.body.classList, root = document.documentElement;
+    function v(n, d) { return (root.style.getPropertyValue(n) || "").trim() || d; }
+    var sideW = b.contains("col-side") ? "30px" : v("--sideW", "270px");
+    var ctxW = b.contains("col-ctx") ? "30px" : v("--ctxW", "320px");
+    U.$("#layout").style.gridTemplateColumns = sideW + " 5px 1fr 5px " + ctxW;
+    var stageH = b.contains("col-stage") ? "30px" : v("--stageH", "62%");
+    var chartH = b.contains("col-chart") ? "30px" : "1fr";
+    U.$("#center").style.gridTemplateRows = stageH + " 5px " + chartH;
+    var logH = b.contains("col-log") ? "30px" : v("--logH", "150px");
+    U.$("#workspace").style.gridTemplateRows = "1fr 5px " + logH;
+    setTimeout(function () { if (UI.chart) UI.chart.resize(); }, 40);
+  }
   function setCollapsed(w, on) {
     document.body.classList.toggle("col-" + w, on);
-    setTimeout(function () { UI.chart.resize(); }, 40);
+    applyLayout();
   }
   function wireCollapse() {
     U.$$("[data-collapse]").forEach(function (btn) {
@@ -43,6 +56,7 @@
       });
     });
   }
+
   function resetLayout() {
     var root = document.documentElement;
     root.style.setProperty("--sideW", "270px");
@@ -50,7 +64,7 @@
     root.style.setProperty("--stageH", "62%");
     root.style.setProperty("--logH", "150px");
     ["side", "ctx", "stage", "chart", "log"].forEach(function (w) { document.body.classList.remove("col-" + w); });
-    setTimeout(function () { UI.chart.resize(); }, 40);
+    applyLayout();
     log.info("已恢复默认视图布局");
   }
 
@@ -326,17 +340,7 @@
       c3.appendChild(row("输入值 °", x));
       var b3 = U.el("div", "btnrow"); b3.appendChild(z); c3.appendChild(b3);
       host.appendChild(c3);
-      var c4 = U.el("div", "card");
-      c4.appendChild(U.el("h4", null, "上电位置 / 默认位置"));
-      c4.appendChild(kvRow("上电位置", "live_rest"));
-      c4.appendChild(kvRow("默认位置", "live_def"));
-      var b4 = U.el("div", "btnrow");
-      var mr = U.el("button", "ghost", "记录机械臂上电位置"); mr.onclick = function () { mock.markRest(m.id); UI.renderContext(); };
-      var sd = U.el("button", "ghost", "设置当前位置为默认位置"); sd.onclick = function () { mock.setDefault(m.id); UI.renderContext(); };
-      var gd = U.el("button", "primary", "移动到默认位置"); gd.onclick = function () { mock.goDefault(m.id); };
-      b4.appendChild(mr); b4.appendChild(sd); b4.appendChild(gd);
-      c4.appendChild(b4);
-      host.appendChild(c4);
+      host.appendChild(hint("上电位置与默认位置是整机批量动作，已移到顶栏右侧：记录上电位置 / 设为默认位置 / 回默认位置，对所有电机同时生效。单台零点仍在这里设。"));
       UI.updateLive();
     }
 
@@ -383,23 +387,13 @@
     }
   };
 
-  /* ================= 曲线 ================= */
-  function Chart(cv) {
-    this.cv = cv; this.ctx = cv.getContext("2d");
-    this.buf = {}; this.max = 900;
-    this.colors = ["#3ea6ff", "#3ecf8e", "#f5a524", "#c792ea", "#ff7b72", "#7ee787", "#79c0ff", "#ffa657"];
-    this.unit = "mpos";
-    this.sel = {};
-  }
-  Chart.prototype.resize = function () {
-    var dpr = window.devicePixelRatio || 1, r = this.cv.getBoundingClientRect();
-    this.cv.width = Math.max(10, Math.floor(r.width * dpr));
-    this.cv.height = Math.max(10, Math.floor(r.height * dpr));
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.draw();
-  };
-  Chart.prototype.channels = function (unit) {
-    var out = [];
+  /* ================= 曲线（多个图表窗口，每个独立选变量） ================= */
+  var charts = [], chartSeq = 0;
+  var CHART_UNITS = [["mpos", "电机位置 °"], ["mcur", "电机电流 A"], ["mtmp", "电机温度 ℃"], ["iatt", "IMU 姿态 °"], ["igyr", "IMU 角速度 °/s"]];
+  var CHART_COLORS = ["#3ea6ff", "#3ecf8e", "#f5a524", "#c792ea", "#ff7b72", "#7ee787", "#79c0ff", "#ffa657"];
+
+  function chartChannels(item) {
+    var unit = item.unit, out = [];
     if (unit === "mpos" || unit === "mcur" || unit === "mtmp") {
       mock.motors.forEach(function (m) {
         out.push({
@@ -418,26 +412,35 @@
       });
     }
     return out;
-  };
-  Chart.prototype.push = function () {
-    var self = this;
-    this.channels(this.unit).forEach(function (ch) {
-      if (!self.sel[ch.id]) return;
-      var b = self.buf[ch.id] = self.buf[ch.id] || [];
+  }
+
+  function makeChart(unit) {
+    var item = { id: ++chartSeq, unit: unit || "mpos", sel: {}, buf: {}, max: 900, canvas: null, ctx: null };
+    chartChannels(item).slice(0, 4).forEach(function (ch) { item.sel[ch.id] = true; });
+    return item;
+  }
+
+  function chartPush(item) {
+    chartChannels(item).forEach(function (ch) {
+      if (!item.sel[ch.id]) return;
+      var b = item.buf[ch.id] = item.buf[ch.id] || [];
       b.push(ch.get());
-      if (b.length > self.max) b.shift();
+      if (b.length > item.max) b.shift();
     });
-  };
-  Chart.prototype.draw = function () {
-    var c = this.ctx, w = this.cv.clientWidth, h = this.cv.clientHeight;
+  }
+
+  function chartDraw(item) {
+    var cv = item.canvas, c = item.ctx;
+    if (!cv || !c || !cv.clientWidth) return;
+    var w = cv.clientWidth, h = cv.clientHeight;
     c.clearRect(0, 0, w, h);
-    var pad = { l: 48, r: 10, t: 12, b: 18 };
+    var pad = { l: 48, r: 10, t: 12, b: 16 };
     var iw = Math.max(10, w - pad.l - pad.r), ih = Math.max(10, h - pad.t - pad.b);
-    var keys = Object.keys(this.buf), min = Infinity, max = -Infinity;
-    keys.forEach(function (k) { this.buf[k].forEach(function (v) { if (v < min) min = v; if (v > max) max = v; }); }, this);
+    var keys = Object.keys(item.buf), min = Infinity, max = -Infinity;
+    keys.forEach(function (k) { item.buf[k].forEach(function (v) { if (v < min) min = v; if (v > max) max = v; }); });
     if (!isFinite(min)) { min = -180; max = 180; }
     if (max - min < 1e-6) { min -= 1; max += 1; }
-    var span = max - min; min -= span * 0.08; max += span * 0.08;
+    var sp = max - min; min -= sp * 0.08; max += sp * 0.08;
     c.strokeStyle = "#232a33"; c.fillStyle = "#8b98a8"; c.font = "11px Consolas,monospace"; c.lineWidth = 1;
     for (var g = 0; g <= 4; g++) {
       var y = pad.t + ih * g / 4;
@@ -445,11 +448,11 @@
       c.fillText(U.fmt(max - (max - min) * g / 4, 1), 4, y + 4);
     }
     var labelMap = {};
-    this.channels(this.unit).forEach(function (ch) { labelMap[ch.id] = ch.label; });
+    chartChannels(item).forEach(function (ch) { labelMap[ch.id] = ch.label; });
     keys.forEach(function (k, i) {
-      var data = this.buf[k];
+      var data = item.buf[k];
       if (!data || data.length < 2) return;
-      c.strokeStyle = this.colors[i % this.colors.length];
+      c.strokeStyle = CHART_COLORS[i % CHART_COLORS.length];
       c.lineWidth = 1.3;
       c.beginPath();
       for (var j = 0; j < data.length; j++) {
@@ -458,51 +461,91 @@
         if (j === 0) c.moveTo(x, yy); else c.lineTo(x, yy);
       }
       c.stroke();
-    }, this);
+    });
     var lx = pad.l + 4;
     keys.forEach(function (k, i) {
       var label = labelMap[k] || k;
-      c.fillStyle = this.colors[i % this.colors.length];
-      c.fillRect(lx, 1, 8, 8);
+      c.fillStyle = CHART_COLORS[i % CHART_COLORS.length];
+      c.fillRect(lx, 0, 8, 8);
       c.fillStyle = "#aeb9c7";
       c.fillText(label, lx + 11, 9);
       lx += c.measureText(label).width + 26;
-    }, this);
-    if (!keys.length) {
-      c.fillStyle = "#8b98a8";
-      c.fillText("在上方选择要画哪个量（可多选）", pad.l + 8, pad.t + 22);
-    }
-  };
+    });
+    if (!keys.length) { c.fillStyle = "#8b98a8"; c.fillText("勾选要画的数据", pad.l + 8, pad.t + 22); }
+  }
 
-  UI.renderChartCtl = function () {
-    var host = U.$("#chartCtl");
+  function chartResizeAll() {
+    var dpr = window.devicePixelRatio || 1;
+    charts.forEach(function (item) {
+      if (!item.canvas) return;
+      var r = item.canvas.getBoundingClientRect();
+      item.canvas.width = Math.max(10, Math.floor(r.width * dpr));
+      item.canvas.height = Math.max(10, Math.floor(r.height * dpr));
+      item.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      chartDraw(item);
+    });
+  }
+
+  function renderCharts() {
+    var host = U.$("#chartList");
+    if (!host) return;
     host.innerHTML = "";
-    var units = [["mpos", "电机位置 °"], ["mcur", "电机电流 A"], ["mtmp", "电机温度 ℃"], ["iatt", "IMU 姿态 °"], ["igyr", "IMU 角速度 °/s"]];
-    var sel = U.el("select");
-    units.forEach(function (u) {
-      var o = U.el("option", null, u[1]); o.value = u[0];
-      if (UI.chart.unit === u[0]) o.selected = true;
-      sel.appendChild(o);
-    });
-    sel.onchange = function () {
-      UI.chart.unit = sel.value;
-      UI.chart.sel = {}; UI.chart.buf = {};
-      UI.chart.channels(UI.chart.unit).slice(0, 6).forEach(function (ch) { UI.chart.sel[ch.id] = true; });
-      UI.renderChartCtl(); UI.chart.draw();
-    };
-    host.appendChild(sel);
-    UI.chart.channels(UI.chart.unit).forEach(function (ch) {
-      var lab = U.el("label", "chk" + (UI.chart.sel[ch.id] ? " on" : ""));
-      var cb = U.el("input"); cb.type = "checkbox"; cb.checked = !!UI.chart.sel[ch.id];
-      cb.onchange = function () {
-        if (cb.checked) UI.chart.sel[ch.id] = true;
-        else { delete UI.chart.sel[ch.id]; delete UI.chart.buf[ch.id]; }
-        lab.classList.toggle("on", cb.checked);
-        UI.chart.draw();
+    charts.forEach(function (item) {
+      var card = U.el("div", "chart-card");
+      var head = U.el("div", "chart-head");
+      var sel = U.el("select");
+      CHART_UNITS.forEach(function (u) {
+        var o = U.el("option", null, u[1]); o.value = u[0];
+        if (item.unit === u[0]) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.onchange = function () {
+        item.unit = sel.value; item.sel = {}; item.buf = {};
+        chartChannels(item).slice(0, 4).forEach(function (ch) { item.sel[ch.id] = true; });
+        renderCharts();
       };
-      lab.appendChild(cb); lab.appendChild(document.createTextNode(ch.label));
-      host.appendChild(lab);
+      head.appendChild(sel);
+      chartChannels(item).forEach(function (ch) {
+        var lab = U.el("label", "chk" + (item.sel[ch.id] ? " on" : ""));
+        var cb = U.el("input"); cb.type = "checkbox"; cb.checked = !!item.sel[ch.id];
+        cb.onchange = function () {
+          if (cb.checked) item.sel[ch.id] = true;
+          else { delete item.sel[ch.id]; delete item.buf[ch.id]; }
+          lab.classList.toggle("on", cb.checked);
+          chartDraw(item);
+        };
+        lab.appendChild(cb); lab.appendChild(document.createTextNode(ch.label));
+        head.appendChild(lab);
+      });
+      head.appendChild(U.el("span", "grow"));
+      var x = U.el("button", "x", "×");
+      x.title = "关闭这个图表";
+      x.onclick = function () {
+        charts = charts.filter(function (it) { return it.id !== item.id; });
+        if (!charts.length) charts.push(makeChart("mpos"));
+        renderCharts();
+      };
+      head.appendChild(x);
+      var cv = U.el("canvas");
+      card.appendChild(head); card.appendChild(cv);
+      host.appendChild(card);
+      item.canvas = cv; item.ctx = cv.getContext("2d");
     });
+    setTimeout(chartResizeAll, 30);
+  }
+
+  UI.chart = {
+    resize: chartResizeAll,
+    push: function () { charts.forEach(chartPush); },
+    draw: function () { charts.forEach(chartDraw); }
+  };
+  UI.renderCharts = renderCharts;
+  UI.renderChartCtl = renderCharts;
+  UI.addChart = function () {
+    var last = charts[charts.length - 1];
+    charts.push(makeChart(last ? last.unit : "mpos"));
+    renderCharts();
+    log.info("已添加一个图表窗口（共 " + charts.length + " 个）");
   };
 
   /* ================= 日志 ================= */
@@ -541,26 +584,28 @@
   /* ================= 启动 ================= */
   function seedChart() {
     var now = Date.now();
-    for (var k = 0; k < 300; k++) {
-      var t = (now - mock.t0) / 1000 - (300 - k) * 0.05;
-      mock.motors.forEach(function (m) {
-        var key = "mpos:" + m.id;
-        if (!UI.chart.sel[key]) return;
-        var lo = m.limMinDeg == null ? -30 : m.limMinDeg;
-        var hi = m.limMaxDeg == null ? 30 : m.limMaxDeg;
-        var v = lo + (hi - lo) / 2 + Math.sin(t * 0.5 + m.basePhase) * m.gain;
-        var b = UI.chart.buf[key] = UI.chart.buf[key] || [];
-        b.push(v); if (b.length > UI.chart.max) b.shift();
-      });
-    }
+    charts.forEach(function (item) {
+      if (item.unit !== "mpos") return;
+      for (var k = 0; k < 300; k++) {
+        var t = (now - mock.t0) / 1000 - (300 - k) * 0.05;
+        mock.motors.forEach(function (m) {
+          var key = "mpos:" + m.id;
+          if (!item.sel[key]) return;
+          var lo = m.limMinDeg == null ? -30 : m.limMinDeg;
+          var hi = m.limMaxDeg == null ? 30 : m.limMaxDeg;
+          var v = lo + (hi - lo) / 2 + Math.sin(t * 0.5 + m.basePhase) * m.gain;
+          var b = item.buf[key] = item.buf[key] || [];
+          b.push(v); if (b.length > item.max) b.shift();
+        });
+      }
+    });
   }
 
   UI.init = function () {
     initSplitters();
     wireCollapse();
-    UI.chart = new Chart(U.$("#chartCanvas"));
-    UI.chart.channels("mpos").forEach(function (ch) { UI.chart.sel[ch.id] = true; });
-    UI.renderChartCtl();
+    charts.push(makeChart("mpos"));
+    renderCharts();
     if (UI.sel == null && mock.motors.length) UI.sel = mock.motors[0].id;
     seedChart();
     UI.renderSidebar();
@@ -625,6 +670,10 @@
       mock.motors.forEach(function (m) { mock.disable(m.id); });
       log.warn("停止（失能）：全部电机已发 0x80（模拟）");
     };
+    U.$("#btnMarkRestAll").onclick = function () { mock.markRestAll(); UI.renderContext(); };
+    U.$("#btnSetDefaultAll").onclick = function () { mock.setDefaultAll(); UI.renderContext(); };
+    U.$("#btnGoDefaultAll").onclick = function () { mock.goDefaultAll(); };
+    U.$("#btnAddChart").onclick = function () { UI.addChart(); };
     var sw = U.$("#mockSwitch");
     sw.onchange = function () {
       if (sw.checked) {
