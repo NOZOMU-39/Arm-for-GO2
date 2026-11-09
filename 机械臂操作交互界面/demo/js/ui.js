@@ -172,32 +172,30 @@
 
     var il = U.el("div", "mlist");
     (mock.imus || []).forEach(function (im) {
-      var it = U.el("div", "mitem online");
+      var it = U.el("div", "mitem" + (im.enabled === false ? "" : " online") + (UI.sel === "imu:" + im.id ? " active" : ""));
       it.appendChild(U.el("span", "dot"));
       it.appendChild(U.el("span", "nm", "#" + im.id + " " + im.name + (im.role === "unassigned" ? "（未指定）" : "")));
       it.appendChild(U.el("span", "meta", (im.hz || 0) + " Hz"));
-      var delX = U.el("button", "ghost", "×");
-      delX.style.cssText = "padding:0 6px;margin-left:4px";
-      delX.title = "删除这个 IMU";
-      delX.onclick = function (ev) {
-        ev.stopPropagation();
-        mock.removeImu(im.id);
-        if (UI.sel === "imu:" + im.id) UI.sel = null;
-        UI.renderSidebar(); UI.renderContext();
-      };
-      it.appendChild(delX);
-      it.onclick = function () { UI.sel = "imu:" + im.id; UI.tab = "状态"; UI.renderContext(); };
+      it.onclick = function () { UI.sel = "imu:" + im.id; UI.tab = "状态"; UI.renderSidebar(); UI.renderContext(); };
       il.appendChild(it);
     });
     var bb2 = U.el("div", "btnrow");
     var iscan = U.el("button", "ghost", "扫描");
     iscan.onclick = function () { mock.scanImu(); UI.renderSidebar(); };
-    bb2.appendChild(iscan);
     var iadd = U.el("button", "ghost", "＋ IMU");
     iadd.onclick = function () { var dev = mock.addImu(); UI.sel = "imu:" + dev.id; UI.tab = "设置"; UI.renderSidebar(); UI.renderContext(); };
-    bb2.appendChild(iadd);
+    var idel = U.el("button", "ghost", "删除选中");
+    idel.onclick = function () {
+      if (typeof UI.sel !== "string" || UI.sel.indexOf("imu:") !== 0) { log.warn("先在 IMU 列表里选中一台"); return; }
+      var id = UI.sel.slice(4);
+      var nm = (mock.imus.filter(function (x) { return x.id === id; })[0] || {}).name || id;
+      mock.removeImu(id); UI.sel = null;
+      UI.renderSidebar(); UI.renderContext(); log.warn("已删除 IMU " + nm);
+    };
+    bb2.appendChild(iscan); bb2.appendChild(iadd); bb2.appendChild(idel);
     host.appendChild(section("IMU", (mock.imus || []).length + " 台", [il, bb2,
-      hint("点一台进右侧：状态 / 设置（名称、ID、角色、型号、端口、波特率、速率、坐标系）。角色可留空为未指定。")
+      hint("点一台进右侧：状态 / 设置（ID、名称、角色、型号、端口、波特率、速率、坐标系）。角色可留空为未指定。"),
+      hint("IMU 的 ID 只是配置里的逻辑编号，不是 USB 口地址：端口留 auto 时按 UUID 认设备，换口/换插拔顺序都不用改。")
     ], true));
 
     var rc = store.cfg.record || (store.cfg.record = {});
@@ -212,7 +210,7 @@
       }));
     });
     mock.imus.forEach(function (im) {
-      devWrap.appendChild(chip(im.name, (rc.imuIds || []).indexOf(im.id) >= 0, function (on) {
+      devWrap.appendChild(chip("#" + im.id + " " + im.name, (rc.imuIds || []).indexOf(im.id) >= 0, function (on) {
         rc.imuIds = rc.imuIds || [];
         var i = rc.imuIds.indexOf(im.id);
         if (on && i < 0) rc.imuIds.push(im.id);
@@ -325,8 +323,8 @@
           fI.appendChild(row(label, i));
           return i;
         }
-        var fName = fld("名称", im.name);
         var fId = fld("ID", im.id);
+        var fName = fld("名称", im.name);
         var fRole = U.el("select");
         [["base", "base（基座）"], ["muzzle", "muzzle（枪口/末端）"], ["unassigned", "未指定"]].forEach(function (o) {
           var op = U.el("option", null, o[1]); op.value = o[0]; if (im.role === o[0]) op.selected = true; fRole.appendChild(op);
@@ -379,6 +377,7 @@
         host.appendChild(cardS);
         host.appendChild(hint("角色允许留『未指定』：认不出设备时照样出数，只报警不拒跑；哪台是基座、哪台是末端可以现场再确认。"));
         host.appendChild(hint("端口留 auto = 由驱动按 UUID 或物理口自动找；已知端口可直接填（如 1-3.2.1）。"));
+        host.appendChild(hint("注意：这里的 ID 是配置里的逻辑编号，不是 USB 口地址。IMU 换口、换插拔顺序都不该影响谁是谁；识别靠 UUID（没有 UUID 的型号才退回到按物理口记，日志会标注『弱身份』）。"));
         host.appendChild(hint("波特率只能选设备支持的档位：HI12S2 手册附录 C 最高 921600（对应 1000 Hz）；换型号按其手册的档位表选。"));
         return;
       }
@@ -470,8 +469,8 @@
         f.appendChild(row(label, i));
         return i;
       }
-      var fName = field("名称", m.name);
       var fId = field("ID", m.id, "number");
+      var fName = field("名称", m.name);
       var fProto = U.el("select");
       ["V3", "V43", "V44"].forEach(function (p) { var o = U.el("option", null, p); o.value = p; if (m.proto === p) o.selected = true; fProto.appendChild(o); });
       f.appendChild(row("协议", fProto));
