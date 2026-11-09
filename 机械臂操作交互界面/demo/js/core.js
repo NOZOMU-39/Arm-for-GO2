@@ -334,8 +334,8 @@ window.APP = window.APP || {};
       });
       if (!found.length) { log.warn("扫描完成：没有发现串口设备"); return []; }
       found.forEach(function (f) { log.ok("发现设备 " + f.port + " → " + f.name + "（" + f.id + "）"); });
-      var un = (this.imus || []).filter(function (x) { return !x.role || x.role === "unassigned"; });
-      if (un.length) log.warn("有 " + un.length + " 台没填用途标签：不会拒跑，只影响分类显示");
+      var bad = (this.imus || []).filter(function (x) { return !/^[a-z0-9_]+$/.test(String(x.id || "")); });
+      if (bad.length) log.warn("有 " + bad.length + " 台的 ID 不是英文小写：能出数，但将来 ROS 话题名会做清洗");
       log.ok("扫描完成：共 " + found.length + " 台；换型号请到该设备『设置』里改型号与波特率档位");
       return found;
     },
@@ -408,14 +408,14 @@ window.APP = window.APP || {};
       var n = (this.imus || []).length + 1;
       var id = "imu" + n;
       while (this.imus.filter(function (x) { return x.id === id; }).length) { n++; id = "imu" + n; }
-      var dev = { id: id, name: "新 IMU " + n, role: "", roleLocked: false,
+      var dev = { id: id, name: "新 IMU " + n, roleLocked: false,
         model: "自定义型号", uuid: "", port: "auto", baud: 921600, rateHz: 1000,
         coord: "右-前-上（ENU）", mountNote: "", enabled: true, phase: Math.random() * 6.283,
         roll: 0, pitch: 0, yaw: 0, gx: 0, gy: 0, gz: 0, ax: 0, ay: 0, az: 1, temp: 30,
         accSat: false, gyrSat: false, isStatic: true, lost: 0 };
       this.imus.push(dev);
       store.cfg.imus = store.cfg.imus || [];
-      store.cfg.imus.push({ id: id, name: dev.name, role: "", model: dev.model, uuid: "",
+      store.cfg.imus.push({ id: id, name: dev.name, model: dev.model, uuid: "",
         port: "auto", baud: 921600, rateHz: 1000, coord: dev.coord, mountNote: "", enabled: true });
       store.save();
       bus.emit("motors-changed");
