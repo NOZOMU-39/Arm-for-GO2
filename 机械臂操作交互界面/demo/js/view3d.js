@@ -17,7 +17,8 @@
   var drag = null, moved = false, lastX = 0, lastY = 0;
   var frames = 0, fps = 0, fpsT = performance.now(), lastStats = 0;
   var raycaster = new T.Raycaster(), ndc = new T.Vector2();
-  var showJointAxes = false, showNames = false, started = false, warnShown = false;
+  var showJointAxes = false, showNames = false, showSensorNames = false, showSensorAxes = false;
+  var started = false, warnShown = false;
   var pickedJoint = null;
 
   function cfg() { return (APP.store.cfg && APP.store.cfg.robot) || {}; }
@@ -140,11 +141,20 @@
     var box = new T.Mesh(new T.BoxGeometry(0.06, 0.045, 0.02), makeMat(0xd08a2a));
     box.userData.nodeId = sensorNode.id;
     g.add(box);
-    if (showNames) {
+    if (showSensorNames) {
       var lab = makeLabel("S " + (sensorNode.name || sensorNode.id));
-      lab.position.set(0, 0, 0.06);
+      lab.position.set(0, 0, 0.07);
       lab.userData.nodeId = sensorNode.id;
       g.add(lab);
+    }
+    if (showSensorAxes) {
+      var sax = new T.Group();
+      sax.userData.sensorAxes = true;
+      sax.userData.nodeId = sensorNode.id;
+      sax.add(axisArrow(new T.Vector3(1, 0, 0), 0xff0000, 0.08));
+      sax.add(axisArrow(new T.Vector3(0, 1, 0), 0x00ff00, 0.08));
+      sax.add(axisArrow(new T.Vector3(0, 0, 1), 0x0000ff, 0.08));
+      g.add(sax);
     }
     parent.add(g);
     meshes[sensorNode.id] = box;
@@ -569,8 +579,10 @@
       l.appendChild(cbx); l.appendChild(document.createTextNode(text));
       return l;
     }
-    bar.appendChild(toggle("关节名", showNames, function (v) { showNames = v; buildRobot(); }, "在每个关节旁显示 J编号 与关节名称（默认关）"));
-    bar.appendChild(toggle("关节轴", showJointAxes, function (v) { showJointAxes = v; buildRobot(); }, "显示每个关节自己的局部坐标轴：红=X 绿=Y 蓝=Z（关节坐标，不是世界坐标；默认关）"));
+    bar.appendChild(toggle("关节名", showNames, function (v) { showNames = v; buildRobot(); }, "显示每个关节的名称标签（默认关）"));
+    bar.appendChild(toggle("关节坐标系", showJointAxes, function (v) { showJointAxes = v; buildRobot(); }, "显示每个关节自己的局部坐标系：红=X 绿=Y 蓝=Z（关节点上的坐标，不是世界坐标；默认关）"));
+    bar.appendChild(toggle("传感器名", showSensorNames, function (v) { showSensorNames = v; buildRobot(); }, "显示每个传感器的名称标签（默认关）"));
+    bar.appendChild(toggle("传感器坐标系", showSensorAxes, function (v) { showSensorAxes = v; buildRobot(); }, "显示每个传感器自己的局部坐标系：红=X 绿=Y 蓝=Z（默认关）"));
 
     var st = document.createElement("div"); st.id = "v3dStats"; st.className = "v3d-stats";
     container.appendChild(st);
@@ -665,6 +677,9 @@
     return {
       ok: !!renderer, fps: fps, joints: jointNodes().length, mode: mode, base: baseSource(),
       baseImu: cfg().baseImuId || "base", names: showNames, jointAxes: showJointAxes,
+      names: showNames, jointAxes: showJointAxes, sensorNames: showSensorNames, sensorAxes: showSensorAxes,
+      labels: (function () { var n = 0; if (root) root.traverse(function (o) { if (o.isSprite) n++; }); return n; })(),
+      sensorAxesCount: (function () { var n = 0; if (root) root.traverse(function (o) { if (o.userData && o.userData.sensorAxes) n++; }); return n; })(),
       camera: [cam.position.x, cam.position.y, cam.position.z],
       target: [target.x, target.y, target.z], radius: radius,
       tip: [tip.x, tip.y, tip.z],
