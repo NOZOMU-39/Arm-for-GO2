@@ -696,6 +696,10 @@
         form.appendChild(imp);
         form.appendChild(hint("模型只存在内存里：刷新页面后文件名还在，几何需要重新导入。"));
       }
+      fields.color = U.el("input");
+      fields.color.type = "color";
+      fields.color.value = g.color || "#5a6b7c";
+      form.appendChild(row("外观颜色 RGB", fields.color));
       fields.offset = geomVec(form, "模型偏移 x/y/z m", g.offset || [0, 0, 0]);
       fields.rot = geomVec(form, "模型旋转 R/P/Y °", g.rot || [0, 0, 0]);
     } else {
@@ -735,6 +739,7 @@
         if (fields.sy) g2.sy = Math.max(0.0001, parseFloat(fields.sy.value) || 0.0001);
         if (fields.sz) g2.sz = Math.max(0.0001, parseFloat(fields.sz.value) || 0.0001);
         if (fields.scale) g2.scale = Math.max(0.000001, parseFloat(fields.scale.value) || 1);
+        if (fields.color) g2.color = fields.color.value;
         g2.offset = fields.offset.map(function (i) { return parseFloat(i.value) || 0; });
         g2.rot = fields.rot.map(function (i) { return parseFloat(i.value) || 0; });
       } else if (n.type === "sensor") {

@@ -10,6 +10,9 @@
   if (!T) { APP.log.error("three.js 未加载：三维视图不可用"); return; }
 
   var DEG = Math.PI / 180;
+  var JOINT_COLOR = 0x3fae5a;      /* 关节：绿色 */
+  var SENSOR_COLOR = 0xff8c00;     /* 传感器：橙色 */
+  var LINK_COLOR = 0x5a6b7c;       /* 连杆默认色，可在编辑器里改 */
   var renderer, scene, camPersp, camOrtho, cam, mode = "persp";
   var root = null, baseGroup = null, nodes_ = {}, meshes = {};
   var container, canvas;
@@ -125,7 +128,10 @@
       }
     }
     if (mesh && showLinkModel) {
+      var lc = (geo.color && /^#[0-9a-fA-F]{6}$/.test(geo.color)) ? parseInt(geo.color.slice(1), 16) : LINK_COLOR;
+      mesh.material.color.setHex(lc);
       mesh.userData.nodeId = nodeId;
+      mesh.userData.baseColor = lc;
       holder.add(mesh);
       meshes[nodeId] = mesh;
       builtCount.link++;
@@ -159,7 +165,7 @@
     var rr2 = sensorNode.rot || [0, 0, 0];
     g.quaternion.setFromEuler(new T.Euler((Number(rr2[0]) || 0) * DEG, (Number(rr2[1]) || 0) * DEG, (Number(rr2[2]) || 0) * DEG, "XYZ"));
     if (showSensorModel) {
-      var box = new T.Mesh(new T.BoxGeometry(0.03, 0.022, 0.012), makeMat(0xd08a2a));
+      var box = new T.Mesh(new T.BoxGeometry(0.03, 0.03, 0.03), makeMat(SENSOR_COLOR));
       box.userData.nodeId = sensorNode.id;
       g.add(box);
       meshes[sensorNode.id] = box;
@@ -209,7 +215,7 @@
     var r = Math.max(0.02, Number(geo.r) || 0.04);
 
     if (showJointModel) {
-      var jb = new T.Mesh(new T.CylinderGeometry(r * 1.6, r * 1.6, r * 2.0, 22), makeMat(0x8fa4b8));
+      var jb = new T.Mesh(new T.CylinderGeometry(r * 1.6, r * 1.6, r * 2.0, 22), makeMat(JOINT_COLOR));
       jb.rotation.x = Math.PI / 2;
       jb.userData.nodeId = jn.id;
       g.add(jb);
@@ -297,14 +303,12 @@
       var owner = k.split(":")[0];
       var on = owner === cur || owner === curJoint || (k.indexOf(":joint") >= 0 && owner === curJoint);
       if (k.indexOf(":joint") >= 0) {
-        m.material.color.setHex(on ? 0x2d7dd2 : 0x8fa4b8);
+        m.material.color.setHex(on ? 0x2d7dd2 : JOINT_COLOR);
         if (m.material.emissive) m.material.emissive.setHex(on ? 0x12395c : 0x000000);
-      } else if (k.indexOf(":tip") >= 0) {
-        m.material.color.setHex(on ? 0x2d7dd2 : 0xd08a2a);
-      } else if (k.indexOf(":barrel") >= 0) {
-        m.material.color.setHex(on ? 0x2d7dd2 : 0x8c3b2f);
       } else {
-        m.material.color.setHex(on ? 0x2d7dd2 : 0x5a6b7c);
+        var node = nodeById(owner);
+        var base = (m.userData && m.userData.baseColor) || ((node && node.type === "sensor") ? SENSOR_COLOR : LINK_COLOR);
+        m.material.color.setHex(on ? 0x2d7dd2 : base);
       }
     });
   }
@@ -736,6 +740,21 @@
   };
   V.refresh = function () { buildRobot(); refreshBaseShow(); };
   V.refreshBaseShow = refreshBaseShow;
+  V.colors = function () {
+    var out = { joint: [], link: [], sensor: [] };
+    if (!root) return out;
+    root.traverse(function (o) {
+      if (!o.material || !o.material.color) return;
+      var id = o.userData && (o.userData.nodeId || "");
+      var n = id ? nodeById(String(id).split(":")[0]) : null;
+      if (!n) return;
+      var hex = "#" + o.material.color.getHexString();
+      if (n.type === "joint") out.joint.push([id, hex]);
+      else if (n.type === "sensor") out.sensor.push([id, hex]);
+      else out.link.push([id, hex]);
+    });
+    return out;
+  };
   V.fit = fit;
   V.setView = setView;
   V.setMode = setMode;
