@@ -9,6 +9,7 @@
       A.log.error("脚本错误：" + msg + " @" + (src || "").split("/").pop() + ":" + line);
     };
     var cfg = APP.ready();
+    if (APP.scene && APP.scene.init) { APP.scene.init(); APP.store.save(); }
     APP.ui.init();
     if (APP.view3d && APP.view3d.init) APP.view3d.init();
     log.info("界面启动：DEMO 版（虚拟数据）· 电机 " + APP.mock.motors.length + " 台 · IMU " + (cfg.imus || []).length + " 台");

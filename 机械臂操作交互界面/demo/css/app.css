@@ -214,3 +214,24 @@ body.col-chart #chartList{display:none}
 .trow .tname:hover{color:#3ea6ff;text-decoration:underline}
 .tdel{margin-left:auto;color:#ff7b72;cursor:pointer;padding:0 6px;font-size:15px;line-height:1}
 .tdel:hover{color:#fff;background:#5a1f1f;border-radius:3px}
+
+/* 场景树：节点类型徽标与操作菜单 */
+.tree.scene .trow{display:flex;align-items:center;gap:6px;padding-top:2px;padding-bottom:2px;border-radius:4px}
+.tree.scene .trow.active{background:#17324d}
+.tree.scene .texp{width:12px;color:#8aa0b4;cursor:pointer;flex:none;font-size:11px}
+.tbadge{flex:none;width:16px;height:16px;line-height:16px;text-align:center;border-radius:3px;font:11px/16px Consolas,monospace;color:#0b0f14}
+.tbadge.tJ{background:#4a90d9}
+.tbadge.tL{background:#59b36b}
+.tbadge.tS{background:#d8a23a}
+.tree.scene .tname{cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tree.scene .tname:hover{color:#3ea6ff;text-decoration:underline}
+.tree.scene .tmeta{color:#8aa0b4;font-size:11px;white-space:nowrap}
+.tact{margin-left:auto;color:#8aa0b4;cursor:pointer;padding:0 4px;font-size:13px;line-height:1}
+.tact:hover{color:#3ea6ff}
+.tact.tx{margin-left:0;color:#ff7b72}
+.tact.tx:hover{color:#fff;background:#5a1f1f;border-radius:3px}
+.nodemenu{position:fixed;z-index:9999;min-width:170px;background:#111a24;border:1px solid #2a3a4a;border-radius:6px;padding:4px 0;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.nodemenu-item{padding:6px 12px;cursor:pointer;font-size:13px}
+.nodemenu-item:hover{background:#1d3348}
+.nodemenu-item.danger{color:#ff8a80}
+.nodemenu-sep{height:1px;background:#243444;margin:4px 0}
