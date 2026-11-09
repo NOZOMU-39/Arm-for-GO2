@@ -32,7 +32,7 @@
   var S = APP.scene = {};
   var TYPES = { joint: "J", link: "L", sensor: "S" };
   S.TYPES = TYPES;
-  S.VERSION = 5;
+  S.VERSION = 6;
   S.SHAPES = ["none", "cylinder", "capsule", "box", "sphere", "mesh"];
 
   function robot() { return APP.store.cfg.robot; }
@@ -61,7 +61,40 @@
   S.geomLen = geomLen;
 
   /* 旧配置 → 画布结构 */
+  function quatFromEuler(e) {
+    var T = window.THREE;
+    var DEG = Math.PI / 180;
+    return new T.Quaternion().setFromEuler(new T.Euler(
+      (Number(e[0]) || 0) * DEG, (Number(e[1]) || 0) * DEG, (Number(e[2]) || 0) * DEG, "XYZ"));
+  }
+
+  /* 关节与连杆是兄弟：关节的位姿只由父关节决定，连杆的旋转/偏移只影响它自己画在哪 */
+  function decoupleSiblings(nodes) {
+    var T = window.THREE;
+    if (!T) return false;
+    nodes.forEach(function (j) {
+      if (j.type !== "joint" || !j.parent || j.parent === "base") return;
+      var p = null;
+      for (var i = 0; i < nodes.length; i++) if (nodes[i].id === j.parent) p = nodes[i];
+      if (!p || p.type !== "joint") return;
+      var L = null;
+      for (var k = 0; k < nodes.length; k++) if (nodes[k].type === "link" && nodes[k].parent === p.id) { L = nodes[k]; break; }
+      var R = (L && L.geometry && L.geometry.rot) || [0, 0, 0];
+      var len = L ? geomLen(L.geometry) : 0;
+      var qR = quatFromEuler(R);
+      var mount = new T.Vector3(len, 0, 0).applyQuaternion(qR);
+      j.mount = [mount.x, mount.y, mount.z];
+      var qOld = quatFromEuler(j.origin || [0, 0, 0]);
+      var qNew = qR.clone().multiply(qOld);
+      var e = new T.Euler().setFromQuaternion(qNew, "XYZ");
+      var DEG = Math.PI / 180;
+      j.origin = [e.x / DEG, e.y / DEG, e.z / DEG];
+    });
+    return true;
+  }
+
   S.upgrade = function (nodes, from) {
+    if (from < 6) decoupleSiblings(nodes);
     if (from < 5) {
       nodes.forEach(function (n) {
         if (n.type === "link") {
@@ -129,6 +162,7 @@
         sensor: { kind: "imu", role: im.role || "", uuid: im.uuid || "", model: im.model || "" },
         offset: [0, 0, 0], rot: [0, 0, 0] });
     });
+    decoupleSiblings(nodes);
     r.scene = { version: S.VERSION, nodes: nodes };
     return r.scene;
   };

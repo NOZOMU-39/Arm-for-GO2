@@ -225,7 +225,8 @@
       linkGroup.add(tip);
       meshes[jn.id + ":tip"] = tip;
     }
-    childJoints.forEach(function (c) { buildJoint(c, linkGroup); });
+    /* 关节挂在父关节下：与 link 是兄弟，不受 link 的平移/旋转影响 */
+    childJoints.forEach(function (c) { buildJoint(c, g); });
     return g;
   }
 
