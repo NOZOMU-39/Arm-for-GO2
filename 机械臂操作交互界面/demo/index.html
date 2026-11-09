@@ -10,9 +10,10 @@
   <div class="tb-left">
     <span class="brand">ARM·GO2 <span class="tag">DEMO</span></span>
     <span class="tb-sep"></span>
-    <button id="btnSaveCfg" class="ghost" title="保存当前配置到本机">保存</button>
+    <button id="btnSaveCfg" class="ghost" title="手动保存到本机；大多数改动已自动保存">保存</button>
+    <span id="saveState" class="save-state">自动保存</span>
     <button id="btnImportCfg" class="ghost" title="从 json 导入配置">导入</button>
-    <button id="btnExportCfg" class="ghost" title="导出配置为 json">导出</button>
+    <button id="btnExportCfg" class="ghost" title="导出配置为 json（换机器、给别人用）">导出</button>
     <button id="btnResetLayout" class="ghost" title="恢复默认面板布局">恢复默认视图</button>
     <input type="file" id="fileCfg" accept=".json" hidden>
   </div>

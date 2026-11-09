@@ -171,3 +171,6 @@ body.col-chart #chartList{display:none}
 .sec>summary::before{font-size:15px;line-height:1;margin-right:7px;color:#9fb0c4}
 .chk-wrap{display:flex;flex-wrap:wrap;gap:4px}
 .chk{font-size:12px;padding:2px 8px}
+/* 顶栏自动保存状态 */
+.save-state{font-size:11px;color:#6b7d92;padding:0 6px;align-self:center;transition:color .2s}
+.save-state.on{color:#3fb950}
