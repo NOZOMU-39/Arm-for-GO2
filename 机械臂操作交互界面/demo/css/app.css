@@ -108,3 +108,44 @@ table.grid{width:100%;border-collapse:collapse;font-size:12px}
 table.grid th,table.grid td{border-bottom:1px solid var(--border);padding:4px 6px;text-align:left;font-weight:400}
 table.grid th{color:var(--muted);font-size:11px}
 table.grid td.num{text-align:right;font-variant-numeric:tabular-nums}
+/* ===== v2：顶栏分区、折叠、日志分隔条、曲线控制 ===== */
+#topbar{justify-content:space-between;gap:10px}
+.tb-left,.tb-status,.tb-safety{display:flex;align-items:center;gap:8px}
+.tb-sep{width:1px;height:20px;background:var(--border)}
+.tb-left button{padding:4px 9px}
+button.warn{background:#2a1f08;border-color:#6b4a12;color:#ffd08a}
+button.warn:hover{border-color:var(--warn)}
+button.latched{background:var(--warn);border-color:var(--warn);color:#1a1205;font-weight:600}
+#workspace{display:grid;grid-template-rows:1fr 5px var(--logH);height:calc(100% - 46px)}
+#layout{grid-template-columns:var(--sideW) 5px 1fr 5px var(--ctxW);height:auto;min-height:0}
+#center{grid-template-rows:var(--stageH) 5px 1fr}
+
+/* 折叠态：栏位收成一条标题带 */
+body.col-side #layout{grid-template-columns:30px 5px 1fr 5px var(--ctxW)}
+body.col-ctx  #layout{grid-template-columns:var(--sideW) 5px 1fr 5px 30px}
+body.col-stage #center{grid-template-rows:30px 5px 1fr}
+body.col-chart #center{grid-template-rows:var(--stageH) 5px 30px}
+body.col-log #workspace{grid-template-rows:1fr 5px 30px}
+body.col-side #sidebar .pane-body,body.col-ctx #context .pane-body,
+body.col-stage #stageBody,body.col-chart #chartCanvas,body.col-log #logList{display:none}
+body.col-side #sidebar .pane-head,body.col-ctx #context .pane-head{flex-direction:column;height:100%;justify-content:flex-start;padding:8px 0}
+body.col-side #sidebar .pane-title,body.col-ctx #context .pane-title{writing-mode:vertical-rl;letter-spacing:2px}
+body.col-side #sidebar .pane-head .muted,body.col-ctx #context .pane-head .muted{display:none}
+.collapse{background:transparent;border:none;color:var(--muted);padding:0 4px;line-height:1;font-size:12px}
+.collapse:hover{color:var(--accent)}
+.pane-head .pane-title{font-weight:600;color:#c3cedb}
+
+/* 曲线头控件 */
+.chart-ctl{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--muted);flex:1;justify-content:flex-end;margin-right:6px}
+.chart-ctl select,.chart-ctl input{font-size:12px;padding:2px 5px}
+.chk{display:inline-flex;align-items:center;gap:3px;background:#12171e;border:1px solid var(--border);border-radius:11px;padding:1px 7px;cursor:pointer;user-select:none;color:#aeb9c7}
+.chk.on{border-color:#2a6f9e;background:#10293c;color:#cfe9ff}
+.chk input{display:none}
+
+/* 右栏表单 */
+.form{display:flex;flex-direction:column;gap:6px}
+.form .row>label{flex:0 0 82px}
+.form .row>input,.form .row>select{flex:1}
+
+/* 日志折叠时隐藏控件 */
+body.col-log #logbar .log-tools{display:none}

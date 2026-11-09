@@ -201,6 +201,8 @@ window.APP = window.APP || {};
     uiTimer: null,
     framesPerSec: 0,
     started: false,
+    estop: false,
+    imus: [],
     t0: Date.now(),
 
     attach: function (cfg) {
@@ -211,6 +213,10 @@ window.APP = window.APP || {};
         mo.gain = 8 + Math.random() * 12;
         mo.rateDegPerSec = 45 + Math.random() * 40;
         return mo;
+      });
+      this.imus = (cfg.imus || []).map(function (im) {
+        return { id: im.id, name: im.name, role: im.role, model: im.model, uuid: im.uuid,
+                 roll: 0, pitch: 0, yaw: 0, gx: 0, gy: 0, gz: 0, temp: 30, phase: Math.random() * 6.283 };
       });
       this.started = true;
       log.ok("虚拟总线就绪：" + this.motors.length + " 台电机，设备侧全速模拟（不占真实总线）");
@@ -271,7 +277,37 @@ window.APP = window.APP || {};
         if (ls) m.alarm = "越限(" + ls + ")";
         else if (m.alarm.indexOf("越限") === 0) m.alarm = "";
       });
+      var tsec = (now - this.t0) / 1000;
+      this.imus.forEach(function (im) {
+        im.roll  = 6.0 * Math.sin(tsec * 0.31 + im.phase) + 0.05 * (Math.random() - 0.5);
+        im.pitch = 4.0 * Math.sin(tsec * 0.43 + im.phase * 1.7) + 0.05 * (Math.random() - 0.5);
+        im.yaw   = 12.0 * Math.sin(tsec * 0.11 + im.phase * 0.6) + 0.05 * (Math.random() - 0.5);
+        im.gx = 1.86 * Math.cos(tsec * 0.31 + im.phase) + 0.02 * (Math.random() - 0.5);
+        im.gy = 1.72 * Math.cos(tsec * 0.43 + im.phase * 1.7) + 0.02 * (Math.random() - 0.5);
+        im.gz = 1.32 * Math.cos(tsec * 0.11 + im.phase * 0.6) + 0.02 * (Math.random() - 0.5);
+        im.temp = 30 + Math.sin(tsec * 0.02 + im.phase) * 0.6;
+      });
       bus.emit("polled", ms);
+    },
+    setEstop: function (on) {
+      this.estop = !!on;
+      if (on) {
+        this.motors.forEach(function (m) { m.targetOut = m.angle(); });
+        log.error("紧急停止（保持）：全部运动指令已锁定，保持当前位置；解除后才能再动");
+      } else {
+        log.ok("急停已解除：可以继续下发运动指令");
+      }
+      bus.emit("estop-changed", this.estop);
+    },
+    applyMotorCfg: function (id, patch) {
+      var m = this.find(id);
+      if (!m) return;
+      var oldId = m.id, oldProto = m.proto;
+      Object.assign(m, patch);
+      if (patch.id != null && patch.id !== oldId) { m.id = patch.id; }
+      if (patch.proto && patch.proto !== oldProto) { m.raw = m.out2rot(patch.E4 != null ? patch.E4 : 0); }
+      log.ok("电机设置已更新：#" + m.id + " " + m.name + "（" + m.proto + "，减速比 " + m.gear + "，方向 " + m.dir + "）");
+      bus.emit("motors-changed");
     },
     find: function (id) {
       for (var i = 0; i < this.motors.length; i++) if (this.motors[i].id === id) return this.motors[i];
@@ -281,6 +317,7 @@ window.APP = window.APP || {};
     moveTo: function (id, deg) {
       var m = this.find(id);
       if (!m) return;
+      if (this.estop) { log.error("急停保持中：已拦截运动指令（先解除急停）"); return; }
       if (!m.inLimit(deg)) { log.error("移动到 " + U.fmt(deg) + "° 被拦截：" + m.name + " 超出软限位 [" + m.limMinDeg + ", " + m.limMaxDeg + "]"); return; }
       if (!m.online) { log.error(m.name + " 离线，命令未发送"); return; }
       m.targetOut = deg;
