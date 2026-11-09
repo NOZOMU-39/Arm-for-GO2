@@ -21,6 +21,8 @@
   var pickedJoint = null;
 
   function cfg() { return (APP.store.cfg && APP.store.cfg.robot) || {}; }
+  function links() { return cfg().links || {}; }
+
   function joints() {
     return (cfg().joints || []).map(function (j) {
       var o = Object.assign({}, j);
@@ -104,26 +106,35 @@
       parentGroup.add(g);
       nodes[j.id] = g;
 
-      var len = Number(j.len) || 0.2;
-      var sh = j.shape || {};
-      var r = Number(sh.r) || (Math.min(Number(sh.w) || 0.08, Number(sh.h) || 0.08) / 2) || 0.04;
+      var L = links()[j.id] || {};
+      var len = Number(L.len != null ? L.len : j.len) || 0.2;
+      var r = Number(L.r) || 0.05;
+      var shapeType = L.shape || "cylinder";
 
       /* URDF 约定：关节坐标架 z = 转轴；连杆挂在带固定旋转的子架里 */
       var linkGroup = new T.Group();
+      var off = L.offset || [0, 0, 0];
+      linkGroup.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
       var fe = j.frame || [0, 0, 0];
       linkGroup.quaternion.setFromEuler(new T.Euler(
         (Number(fe[0]) || 0) * DEG, (Number(fe[1]) || 0) * DEG, (Number(fe[2]) || 0) * DEG, "XYZ"));
       g.add(linkGroup);
 
-      var link = new T.Mesh(new T.CylinderGeometry(r * 0.55, r * 0.55, len, 20), makeMat(0x5a6b7c));
-      link.rotation.z = -Math.PI / 2; link.position.x = len / 2;
+      var geo;
+      if (shapeType === "box") geo = new T.BoxGeometry(len, r * 1.4, r * 1.4);
+      else if (shapeType === "sphere") geo = new T.SphereGeometry(r, 16, 12);
+      else geo = new T.CylinderGeometry(r * 0.55, r * 0.55, len, 20);
+      var link = new T.Mesh(geo, makeMat(0x5a6b7c));
+      if (shapeType === "box") link.position.x = len / 2;
+      else if (shapeType === "sphere") link.position.x = len / 2;
+      else { link.rotation.z = -Math.PI / 2; link.position.x = len / 2; }
       link.userData.jointId = j.id;
       linkGroup.add(link);
       meshes[j.id] = link;
 
-      if (j.barrel) {
-        var br = new T.Mesh(new T.CylinderGeometry(r * 0.28, r * 0.28, j.barrel, 14), makeMat(0x8c3b2f));
-        br.rotation.z = -Math.PI / 2; br.position.x = len + j.barrel / 2;
+      if (L.barrel) {
+        var br = new T.Mesh(new T.CylinderGeometry(r * 0.28, r * 0.28, L.barrel, 14), makeMat(0x8c3b2f));
+        br.rotation.z = -Math.PI / 2; br.position.x = len + L.barrel / 2;
         br.userData.jointId = j.id;
         linkGroup.add(br);
         meshes[j.id + ":barrel"] = br;
@@ -154,7 +165,7 @@
       var kids = list.filter(function (c) { return (c.parent || "") === j.id; });
       if (!kids.length) {
         var tip = new T.Mesh(new T.ConeGeometry(r * 1.0, 0.07, 14), makeMat(0xd08a2a));
-        tip.rotation.z = -Math.PI / 2; tip.position.x = len + (j.barrel || 0) + 0.035;
+        tip.rotation.z = -Math.PI / 2; tip.position.x = len + (L.barrel || 0) + 0.035;
         tip.userData.jointId = j.id;
         linkGroup.add(tip);
         meshes[j.id + ":tip"] = tip;
