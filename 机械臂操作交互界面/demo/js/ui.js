@@ -372,9 +372,7 @@
     host.appendChild(section("关节与 3D", nj + " 关节 · " + nl + " 连杆 · " + ns + " 传感器", [
       buildTree(),
       treeActions(),
-      appearanceBox(),
-      hint("三维操作：左键点关节=选中，左键在空白处拖动=平移；中键拖动=旋转；右键拖动=平移；滚轮缩放；双击适应。"),
-      hint("树：base 是特殊关节（世界根）→ joint/link/sensor；＋ 在节点下加子节点，× 删除整棵子树；link 可导入 STL/OBJ 模型。点节点在右侧编辑。")
+      appearanceBox()
     ], true));
 
     var gp = cfg.inputs.gamepad;
@@ -555,7 +553,6 @@
 
   function buildTree() {
     var wrap = U.el("div", "tree scene");
-    wrap.appendChild(hint("base 是特殊关节（世界根）；joint 子节点可挂 joint / link / sensor；link 管几何与导入模型；sensor 是 link 的子类，用来放 IMU。"));
     var base = nodeById("base");
     if (!base) { wrap.appendChild(hint("场景树未初始化")); return wrap; }
     var col = collapsedMap();
@@ -572,7 +569,7 @@
   }
 
   function treeActions() {
-    return hint("操作在右键菜单里：右键节点 → 编辑 / 添加关节或连杆（link 下还可加 sensor）/ 导入模型 / 删除（会二次确认）。");
+    return hint("右键节点：编辑 / 添加 / 删除");
   }
 
   var AP_DEFAULT = { joint: { color: "#3fbf7f", rScale: 1.6, hScale: 2.0 }, sensor: { color: "#ff8c00", size: 0.03 } };
@@ -582,7 +579,20 @@
     ap.joint = Object.assign({}, AP_DEFAULT.joint, ap.joint || {});
     ap.sensor = Object.assign({}, AP_DEFAULT.sensor, ap.sensor || {});
     var box = U.el("div", "apbox");
-    box.appendChild(U.el("div", "aptitle", "外观设置（关节 / 传感器）"));
+    var uiState = store.cfg.ui || (store.cfg.ui = {});
+    var open = !!uiState.appearOpen;
+    var head = U.el("div", "aptitle");
+    head.textContent = (open ? "▼ " : "▶ ") + "外观设置（关节 / 传感器）";
+    var body = U.el("div", "apbody");
+    if (!open) body.style.display = "none";
+    head.onclick = function () {
+      uiState.appearOpen = !uiState.appearOpen;
+      store.save();
+      body.style.display = uiState.appearOpen ? "" : "none";
+      head.textContent = (uiState.appearOpen ? "▼ " : "▶ ") + "外观设置（关节 / 传感器）";
+    };
+    box.appendChild(head);
+    box.appendChild(body);
     var form = U.el("div", "form");
     function colorRow(label, val) {
       var i = U.el("input"); i.type = "color"; i.value = val; form.appendChild(row(label, i)); return i;
@@ -608,7 +618,7 @@
     };
     var rb = U.el("div", "btnrow"); rb.appendChild(apply);
     form.appendChild(rb);
-    box.appendChild(form);
+    body.appendChild(form);
     return box;
   }
 
