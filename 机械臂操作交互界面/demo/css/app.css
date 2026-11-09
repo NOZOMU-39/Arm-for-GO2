@@ -15,8 +15,10 @@ button.danger{border-color:#5a2a2a;background:#2a1616;color:#ffb4b4}
 button.danger:hover{border-color:var(--danger)}
 button.ghost{background:transparent}
 button.primary{background:#12324a;border-color:#1f5b86;color:#cfe9ff}
-input,select{background:#0c1015;border:1px solid var(--border);border-radius:4px;padding:4px 6px;outline:none}
-input:focus,select:focus{border-color:var(--accent)}
+input,select{background:#0e1620;border:1px solid #2f4152;border-radius:4px;padding:5px 7px;outline:none;color:#dbe6f2;transition:border-color .15s,box-shadow .15s}
+input:hover,select:hover{border-color:#3f5568}
+input::placeholder{color:#5b6b7d}
+input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 2px rgba(56,139,253,.18)}
 input[type=checkbox]{width:auto;vertical-align:-2px}
 .muted{color:var(--muted);font-weight:400;font-size:12px}
 .hidden{display:none!important}
