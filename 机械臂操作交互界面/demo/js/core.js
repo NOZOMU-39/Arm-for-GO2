@@ -1,0 +1,373 @@
+/* core.js — 配置 / 电机模型 / 虚拟总线（MockBus）
+ * 纯经典脚本，file:// 直开可用，不依赖模块加载。
+ */
+window.APP = window.APP || {};
+(function (APP) {
+  "use strict";
+
+  /* ---------- 工具 ---------- */
+  var U = APP.util = {
+    $: function (sel, root) { return (root || document).querySelector(sel); },
+    $$: function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); },
+    el: function (tag, cls, text) {
+      var n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text != null) n.textContent = text;
+      return n;
+    },
+    fmt: function (v, d) {
+      if (v == null || isNaN(v)) return "—";
+      var s = Number(v).toFixed(d == null ? 2 : d);
+      return s === "-0.00" ? "0.00" : s;
+    },
+    clamp: function (v, a, b) { return v < a ? a : (v > b ? b : v); },
+    clone: function (o) { return JSON.parse(JSON.stringify(o)); },
+    now: function () {
+      var d = new Date();
+      function p(n, w) { return String(n).length < (w || 2) ? ("000" + n).slice(-(w || 2)) : String(n); }
+      return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()) + "." + p(d.getMilliseconds(), 3);
+    },
+    hex: function (arr) {
+      return arr.map(function (b) { return ("0" + (b & 255).toString(16)).slice(-2).toUpperCase(); }).join(" ");
+    },
+    uid: function (p) { return (p || "id") + "_" + Math.random().toString(36).slice(2, 8); }
+  };
+
+  /* ---------- 事件总线 ---------- */
+  var bus = APP.bus = {
+    handlers: {},
+    on: function (name, fn) { (this.handlers[name] = this.handlers[name] || []).push(fn); return fn; },
+    off: function (name, fn) {
+      var a = this.handlers[name] || [], i = a.indexOf(fn);
+      if (i >= 0) a.splice(i, 1);
+    },
+    emit: function (name, payload) {
+      (this.handlers[name] || []).forEach(function (fn) {
+        try { fn(payload); } catch (e) { console.error("handler error", name, e); }
+      });
+    }
+  };
+
+  /* ---------- 日志 ---------- */
+  var log = APP.log = {
+    items: [],
+    max: 600,
+    push: function (level, text) {
+      var it = { t: U.now(), level: level || "info", text: String(text) };
+      this.items.push(it);
+      if (this.items.length > this.max) this.items.splice(0, this.items.length - this.max);
+      bus.emit("log", it);
+    },
+    info: function (t) { this.push("info", t); },
+    ok: function (t) { this.push("ok", t); },
+    warn: function (t) { this.push("warn", t); },
+    error: function (t) { this.push("error", t); },
+    tx: function (t) { this.push("tx", t); },
+    clear: function () { this.items = []; bus.emit("log-clear"); }
+  };
+
+  /* ---------- 默认配置 ---------- */
+  /* 电机档案取自现有 机械臂注册表.json（4 台：1 云台 / 2 大臂 / 3 小臂 / 4 腕） */
+  var DEFAULTS = {
+    version: 1,
+    mode: "mock",
+    transport: { type: "usb", host: "", port: 8888, baud: 1000 },
+    rates: {
+      motorPollMs: 500,        /* 轮询周期：0 ms 不轮询，最小由总线预算给出 */
+      imuDeviceHz: 1000,       /* 板上设备速率（只读展示：IMU 独立通道全速） */
+      imuDisplayHz: 20,        /* 前端显示降频 */
+      uiPushHz: 20,            /* 界面←Jetson 遥测推送频率 */
+      busBudgetFps: 200        /* 有线 CAN 实测总命令率上限（超出告警） */
+    },
+    motors: [
+      { id: 1, name: "基座云台Yaw", proto: "V3", note: "X8-Pro 旧拨盘电机", gear: 6, dir: -1,
+        E0: -92.97, E0Date: "2026-08-20", E4: 0, limMinDeg: -91, limMaxDeg: 91,
+        defaultPosDeg: 0, restDeg: null, restDegDate: null, restStale: false, online: true },
+      { id: 2, name: "大臂Pitch", proto: "V43", note: "X6-40 新 V2 电机", gear: 1, dir: 1,
+        E0: null, E4: 170.01, limMinDeg: -40, limMaxDeg: 94, defaultPosDeg: 83,
+        restDeg: 93.76, restDegDate: "2026-11-07", restStale: false, online: true },
+      { id: 3, name: "小臂Pitch", proto: "V43", note: "X6-40 新 V2 电机", gear: 1, dir: 1,
+        E0: null, E4: 0, limMinDeg: -171.5, limMaxDeg: 77, defaultPosDeg: -166,
+        restDeg: -171.46, restDegDate: "2026-11-07", restStale: false, online: true },
+      { id: 4, name: "手腕Pitch", proto: "V44", note: "X2-7 新 V4 电机", gear: 1, dir: 1,
+        E0: null, E4: -0.01, limMinDeg: -124, limMaxDeg: 85, defaultPosDeg: -6.99,
+        restDeg: 21.91, restDegDate: "2026-11-07", restStale: false, online: true }
+    ],
+    imus: [
+      { id: "base", name: "基座 IMU", model: "HI12S2-MI1-000", uuid: "24B4EB573C480701",
+        role: "base", deviceHz: 1000, mountedOn: "base", enabled: true },
+      { id: "muzzle", name: "枪口 IMU", model: "HI12S2-MI1-000", uuid: "243173AE3CCD8701",
+        role: "muzzle", deviceHz: 1000, mountedOn: "j4", enabled: true }
+    ],
+    robot: {
+      baseMode: "fixed",           /* fixed | imu | manual —— 默认固定（通用） */
+      baseEuler: [0, 0, 0],
+      joints: [
+        { id: "j1", name: "云台Yaw", parent: "base", type: "revolute", axis: [0, 0, 1],
+          zero: 0, len: 0.10, motorId: 1, shape: { type: "cylinder", r: 0.06, h: 0.12 } },
+        { id: "j2", name: "大臂Pitch", parent: "j1", type: "revolute", axis: [0, 1, 0],
+          zero: 0, len: 0.32, motorId: 2, shape: { type: "box", w: 0.09, h: 0.09, d: 0.32 } },
+        { id: "j3", name: "小臂Pitch", parent: "j2", type: "revolute", axis: [0, 1, 0],
+          zero: 0, len: 0.30, motorId: 3, shape: { type: "box", w: 0.08, h: 0.08, d: 0.30 } },
+        { id: "j4", name: "手腕Pitch", parent: "j3", type: "revolute", axis: [0, 1, 0],
+          zero: 0, len: 0.10, motorId: 4, shape: { type: "box", w: 0.07, h: 0.07, d: 0.10 } }
+      ]
+    },
+    inputs: {
+      gamepad: {
+        model: "WHEELTEC 多模智控手柄",
+        link: "2.4G 接收器 / Type-C 有线",
+        axes: { throttle: 1, steer: 0, lt: 2, rt: 5 },
+        buttons: { unlock: 4, left: 5, right: 4, accel: 9, decel: 8, vibe: 6 },
+        enabled: false
+      },
+      keyboard: { stepDeg: 2, accelStepDeg: 10, holdRepeatMs: 100 }
+    }
+  };
+
+  var STORE_KEY = "armgo2.demo.cfg.v1";
+  var store = APP.store = {
+    cfg: null,
+    defaults: function () { return U.clone(DEFAULTS); },
+    load: function () {
+      var raw = null;
+      try { raw = localStorage.getItem(STORE_KEY); } catch (e) { raw = null; }
+      if (!raw) { this.cfg = this.defaults(); return this.cfg; }
+      try {
+        var saved = JSON.parse(raw);
+        var base = this.defaults();
+        var merged = Object.assign(base, saved);
+        merged.rates = Object.assign(this.defaults().rates, saved.rates || {});
+        merged.robot = Object.assign(this.defaults().robot, saved.robot || {});
+        merged.inputs = Object.assign(this.defaults().inputs, saved.inputs || {});
+        this.cfg = merged;
+      } catch (e) {
+        log.warn("本地配置解析失败，已回落到默认值：" + e.message);
+        this.cfg = this.defaults();
+      }
+      return this.cfg;
+    },
+    save: function () {
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(this.cfg)); return true; }
+      catch (e) { log.error("配置保存失败：" + e.message); return false; }
+    },
+    reset: function () { this.cfg = this.defaults(); this.save(); return this.cfg; }
+  };
+
+  /* ---------- 电机模型（含 V3/V4 角度换算，移植自现有界面口径）---------- */
+  function Motor(cfg) {
+    Object.assign(this, cfg);
+    this.raw = this.initialRaw();
+    this.online = cfg.online !== false;
+    this.current = 0;
+    this.temp = 32;
+    this.targetOut = null;
+    this.alarm = "";
+    this.frames = 0;
+    this.lastRx = 0;
+  }
+  Motor.prototype.initialRaw = function () {
+    var mid = this.limMinDeg == null ? -30 : (this.limMinDeg + (this.limMaxDeg == null ? 30 : this.limMaxDeg)) / 2;
+    return this.out2rot(mid);
+  };
+  /* out2rot：界面角度 → 固件角度 */
+  Motor.prototype.out2rot = function (deg) {
+    if (this.proto === "V3") return deg * this.gear * this.dir + (this.E0 == null ? 0 : this.E0);
+    return (deg - (this.E4 || 0)) * this.gear * this.dir;
+  };
+  /* rot2out：固件角度 → 界面角度 */
+  Motor.prototype.rot2out = function (raw) {
+    if (this.proto === "V3") return (raw - (this.E0 == null ? 0 : this.E0)) / this.gear * this.dir;
+    return raw / this.gear * this.dir + (this.E4 || 0);
+  };
+  Motor.prototype.angle = function () { return this.rot2out(this.raw); };
+  Motor.prototype.limitState = function () {
+    var a = this.angle();
+    if (this.limMinDeg != null && a < this.limMinDeg - 1e-6) return "min";
+    if (this.limMaxDeg != null && a > this.limMaxDeg + 1e-6) return "max";
+    return "";
+  };
+  Motor.prototype.inLimit = function (deg) {
+    if (this.limMinDeg != null && deg < this.limMinDeg) return false;
+    if (this.limMaxDeg != null && deg > this.limMaxDeg) return false;
+    return true;
+  };
+  APP.Motor = Motor;
+
+  /* ---------- 虚拟总线 ---------- */
+  var mock = APP.mock = {
+    motors: [],
+    timer: null,
+    uiTimer: null,
+    framesPerSec: 0,
+    started: false,
+    t0: Date.now(),
+
+    attach: function (cfg) {
+      var self = this;
+      this.motors = (cfg.motors || []).map(function (m) {
+        var mo = new Motor(U.clone(m));
+        mo.basePhase = Math.random() * Math.PI * 2;
+        mo.gain = 8 + Math.random() * 12;
+        mo.rateDegPerSec = 45 + Math.random() * 40;
+        return mo;
+      });
+      this.started = true;
+      log.ok("虚拟总线就绪：" + this.motors.length + " 台电机，设备侧全速模拟（不占真实总线）");
+      bus.emit("motors-changed");
+      return this.motors;
+    },
+    start: function (cfg) {
+      this.stop();
+      this.cfg = cfg;
+      var self = this;
+      var ms = Math.max(5, Number(cfg.rates.motorPollMs) || 0);
+      var hasPoll = ms > 0 && ms <= 60000;
+      this.framesPerSec = hasPoll ? Math.round(this.motors.length * 3 * 1000 / ms) : 0;
+      if (hasPoll) {
+        this.timer = setInterval(function () { self.tick(ms); }, ms);
+      }
+      var uiMs = 1000 / Math.max(1, Number(cfg.rates.uiPushHz) || 20);
+      this.uiTimer = setInterval(function () { bus.emit("ui-tick"); }, uiMs);
+      log.info("总线节拍：轮询 " + (hasPoll ? ms + " ms/轮" : "关闭") + "（" + this.framesPerSec + " 帧/秒），界面刷新 " + cfg.rates.uiPushHz + " Hz");
+      this.checkBudget(cfg);
+    },
+    stop: function () {
+      if (this.timer) { clearInterval(this.timer); this.timer = null; }
+      if (this.uiTimer) { clearInterval(this.uiTimer); this.uiTimer = null; }
+    },
+    checkBudget: function (cfg) {
+      var fps = this.framesPerSec;
+      var budget = Number(cfg.rates.busBudgetFps) || 200;
+      if (!fps) return;
+      if (fps > budget) {
+        log.warn("总线预算告警：" + fps + " 帧/秒 > 有线实测上限 " + budget + " 帧/秒 → 会丢帧，请拉长轮询周期");
+      } else if (fps > budget * 0.8) {
+        log.info("总线占用偏高：" + fps + "/" + budget + " 帧/秒（" + Math.round(fps / budget * 100) + "%）");
+      }
+    },
+    tick: function (ms) {
+      var self = this;
+      var now = Date.now();
+      this.motors.forEach(function (m) {
+        if (!m.online) return;
+        var a = m.angle();
+        var target = m.targetOut;
+        if (target == null) {
+          var t = (now - self.t0) / 1000;
+          target = (m.limMinDeg == null ? -30 : m.limMinDeg) +
+                   ((m.limMaxDeg == null ? 30 : m.limMaxDeg) - (m.limMinDeg == null ? -30 : m.limMinDeg)) / 2 +
+                   Math.sin(t * 0.5 + m.basePhase) * m.gain;
+        }
+        var step = m.rateDegPerSec * (ms / 1000);
+        var d = target - a;
+        var na = a + U.clamp(d, -step, step);
+        m.raw = m.out2rot(na);
+        m.current = 0.3 + Math.abs(d) > 0 ? Math.min(3.5, 0.4 + Math.abs(d) * 0.05) : 0.3;
+        m.temp = 32 + Math.sin((now - self.t0) / 5000 + m.basePhase) * 1.5;
+        m.frames += 3;
+        m.lastRx = now;
+        var ls = m.limitState();
+        if (ls) m.alarm = "越限(" + ls + ")";
+        else if (m.alarm.indexOf("越限") === 0) m.alarm = "";
+      });
+      bus.emit("polled", ms);
+    },
+    find: function (id) {
+      for (var i = 0; i < this.motors.length; i++) if (this.motors[i].id === id) return this.motors[i];
+      return null;
+    },
+    /* --- 命令 --- */
+    moveTo: function (id, deg) {
+      var m = this.find(id);
+      if (!m) return;
+      if (!m.inLimit(deg)) { log.error("移动到 " + U.fmt(deg) + "° 被拦截：" + m.name + " 超出软限位 [" + m.limMinDeg + ", " + m.limMaxDeg + "]"); return; }
+      if (!m.online) { log.error(m.name + " 离线，命令未发送"); return; }
+      m.targetOut = deg;
+      log.tx("TX 0xA4 " + m.name + " 目标 " + U.fmt(deg, 2) + "°（多圈绝对角）");
+    },
+    stop: function (id) {
+      var m = this.find(id);
+      if (!m) return;
+      m.targetOut = m.angle();
+      log.tx("TX 0x81 " + m.name + " 停止");
+    },
+    disable: function (id) {
+      var m = this.find(id);
+      if (!m) return;
+      m.targetOut = m.angle();
+      m.current = 0;
+      log.tx("TX 0x80 " + m.name + " 失能（掉力）");
+    },
+    setZero: function (id, x) {
+      var m = this.find(id);
+      if (!m) return;
+      var v = Number(x || 0);
+      if (m.proto === "V3") {
+        m.E0 = m.raw - v * m.gear * m.dir;
+        m.E0Date = new Date().toISOString().slice(0, 10);
+      } else {
+        m.E4 = v - m.raw / m.gear * m.dir;
+      }
+      log.ok("设零完成：" + m.name + " 当前位置 = " + U.fmt(v, 2) + "°");
+      bus.emit("motor-cfg-changed", m);
+    },
+    setLimits: function (id, min, max) {
+      var m = this.find(id);
+      if (!m) return;
+      m.limMinDeg = Number(min); m.limMaxDeg = Number(max);
+      m.alarm = "";
+      log.ok("限位已保存：" + m.name + " [" + m.limMinDeg + ", " + m.limMaxDeg + "]°");
+      bus.emit("motor-cfg-changed", m);
+    },
+    markRest: function (id) {
+      var m = this.find(id);
+      if (!m) return;
+      m.restDeg = m.angle();
+      m.restDegDate = new Date().toISOString().slice(0, 10);
+      m.restStale = false;
+      log.ok("已记为上电位置：" + m.name + " " + U.fmt(m.restDeg, 2) + "°");
+      bus.emit("motor-cfg-changed", m);
+    },
+    setDefault: function (id) {
+      var m = this.find(id);
+      if (!m) return;
+      m.defaultPosDeg = m.angle();
+      log.ok("默认位置已更新：" + m.name + " " + U.fmt(m.defaultPosDeg, 2) + "°");
+      bus.emit("motor-cfg-changed", m);
+    },
+    goDefault: function (id) {
+      var list = id == null ? this.motors : [this.find(id)];
+      var self = this;
+      list.forEach(function (m) {
+        if (!m || m.defaultPosDeg == null) return;
+        self.moveTo(m.id, m.defaultPosDeg);
+      });
+    },
+    scan: function () {
+      var self = this;
+      log.info("开始扫描 1~32 号（模拟）…");
+      setTimeout(function () {
+        var found = self.motors.length;
+        log.ok("扫描完成：在线 " + found + " 台，注册表 " + self.motors.length + " 台（一致性 OK）");
+        bus.emit("motors-changed");
+      }, 250);
+    }
+  };
+
+  /* ---------- 真机总线占位（P6 接 Jetson TCP）---------- */
+  APP.real = {
+    start: function () {
+      log.warn("真机模式尚未接通：P6 阶段实现「Jetson 遥测推送 + 命令应答」。当前请用虚拟数据。");
+      return false;
+    },
+    stop: function () {}
+  };
+
+  APP.ready = function () {
+    var cfg = store.load();
+    mock.attach(cfg);
+    mock.start(cfg);
+    return cfg;
+  };
+})(window.APP);
