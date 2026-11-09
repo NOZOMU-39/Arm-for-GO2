@@ -175,7 +175,10 @@
       var it = U.el("div", "mitem" + (im.enabled === false ? "" : " online") + (UI.sel === "imu:" + im.id ? " active" : ""));
       it.appendChild(U.el("span", "dot"));
       it.appendChild(U.el("span", "nm", "#" + im.id + " " + im.name));
-      it.appendChild(U.el("span", "meta", (im.hz || 0) + " Hz"));
+      var shortModel = String(im.model || "").split(/[-\s]/)[0] || "—";
+      var metaEl = U.el("span", "meta", shortModel);
+      metaEl.title = "型号 " + (im.model || "—") + " · 板上速率 " + (im.rateHz || 0) + " Hz";
+      it.appendChild(metaEl);
       it.onclick = function () { UI.sel = "imu:" + im.id; UI.tab = "状态"; UI.renderSidebar(); UI.renderContext(); };
       il.appendChild(it);
     });
@@ -192,7 +195,10 @@
       mock.removeImu(id); UI.sel = null;
       UI.renderSidebar(); UI.renderContext(); log.warn("已删除 IMU " + nm);
     };
-    bb2.appendChild(iscan); bb2.appendChild(iadd); bb2.appendChild(idel);
+    var iseed = U.el("button", "ghost", "恢复演示");
+    iseed.title = "把基座 base / 枪口 muzzle 两台演示设备加回来";
+    iseed.onclick = function () { mock.seedDemoImus(); UI.renderSidebar(); UI.renderContext(); };
+    bb2.appendChild(iscan); bb2.appendChild(iadd); bb2.appendChild(idel); bb2.appendChild(iseed);
     host.appendChild(section("IMU", (mock.imus || []).length + " 台", [il, bb2,
       hint("点一台进右侧：状态 / 设置（ID、名称、型号、端口、波特率、速率、坐标系、备注）。名称本身就是用途标签。"),
       hint("IMU 的 ID 只是配置里的逻辑编号，不是 USB 口地址：端口留 auto 时按 UUID 认设备，换口/换插拔顺序都不用改。")
