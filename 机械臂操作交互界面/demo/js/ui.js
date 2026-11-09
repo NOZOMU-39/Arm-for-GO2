@@ -597,6 +597,31 @@
     inp.click();
   }
 
+  /* 编辑器用的小控件：数值 / 向量 / 下拉 */
+  function geomNum(form, label, val, step) {
+    var i = U.el("input"); i.type = "number"; i.step = step || "0.01"; i.value = (val == null ? "" : val);
+    form.appendChild(row(label, i)); return i;
+  }
+  function geomVec(form, label, arr) {
+    var wrap = U.el("div", "row");
+    wrap.appendChild(U.el("label", null, label));
+    var out = [];
+    [0, 1, 2].forEach(function (k) {
+      var i = U.el("input"); i.type = "number"; i.step = "1"; i.value = (arr && arr[k] != null) ? arr[k] : 0;
+      i.style.maxWidth = "60px";
+      wrap.appendChild(i); out.push(i);
+    });
+    form.appendChild(wrap); return out;
+  }
+  function geomSel(form, label, opts, val) {
+    var sel = U.el("select");
+    opts.forEach(function (o) {
+      var op = U.el("option", null, o[1]); op.value = o[0];
+      if (String(o[0]) === String(val)) op.selected = true;
+      sel.appendChild(op);
+    });
+    form.appendChild(row(label, sel)); return sel;
+  }
   function renderSceneEditor(host, title) {
     var n = nodeById(UI.selNode);
     if (!n) { title.textContent = "未选择"; host.appendChild(hint("该节点已不存在，点左侧树重新选。")); return; }
