@@ -19,6 +19,7 @@
   var raycaster = new T.Raycaster(), ndc = new T.Vector2();
   var showJointModel = true, showLinkModel = true, showSensorModel = true;
   var showJointAxes = false, showNames = false, showSensorNames = false, showSensorAxes = false;
+  var showLinkNames = false, showLinkAxes = false;
   var builtCount = { link: 0, joint: 0, sensor: 0 };
   var started = false, warnShown = false;
   var pickedJoint = null;
@@ -128,6 +129,22 @@
       holder.add(mesh);
       meshes[nodeId] = mesh;
       builtCount.link++;
+    }
+    if (showLinkNames) {
+      var ln = APP.scene && APP.scene.byId(nodeId);
+      var llab = makeLabel("连杆 " + ((ln && ln.name) || nodeId));
+      llab.position.set(0.02, 0, 0.06);
+      llab.userData.nodeId = nodeId;
+      holder.add(llab);
+    }
+    if (showLinkAxes) {
+      var lax = new T.Group();
+      lax.userData.linkAxes = true;
+      lax.userData.nodeId = nodeId;
+      lax.add(axisArrow(new T.Vector3(1, 0, 0), 0xff0000, 0.08));
+      lax.add(axisArrow(new T.Vector3(0, 1, 0), 0x00ff00, 0.08));
+      lax.add(axisArrow(new T.Vector3(0, 0, 1), 0x0000ff, 0.08));
+      holder.add(lax);
     }
     if (APP.scene) {
       APP.scene.children(nodeId).forEach(function (k) { if (k.type === "sensor") drawSensor(k, holder); });
@@ -619,13 +636,15 @@
       { text: "名称", get: function () { return showNames; }, set: function (v) { showNames = v; } },
       { text: "坐标系", get: function () { return showJointAxes; }, set: function (v) { showJointAxes = v; } }
     ]));
+    bar.appendChild(dd("连杆", [
+      { text: "模型", get: function () { return showLinkModel; }, set: function (v) { showLinkModel = v; } },
+      { text: "名称", get: function () { return showLinkNames; }, set: function (v) { showLinkNames = v; } },
+      { text: "坐标系", get: function () { return showLinkAxes; }, set: function (v) { showLinkAxes = v; } }
+    ]));
     bar.appendChild(dd("传感器", [
       { text: "模型", get: function () { return showSensorModel; }, set: function (v) { showSensorModel = v; } },
       { text: "名称", get: function () { return showSensorNames; }, set: function (v) { showSensorNames = v; } },
       { text: "坐标系", get: function () { return showSensorAxes; }, set: function (v) { showSensorAxes = v; } }
-    ]));
-    bar.appendChild(dd("连杆", [
-      { text: "模型", get: function () { return showLinkModel; }, set: function (v) { showLinkModel = v; } }
     ]));
     document.addEventListener("pointerdown", function (e) {
       document.querySelectorAll(".dd").forEach(function (d) {
@@ -728,6 +747,8 @@
       baseImu: cfg().baseImuId || "base", names: showNames, jointAxes: showJointAxes,
       names: showNames, jointAxes: showJointAxes, sensorNames: showSensorNames, sensorAxes: showSensorAxes,
       jointModel: showJointModel, linkModel: showLinkModel, sensorModel: showSensorModel,
+      linkNames: showLinkNames, linkAxes: showLinkAxes,
+      linkAxesCount: (function () { var n = 0; if (root) root.traverse(function (o) { if (o.userData && o.userData.linkAxes) n++; }); return n; })(),
       counts: JSON.parse(JSON.stringify(builtCount)),
       labels: (function () { var n = 0; if (root) root.traverse(function (o) { if (o.isSprite) n++; }); return n; })(),
       sensorAxesCount: (function () { var n = 0; if (root) root.traverse(function (o) { if (o.userData && o.userData.sensorAxes) n++; }); return n; })(),
