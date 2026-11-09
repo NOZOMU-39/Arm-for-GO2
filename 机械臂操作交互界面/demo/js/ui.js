@@ -429,12 +429,27 @@
   }
 
   function chartPush(item) {
+    if (item.paused) return;
     chartChannels(item).forEach(function (ch) {
       if (!item.sel[ch.id]) return;
       var b = item.buf[ch.id] = item.buf[ch.id] || [];
       b.push(ch.get());
       if (b.length > item.max) b.shift();
     });
+  }
+
+  function chartWindow(item) {
+    var len = 0;
+    Object.keys(item.buf).forEach(function (k) { len = Math.max(len, item.buf[k].length); });
+    if (!len) return { len: 0, start: 0, end: 0, n: 0 };
+    var n = Math.max(10, Math.round(len * (item.zoom || 1)));
+    if (n > len) n = len;
+    var end = len - 1 - (item.offset || 0);
+    if (end > len - 1) end = len - 1;
+    if (end < 0) end = 0;
+    var start = end - n + 1;
+    if (start < 0) { start = 0; n = end - start + 1; }
+    return { len: len, start: start, end: end, n: Math.max(1, n) };
   }
 
   function chartDraw(item) {
@@ -444,8 +459,16 @@
     c.clearRect(0, 0, w, h);
     var pad = { l: 48, r: 10, t: 12, b: 24 };
     var iw = Math.max(10, w - pad.l - pad.r), ih = Math.max(10, h - pad.t - pad.b);
-    var keys = Object.keys(item.buf), min = Infinity, max = -Infinity;
-    keys.forEach(function (k) { item.buf[k].forEach(function (v) { if (v < min) min = v; if (v > max) max = v; }); });
+    var win = chartWindow(item);
+    var keys = Object.keys(item.buf);
+    var min = Infinity, max = -Infinity;
+    keys.forEach(function (k) {
+      var d = item.buf[k];
+      for (var i = win.start; i <= win.end && i < d.length; i++) {
+        if (d[i] < min) min = d[i];
+        if (d[i] > max) max = d[i];
+      }
+    });
     if (!isFinite(min)) { min = -180; max = 180; }
     if (max - min < 1e-6) { min -= 1; max += 1; }
     var sp = max - min; min -= sp * 0.08; max += sp * 0.08;
@@ -458,31 +481,30 @@
       c.fillText(U.fmt(max - (max - min) * g / 4, 1), 4, y + 4);
     }
     var hz = Math.max(1, Number(store.cfg.rates.uiPushHz) || 20);
-    var lenMax = 0;
-    keys.forEach(function (k) { lenMax = Math.max(lenMax, item.buf[k].length); });
-    var spanSec = lenMax / hz;
+    var count = win.n || 1;
     c.textAlign = "center";
     for (var tx = 0; tx <= 4; tx++) {
       var xx = pad.l + iw * tx / 4;
       c.strokeStyle = "#1b232c";
       c.beginPath(); c.moveTo(xx, pad.t); c.lineTo(xx, pad.t + ih); c.stroke();
+      var idx = win.start + Math.round((count - 1) * tx / 4);
+      var sec = (idx - (win.len - 1)) / hz;
       c.fillStyle = "#8b98a8";
-      var sec = spanSec * (1 - tx / 4);
-      c.fillText((sec < 0.05 ? "0.0" : "-" + U.fmt(sec, 1)) + "s", xx, pad.t + ih + 13);
+      c.fillText((Math.abs(sec) < 0.05 ? "0.0" : U.fmt(sec, 1)) + "s", xx, pad.t + ih + 13);
     }
     c.textAlign = "start";
     var labelMap = {};
     chartChannels(item).forEach(function (ch) { labelMap[ch.id] = ch.label; });
     keys.forEach(function (k, i) {
-      var data = item.buf[k];
-      if (!data || data.length < 2) return;
+      var d = item.buf[k];
+      if (!d || count < 2) return;
       c.strokeStyle = CHART_COLORS[i % CHART_COLORS.length];
       c.lineWidth = 1.3;
       c.beginPath();
-      for (var j = 0; j < data.length; j++) {
-        var x = pad.l + iw * j / (data.length - 1);
-        var yy = pad.t + ih * (1 - (data[j] - min) / (max - min));
-        if (j === 0) c.moveTo(x, yy); else c.lineTo(x, yy);
+      for (var j = win.start; j <= win.end && j < d.length; j++) {
+        var x = pad.l + iw * (j - win.start) / (count - 1);
+        var yy = pad.t + ih * (1 - (d[j] - min) / (max - min));
+        if (j === win.start) c.moveTo(x, yy); else c.lineTo(x, yy);
       }
       c.stroke();
     });
@@ -496,6 +518,43 @@
       lx += c.measureText(label).width + 26;
     });
     if (!keys.length) { c.fillStyle = "#8b98a8"; c.fillText("勾选要画的数据", pad.l + 8, pad.t + 22); }
+    if (item.paused) {
+      c.fillStyle = "#f5a524"; c.font = "12px Consolas,monospace";
+      c.fillText("已暂停（可缩放/拖动查看）", pad.l + 8, pad.t + ih - 6);
+    }
+  }
+
+  function chartBind(item) {
+    var cv = item.canvas;
+    cv.addEventListener("wheel", function (ev) {
+      ev.preventDefault();
+      var win = chartWindow(item);
+      var factor = ev.deltaY > 0 ? 1.2 : 1 / 1.2;
+      var zoom = U.clamp((item.zoom || 1) * factor, 0.02, 1);
+      var oldN = win.n || 1;
+      var newN = Math.max(10, Math.round(win.len * zoom));
+      var ratio = (ev.offsetX - 48) / Math.max(1, (cv.clientWidth - 58));
+      var keep = win.start + Math.round((oldN - 1) * U.clamp(ratio, 0, 1));
+      var newStart = keep - Math.round((newN - 1) * U.clamp(ratio, 0, 1));
+      item.zoom = zoom;
+      item.offset = U.clamp(win.len - 1 - (newStart + newN - 1), 0, Math.max(0, win.len - 1));
+      chartDraw(item);
+    }, { passive: false });
+    var drag = null;
+    cv.addEventListener("pointerdown", function (ev) {
+      drag = { x: ev.clientX, offset: item.offset || 0, win: chartWindow(item) };
+      try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
+      cv.style.cursor = "grabbing";
+    });
+    cv.addEventListener("pointermove", function (ev) {
+      if (!drag) return;
+      var pxPerSample = (cv.clientWidth - 58) / Math.max(1, drag.win.n - 1);
+      var dSamples = Math.round((ev.clientX - drag.x) / pxPerSample);
+      item.offset = U.clamp(drag.offset + dSamples, 0, Math.max(0, drag.win.len - 1));
+      chartDraw(item);
+    });
+    cv.addEventListener("pointerup", function () { drag = null; cv.style.cursor = "grab"; });
+    cv.style.cursor = "grab";
   }
 
   function chartResizeAll() {
@@ -529,6 +588,21 @@
         renderCharts();
       };
       head.appendChild(sel);
+      item.paused = item.paused || false;
+      item.zoom = item.zoom || 1;
+      item.offset = item.offset || 0;
+      var pauseBtn = U.el("button", "ghost", item.paused ? "▶ 继续" : "⏸ 暂停");
+      pauseBtn.title = "暂停/继续刷新；暂停后可滚轮缩放、拖动平移";
+      pauseBtn.onclick = function () {
+        item.paused = !item.paused;
+        pauseBtn.textContent = item.paused ? "▶ 继续" : "⏸ 暂停";
+        chartDraw(item);
+      };
+      head.appendChild(pauseBtn);
+      var resetBtn = U.el("button", "ghost", "复位视图");
+      resetBtn.title = "回到跟随最新数据";
+      resetBtn.onclick = function () { item.zoom = 1; item.offset = 0; chartDraw(item); };
+      head.appendChild(resetBtn);
       chartChannels(item).forEach(function (ch) {
         var lab = U.el("label", "chk" + (item.sel[ch.id] ? " on" : ""));
         var cb = U.el("input"); cb.type = "checkbox"; cb.checked = !!item.sel[ch.id];
@@ -553,7 +627,7 @@
       var cv = U.el("canvas");
       card.appendChild(head); card.appendChild(cv);
       host.appendChild(card);
-      item.canvas = cv; item.ctx = cv.getContext("2d");
+      item.canvas = cv; item.ctx = cv.getContext("2d"); chartBind(item);
     });
     setTimeout(chartResizeAll, 30);
   }
@@ -564,6 +638,7 @@
     draw: function () { charts.forEach(chartDraw); }
   };
   UI.renderCharts = renderCharts;
+  UI.getCharts = function () { return charts; };
   UI.renderChartCtl = renderCharts;
   UI.addChart = function () {
     var last = charts[charts.length - 1];
