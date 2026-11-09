@@ -174,7 +174,7 @@
     (mock.imus || []).forEach(function (im) {
       var it = U.el("div", "mitem" + (im.enabled === false ? "" : " online") + (UI.sel === "imu:" + im.id ? " active" : ""));
       it.appendChild(U.el("span", "dot"));
-      it.appendChild(U.el("span", "nm", "#" + im.id + " " + im.name + (im.role && im.role !== "unassigned" ? "（" + im.role + "）" : "")));
+      it.appendChild(U.el("span", "nm", "#" + im.id + " " + im.name));
       it.appendChild(U.el("span", "meta", (im.hz || 0) + " Hz"));
       it.onclick = function () { UI.sel = "imu:" + im.id; UI.tab = "状态"; UI.renderSidebar(); UI.renderContext(); };
       il.appendChild(it);
@@ -194,7 +194,7 @@
     };
     bb2.appendChild(iscan); bb2.appendChild(iadd); bb2.appendChild(idel);
     host.appendChild(section("IMU", (mock.imus || []).length + " 台", [il, bb2,
-      hint("点一台进右侧：状态 / 设置（ID、名称、用途标签、型号、端口、波特率、速率、坐标系）。标签只是给人看的分类，可留空。"),
+      hint("点一台进右侧：状态 / 设置（ID、名称、型号、端口、波特率、速率、坐标系、备注）。名称本身就是用途标签。"),
       hint("IMU 的 ID 只是配置里的逻辑编号，不是 USB 口地址：端口留 auto 时按 UUID 认设备，换口/换插拔顺序都不用改。")
     ], true));
 
@@ -303,7 +303,7 @@
       return;
     }
     if (im) {
-      title.textContent = im.name + (im.role && im.role !== "unassigned" ? "（" + im.role + "）" : "");
+      title.textContent = im.name;
       var tabsI = ["状态", "设置"];
       var barI = U.el("div", "tabs");
       tabsI.forEach(function (t) {
@@ -325,10 +325,6 @@
         }
         var fId = fld("ID", im.id);
         var fName = fld("名称", im.name);
-        var fRole = U.el("input");
-        fRole.value = (im.role && im.role !== "unassigned") ? im.role : "";
-        fRole.placeholder = "可留空，如 base / muzzle / 腕部";
-        fI.appendChild(row("用途标签", fRole));
         var fModel = fld("型号", im.model);
         var fUuid = fld("UUID", im.uuid);
         var fPort = fld("端口", im.port);
@@ -354,7 +350,6 @@
           mock.applyImuCfg(im.id, {
             id: fId.value.trim() || im.id,
             name: fName.value.trim() || im.name,
-            role: fRole.value.trim(),
             model: fModel.value.trim() || im.model,
             uuid: fUuid.value.trim(),
             port: fPort.value.trim() || "auto",
@@ -374,7 +369,7 @@
         cardS.appendChild(U.el("h4", null, "IMU 参数（可换型号、可改速率，不锁定 1000 Hz）"));
         cardS.appendChild(fI);
         host.appendChild(cardS);
-        host.appendChild(hint("用途标签可留空、可随便填（base / muzzle / 腕部 / 左腿…），不锁死两台也不锁死位置；没填照样出数，不会因为认不出而拒跑。"));
+        host.appendChild(hint("名称随便写（中文也行），它本身就是用途标签；将来 ROS 话题名用 ID，所以 ID 建议英文小写（如 base / muzzle），安装细节写备注。"));
         host.appendChild(hint("端口留 auto = 由驱动按 UUID 或物理口自动找；已知端口可直接填（如 1-3.2.1）。"));
         host.appendChild(hint("注意：这里的 ID 是配置里的逻辑编号，不是 USB 口地址。IMU 换口、换插拔顺序都不该影响谁是谁；识别靠 UUID（没有 UUID 的型号才退回到按物理口记，日志会标注『弱身份』）。"));
         host.appendChild(hint("波特率只能选设备支持的档位：HI12S2 手册附录 C 最高 921600（对应 1000 Hz）；换型号按其手册的档位表选。"));
