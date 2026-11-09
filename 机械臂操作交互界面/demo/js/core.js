@@ -102,10 +102,14 @@ window.APP = window.APP || {};
         coord: "右-前-上（ENU）", mountNote: "腕部/枪座", enabled: true, mountedOn: "j4" }
     ],
     record: {
-      motorIds: [1, 2, 3, 4],
-      imuIds: ["base", "muzzle"],
-      motorParams: ["pos", "cur", "tmp"],
-      imuParams: ["att", "gyr", "acc"],
+      items: [
+        { kind: "motor", id: 1, param: "pos" },
+        { kind: "motor", id: 2, param: "pos" },
+        { kind: "motor", id: 3, param: "pos" },
+        { kind: "motor", id: 4, param: "pos" },
+        { kind: "imu", id: "base", param: "att" },
+        { kind: "imu", id: "muzzle", param: "att" }
+      ],
       note: ""
     },
     robot: {
@@ -153,6 +157,17 @@ window.APP = window.APP || {};
         merged.robot = Object.assign(this.defaults().robot, saved.robot || {});
         merged.inputs = Object.assign(this.defaults().inputs, saved.inputs || {});
         this.cfg = merged;
+        if (merged.record && !merged.record.items) {
+          var items = [];
+          (merged.record.motorIds || []).forEach(function (id) {
+            (merged.record.motorParams || []).forEach(function (p) { items.push({ kind: "motor", id: id, param: p }); });
+          });
+          (merged.record.imuIds || []).forEach(function (id) {
+            (merged.record.imuParams || []).forEach(function (p) { items.push({ kind: "imu", id: id, param: p }); });
+          });
+          merged.record.items = items;
+        }
+
       } catch (e) {
         log.warn("本地配置解析失败，已回落到默认值：" + e.message);
         this.cfg = this.defaults();
@@ -343,18 +358,21 @@ window.APP = window.APP || {};
     },
     recordChannels: function () {
       var cfg = store.cfg.record || {};
-      var out = [];
+      var items = cfg.items || [];
       var mp = { pos: "位置", cur: "电流", tmp: "温度" };
       var ip = { att: "姿态", gyr: "角速度", acc: "加计" };
-      (cfg.motorIds || []).forEach(function (id) {
-        var m = mock.find(id);
-        if (!m) return;
-        (cfg.motorParams || []).forEach(function (p) { out.push("#" + id + " " + m.name + "·" + (mp[p] || p)); });
-      });
-      (cfg.imuIds || []).forEach(function (id) {
-        var im = mock.imus.filter(function (x) { return x.id === id; })[0];
-        if (!im) return;
-        (cfg.imuParams || []).forEach(function (p) { out.push(im.name + "·" + (ip[p] || p)); });
+      var out = [];
+      items.forEach(function (it) {
+        if (!it) return;
+        if (it.kind === "motor") {
+          var m = mock.find(it.id);
+          if (!m) return;
+          out.push("#" + it.id + " " + m.name + "·" + (mp[it.param] || it.param));
+        } else {
+          var im = mock.imus.filter(function (x) { return String(x.id) === String(it.id); })[0];
+          if (!im) return;
+          out.push("#" + im.id + " " + im.name + "·" + (ip[it.param] || it.param));
+        }
       });
       return out;
     },
