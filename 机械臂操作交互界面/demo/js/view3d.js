@@ -11,7 +11,7 @@
 
   var DEG = Math.PI / 180;
   var renderer, scene, camPersp, camOrtho, cam, mode = "persp";
-  var root = null, baseGroup = null, nodes = {}, meshes = {};
+  var root = null, baseGroup = null, nodes_ = {}, meshes = {};
   var container, canvas;
   var target = new T.Vector3(0, 0, 0.45), radius = 3.0, theta = -Math.PI / 2, phi = Math.PI / 2.6;
   var drag = null, moved = false, lastX = 0, lastY = 0;
@@ -23,19 +23,16 @@
   function cfg() { return (APP.store.cfg && APP.store.cfg.robot) || {}; }
   function links() { return cfg().links || {}; }
 
-  function joints() {
-    return (cfg().joints || []).map(function (j) {
-      var o = Object.assign({}, j);
-      if (!o.fk2) {
-        var first = !o.parent || o.parent === "base";
-        o.origin = [0, 0, 0];
-        o.frame = first ? [0, -90, 0] : [0, 0, 0];
-        o.axis = [0, 0, 1];
-        o.fk2 = true;
-      }
-      return o;
-    });
+  function S() { return APP.scene; }
+  function nodes() { return APP.scene ? APP.scene.nodes() : []; }
+  function nodeById(id) { return APP.scene ? APP.scene.byId(id) : null; }
+  function jointNodes() {
+    return nodes().filter(function (n) { return n.type === "joint" && !n.special; });
   }
+  function geomOf(jid) {
+    return APP.scene ? APP.scene.geomOf(jid) : { shape: "cylinder", len: 0.2, r: 0.05, offset: [0, 0, 0], barrel: 0 };
+  }
+  function linkNode(jid) { return APP.scene ? APP.scene.linkOfJoint(jid) : null; }
   function baseSource() {
     var r = cfg();
     var s = r.baseSource || r.baseMode || "fixed";
@@ -90,119 +87,171 @@
     baseGroup = new T.Group(); scene.add(baseGroup);
   }
 
-  function buildRobot() {
-    if (root) baseGroup.remove(root);
-    nodes = {}; meshes = {};
-    root = new T.Group(); baseGroup.add(root);
-    var list = joints();
+  function meshFor(geo) {
+    var shapeType = geo.shape || "cylinder";
+    var len = Number(geo.len) || 0.2, r = Number(geo.r) || 0.05;
+    var g;
+    if (shapeType === "box") g = new T.BoxGeometry(len, r * 1.4, r * 1.4);
+    else if (shapeType === "sphere") g = new T.SphereGeometry(r, 16, 12);
+    else if (shapeType === "mesh") g = null;
+    else g = new T.CylinderGeometry(r * 0.55, r * 0.55, len, 20);
+    return { geo: g, len: len, r: r, shape: shapeType };
+  }
 
-    var built = {};
-    function addOne(j, parentGroup, offsetZ, idx) {
-      if (built[j.id]) return;
-      built[j.id] = true;
-      var g = new T.Group();
-      g.position.set(offsetZ || 0, 0, 0);
-      g.userData.jointId = j.id;
-      var oe = j.origin || [0, 0, 0];
-      g.userData.q0 = new T.Quaternion().setFromEuler(new T.Euler(
-        (Number(oe[0]) || 0) * DEG, (Number(oe[1]) || 0) * DEG, (Number(oe[2]) || 0) * DEG, "XYZ"));
-      parentGroup.add(g);
-      nodes[j.id] = g;
+  function drawLink(geo, parent, nodeId) {
+    var m = meshFor(geo);
+    var mesh;
+    if (m.shape === "mesh" && APP.mesh && APP.mesh.get(nodeId)) {
+      mesh = new T.Mesh(APP.mesh.get(nodeId), makeMat(0x7c8b99));
+    } else {
+      if (!m.geo) m.geo = new T.BoxGeometry(m.len, m.r * 1.4, m.r * 1.4);
+      mesh = new T.Mesh(m.geo, makeMat(0x5a6b7c));
+    }
+    if (m.shape === "box" || m.shape === "sphere" || m.shape === "mesh") mesh.position.x = m.len / 2;
+    else { mesh.rotation.z = -Math.PI / 2; mesh.position.x = m.len / 2; }
+    mesh.userData.nodeId = nodeId;
+    parent.add(mesh);
+    meshes[nodeId] = mesh;
+    return { mesh: mesh, len: m.len, r: m.r };
+  }
 
-      var L = links()[j.id] || {};
-      var len = Number(L.len != null ? L.len : j.len) || 0.2;
-      var r = Number(L.r) || 0.05;
-      var shapeType = L.shape || "cylinder";
+  function drawSensor(sensorNode, parent) {
+    var off = sensorNode.offset || [0, 0, 0];
+    var g = new T.Group();
+    g.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
+    var box = new T.Mesh(new T.BoxGeometry(0.06, 0.045, 0.02), makeMat(0xd08a2a));
+    box.userData.nodeId = sensorNode.id;
+    g.add(box);
+    var lab = makeLabel("S " + (sensorNode.name || sensorNode.id));
+    lab.position.set(0, 0, 0.06);
+    lab.userData.nodeId = sensorNode.id;
+    g.add(lab);
+    parent.add(g);
+    meshes[sensorNode.id] = box;
+    return g;
+  }
 
-      /* URDF 约定：关节坐标架 z = 转轴；连杆挂在带固定旋转的子架里 */
-      var linkGroup = new T.Group();
-      var off = L.offset || [0, 0, 0];
-      linkGroup.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
-      var fe = j.frame || [0, 0, 0];
-      linkGroup.quaternion.setFromEuler(new T.Euler(
-        (Number(fe[0]) || 0) * DEG, (Number(fe[1]) || 0) * DEG, (Number(fe[2]) || 0) * DEG, "XYZ"));
-      g.add(linkGroup);
+  function buildJoint(jn, parentObj, offsetX) {
+    var g = new T.Group();
+    g.position.set(offsetX || 0, 0, 0);
+    g.userData.nodeId = jn.id;
+    var oe = jn.origin || [0, 0, 0];
+    g.userData.q0 = new T.Quaternion().setFromEuler(new T.Euler(
+      (Number(oe[0]) || 0) * DEG, (Number(oe[1]) || 0) * DEG, (Number(oe[2]) || 0) * DEG, "XYZ"));
+    parentObj.add(g);
+    nodes_[jn.id] = g;
 
-      var geo;
-      if (shapeType === "box") geo = new T.BoxGeometry(len, r * 1.4, r * 1.4);
-      else if (shapeType === "sphere") geo = new T.SphereGeometry(r, 16, 12);
-      else geo = new T.CylinderGeometry(r * 0.55, r * 0.55, len, 20);
-      var link = new T.Mesh(geo, makeMat(0x5a6b7c));
-      if (shapeType === "box") link.position.x = len / 2;
-      else if (shapeType === "sphere") link.position.x = len / 2;
-      else { link.rotation.z = -Math.PI / 2; link.position.x = len / 2; }
-      link.userData.jointId = j.id;
-      linkGroup.add(link);
-      meshes[j.id] = link;
+    var link = linkNode(jn.id);
+    var geo = (link && link.geometry) || geomOf(jn.id);
+    var linkGroup = new T.Group();
+    var off = geo.offset || [0, 0, 0];
+    linkGroup.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
+    var fe = jn.frame || [0, 0, 0];
+    linkGroup.quaternion.setFromEuler(new T.Euler(
+      (Number(fe[0]) || 0) * DEG, (Number(fe[1]) || 0) * DEG, (Number(fe[2]) || 0) * DEG, "XYZ"));
+    g.add(linkGroup);
 
-      if (L.barrel) {
-        var br = new T.Mesh(new T.CylinderGeometry(r * 0.28, r * 0.28, L.barrel, 14), makeMat(0x8c3b2f));
-        br.rotation.z = -Math.PI / 2; br.position.x = len + L.barrel / 2;
-        br.userData.jointId = j.id;
-        linkGroup.add(br);
-        meshes[j.id + ":barrel"] = br;
-      }
-
-      var jb = new T.Mesh(new T.CylinderGeometry(r * 1.6, r * 1.6, r * 2.0, 22), makeMat(0x8fa4b8));
-      jb.rotation.x = Math.PI / 2;
-      jb.userData.jointId = j.id;
-      g.add(jb);
-      meshes[j.id + ":joint"] = jb;
-
-      if (showJointAxes) {
-        var ax = new T.Group();
-        ax.add(axisArrow(new T.Vector3(1, 0, 0), 0xff0000, Math.max(0.1, r * 2.6)));
-        ax.add(axisArrow(new T.Vector3(0, 1, 0), 0x00ff00, Math.max(0.1, r * 2.6)));
-        ax.add(axisArrow(new T.Vector3(0, 0, 1), 0x0000ff, Math.max(0.1, r * 2.6)));
-        ax.userData.jointId = j.id;
-        g.add(ax);
-      }
-
-      if (showNames) {
-        var lab = makeLabel("J" + idx + " " + (j.name || j.id));
-        lab.position.set(r * 2.4, r * 1.6, 0);
-        lab.userData.jointId = j.id;
-        g.add(lab);
-      }
-
-      var kids = list.filter(function (c) { return (c.parent || "") === j.id; });
-      if (!kids.length) {
-        var tip = new T.Mesh(new T.ConeGeometry(r * 1.0, 0.07, 14), makeMat(0xd08a2a));
-        tip.rotation.z = -Math.PI / 2; tip.position.x = len + (L.barrel || 0) + 0.035;
-        tip.userData.jointId = j.id;
-        linkGroup.add(tip);
-        meshes[j.id + ":tip"] = tip;
-      }
-      kids.forEach(function (c) {
-        if (built[c.id]) { APP.log.warn("关节树有环：" + c.id + " 已被挂过一次，已跳过"); return; }
-        addOne(c, linkGroup, len, list.indexOf(c) + 1);
-      });
+    var drawn = drawLink(geo, linkGroup, link ? link.id : jn.id);
+    if (geo.barrel) {
+      var br = new T.Mesh(new T.CylinderGeometry(drawn.r * 0.28, drawn.r * 0.28, Number(geo.barrel), 14), makeMat(0x8c3b2f));
+      br.rotation.z = -Math.PI / 2; br.position.x = drawn.len + Number(geo.barrel) / 2;
+      br.userData.nodeId = link ? link.id : jn.id;
+      linkGroup.add(br);
+      meshes[(link ? link.id : jn.id) + ":barrel"] = br;
     }
 
-    list.filter(function (j) { return !j.parent || j.parent === "base"; }).forEach(function (j) { addOne(j, root, 0, list.indexOf(j) + 1); });
+    var jb = new T.Mesh(new T.CylinderGeometry(drawn.r * 1.6, drawn.r * 1.6, drawn.r * 2.0, 22), makeMat(0x8fa4b8));
+    jb.rotation.x = Math.PI / 2;
+    jb.userData.nodeId = jn.id;
+    g.add(jb);
+    meshes[jn.id + ":joint"] = jb;
+
+    if (showJointAxes) {
+      var ax = new T.Group();
+      ax.add(axisArrow(new T.Vector3(1, 0, 0), 0xff0000, Math.max(0.1, drawn.r * 2.6)));
+      ax.add(axisArrow(new T.Vector3(0, 1, 0), 0x00ff00, Math.max(0.1, drawn.r * 2.6)));
+      ax.add(axisArrow(new T.Vector3(0, 0, 1), 0x0000ff, Math.max(0.1, drawn.r * 2.6)));
+      ax.userData.nodeId = jn.id;
+      g.add(ax);
+    }
+    if (showNames) {
+      var lab = makeLabel((jn.name || jn.id));
+      lab.position.set(drawn.r * 2.4, drawn.r * 1.6, 0);
+      lab.userData.nodeId = jn.id;
+      g.add(lab);
+    }
+
+    var kids = APP.scene.children(jn.id);
+    var childJoints = kids.filter(function (k) { return k.type === "joint"; });
+    kids.filter(function (k) { return k.type === "link" && k.id !== (link && link.id); }).forEach(function (k) {
+      drawLink(k.geometry || {}, linkGroup, k.id);
+    });
+    kids.filter(function (k) { return k.type === "sensor"; }).forEach(function (k) { drawSensor(k, linkGroup); });
+    if (link) APP.scene.children(link.id).forEach(function (k) {
+      if (k.type === "sensor") drawSensor(k, linkGroup);
+      if (k.type === "link") drawLink(k.geometry || {}, linkGroup, k.id);
+    });
+
+    if (!childJoints.length) {
+      var tip = new T.Mesh(new T.ConeGeometry(drawn.r * 1.0, 0.07, 14), makeMat(0xd08a2a));
+      tip.rotation.z = -Math.PI / 2; tip.position.x = drawn.len + (Number(geo.barrel) || 0) + 0.035;
+      tip.userData.nodeId = jn.id + ":tip";
+      linkGroup.add(tip);
+      meshes[jn.id + ":tip"] = tip;
+    }
+    childJoints.forEach(function (c) { buildJoint(c, linkGroup, drawn.len); });
+    return g;
+  }
+
+  function buildRobot() {
+    if (root) baseGroup.remove(root);
+    nodes_ = {}; meshes = {};
+    root = new T.Group(); baseGroup.add(root);
+    if (!APP.scene) { APP.log.error("场景树未初始化"); return root; }
+    var base = APP.scene.root();
+    if (!base) { APP.log.error("场景树缺少 base 节点"); return root; }
+
+    var bg = new T.Group();
+    bg.userData.nodeId = base.id;
+    root.add(bg);
+    nodes_[base.id] = bg;
+    var kids = APP.scene.children(base.id);
+    kids.forEach(function (k) {
+      if (k.type === "sensor") drawSensor(k, bg);
+      else if (k.type === "link") drawLink(k.geometry || {}, bg, k.id);
+    });
+    kids.filter(function (k) { return k.type === "joint"; }).forEach(function (c) { buildJoint(c, bg, 0); });
     updateFK();
     refreshHighlight();
     return root;
   }
 
-  function selectedJointId() {
-    var sel = APP.ui && APP.ui.sel;
-    if (typeof sel !== "number") return null;
-    var hit = joints().filter(function (j) { return j.motorId === sel; })[0];
-    return hit ? hit.id : null;
+  function selectedNodeId() {
+    if (APP.ui && APP.ui.selNode) return APP.ui.selNode;
+    return null;
   }
 
   function refreshHighlight() {
-    var cur = selectedJointId();
+    var cur = selectedNodeId();
+    var curJoint = cur ? (nodeById(cur) && (nodeById(cur).type === "joint" ? cur : null)) : null;
+    if (!curJoint && cur) {
+      var sn = nodeById(cur);
+      if (sn && sn.parent) curJoint = (nodeById(sn.parent) || {}).type === "joint" ? sn.parent : null;
+    }
     Object.keys(meshes).forEach(function (k) {
       var m = meshes[k];
       if (!m || !m.material) return;
+      var owner = k.split(":")[0];
+      var on = owner === cur || owner === curJoint || (k.indexOf(":joint") >= 0 && owner === curJoint);
       if (k.indexOf(":joint") >= 0) {
-        var id = k.split(":")[0];
-        m.material.color.setHex(id === cur ? 0x2d7dd2 : 0x8fa4b8);
-        m.material.emissive.setHex(id === cur ? 0x12395c : 0x000000);
-      } else if (k.indexOf(":") < 0) {
-        m.material.color.setHex(k === cur ? 0x2d7dd2 : 0x5a6b7c);
+        m.material.color.setHex(on ? 0x2d7dd2 : 0x8fa4b8);
+        if (m.material.emissive) m.material.emissive.setHex(on ? 0x12395c : 0x000000);
+      } else if (k.indexOf(":tip") >= 0) {
+        m.material.color.setHex(on ? 0x2d7dd2 : 0xd08a2a);
+      } else if (k.indexOf(":barrel") >= 0) {
+        m.material.color.setHex(on ? 0x2d7dd2 : 0x8c3b2f);
+      } else {
+        m.material.color.setHex(on ? 0x2d7dd2 : 0x5a6b7c);
       }
     });
   }
@@ -212,18 +261,29 @@
     return m ? m.angle() : 0;
   }
 
+  function nodeAngle(jn) {
+    if (jn.motorId == null) return 0;
+    return motorAngle(jn.motorId);
+  }
+
   function updateFK() {
-    joints().forEach(function (j) {
-      var g = nodes[j.id];
+    if (!APP.scene) return;
+    nodes().forEach(function (jn) {
+      if (jn.type !== "joint") return;
+      var g = nodes_[jn.id];
       if (!g) return;
-      var a = (motorAngle(j.motorId) - (Number(j.zero) || 0)) * (Number(j.dir) || 1) * DEG;
-      var axis = j.axis || [0, 0, 1];
+      var a = (nodeAngle(jn) - (Number(jn.zero) || 0)) * (Number(jn.dir) || 1) * DEG;
+      var axis = jn.axis || [0, 0, 1];
       var v = new T.Vector3(axis[0] || 0, axis[1] || 0, axis[2] || 0);
       if (v.length() < 1e-6) v.set(0, 0, 1);
       var qA = new T.Quaternion().setFromAxisAngle(v.normalize(), a);
       var q0 = g.userData.q0 || new T.Quaternion();
-      g.quaternion.copy(q0).multiply(qA);  /* URDF：安装旋转 × 绕关节系 z */
+      g.quaternion.copy(q0).multiply(qA);
     });
+    if (APP.scene.root()) {
+      var bg = nodes_[APP.scene.root().id];
+      if (bg && baseGroup) { bg.matrixAutoUpdate = true; }
+    }
     applyBase();
   }
 
@@ -378,13 +438,14 @@
       if (o && o.userData.jointId) jid = o.userData.jointId;
     }
     if (!jid) return;
-    var j = joints().filter(function (x) { return x.id === jid; })[0];
-    if (!j || j.motorId == null) return;
+    var n = nodeById(jid);
+    if (!n) return;
     pickedJoint = jid;
-    APP.ui.sel = j.motorId; APP.ui.tab = "状态";
+    APP.ui.selNode = (jid.indexOf(":") >= 0 ? jid.split(":")[0] : jid);
+    if (n.type === "joint" && n.motorId != null) { APP.ui.sel = n.motorId; APP.ui.tab = "状态"; }
     APP.ui.renderSidebar(); APP.ui.renderContext();
     refreshHighlight();
-    APP.log.info("三维视图选中：关节 " + (j.name || j.id) + " → 电机 #" + j.motorId);
+    APP.log.info("三维视图选中：" + (n.type === "joint" ? "关节 " : (n.type === "link" ? "连杆 " : "传感器 ")) + (n.name || n.id));
   }
 
   function resize() {
@@ -411,9 +472,8 @@
 
   function tipWorld() {
     var tip = new T.Vector3();
-    var list = joints();
-    var last = list.filter(function (j) { return !list.some(function (c) { return c.parent === j.id; }); })[0];
-    if (last && meshes[last.id + ":tip"]) meshes[last.id + ":tip"].getWorldPosition(tip);
+    var keys = Object.keys(meshes).filter(function (k) { return k.indexOf(":tip") >= 0; });
+    if (keys.length) meshes[keys[keys.length - 1]].getWorldPosition(tip);
     return tip;
   }
 
@@ -554,12 +614,12 @@
 
     started = true;
     requestAnimationFrame(frame);
-    APP.log.ok("三维视图就绪：" + joints().length + " 个关节（左键空白拖平移 / 点关节选中 / 中键旋转 / 右键平移 / 滚轮缩放 / 双击适应）");
+    APP.log.ok("三维视图就绪：" + jointNodes().length + " 个关节（左键空白拖平移 / 点关节选中 / 中键旋转 / 右键平移 / 滚轮缩放 / 双击适应）");
     return true;
   };
 
   V.screenOf = function (jid) {
-    var g = nodes[jid];
+    var g = nodes_[jid];
     if (!g || !canvas) return null;
     var p = new T.Vector3(); g.getWorldPosition(p); p.project(cam);
     var r = canvas.getBoundingClientRect();
@@ -567,11 +627,11 @@
   };
   V.jointFrames = function () {
     var out = {};
-    Object.keys(nodes).forEach(function (id) {
-      var q = nodes[id].getWorldQuaternion(new T.Quaternion());
+    Object.keys(nodes_).forEach(function (id) {
+      var q = nodes_[id].getWorldQuaternion(new T.Quaternion());
       var x = new T.Vector3(1, 0, 0).applyQuaternion(q);
       var z = new T.Vector3(0, 0, 1).applyQuaternion(q);
-      var p = new T.Vector3(); nodes[id].getWorldPosition(p);
+      var p = new T.Vector3(); nodes_[id].getWorldPosition(p);
       out[id] = { x: [+x.x.toFixed(3), +x.y.toFixed(3), +x.z.toFixed(3)],
                   z: [+z.x.toFixed(3), +z.y.toFixed(3), +z.z.toFixed(3)],
                   p: [+p.x.toFixed(3), +p.y.toFixed(3), +p.z.toFixed(3)] };
@@ -586,13 +646,13 @@
   V.state = function () {
     var tip = tipWorld();
     return {
-      ok: !!renderer, fps: fps, joints: joints().length, mode: mode, base: baseSource(),
+      ok: !!renderer, fps: fps, joints: jointNodes().length, mode: mode, base: baseSource(),
       baseImu: cfg().baseImuId || "base", names: showNames, jointAxes: showJointAxes,
       camera: [cam.position.x, cam.position.y, cam.position.z],
       target: [target.x, target.y, target.z], radius: radius,
       tip: [tip.x, tip.y, tip.z],
       drawCalls: renderer ? renderer.info.render.calls : 0,
-      selected: selectedJointId(), picked: pickedJoint
+      selected: selectedNodeId(), picked: pickedJoint
     };
   };
 })(window.APP);
