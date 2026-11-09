@@ -96,7 +96,10 @@
     root = new T.Group(); baseGroup.add(root);
     var list = joints();
 
+    var built = {};
     function addOne(j, parentGroup, offsetZ, idx) {
+      if (built[j.id]) return;
+      built[j.id] = true;
       var g = new T.Group();
       g.position.set(offsetZ || 0, 0, 0);
       g.userData.jointId = j.id;
@@ -170,7 +173,10 @@
         linkGroup.add(tip);
         meshes[j.id + ":tip"] = tip;
       }
-      kids.forEach(function (c) { addOne(c, linkGroup, len, list.indexOf(c) + 1); });
+      kids.forEach(function (c) {
+        if (built[c.id]) { APP.log.warn("关节树有环：" + c.id + " 已被挂过一次，已跳过"); return; }
+        addOne(c, linkGroup, len, list.indexOf(c) + 1);
+      });
     }
 
     list.filter(function (j) { return !j.parent || j.parent === "base"; }).forEach(function (j) { addOne(j, root, 0, list.indexOf(j) + 1); });

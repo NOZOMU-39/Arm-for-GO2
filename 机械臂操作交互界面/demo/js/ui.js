@@ -371,52 +371,15 @@
     baseHint = hint("");
     syncBaseRows();
     host.appendChild(section("关节与 3D", (cfg.robot.joints || []).length + " 关节", [
+      buildTree(),
+      addJointBtn(),
       baseSelRow,
       baseDevRow,
       rpyWrap,
       baseHint,
       hint("三维操作：左键点关节=选中，左键在空白处拖动=平移；中键拖动=旋转；右键拖动=平移；滚轮缩放；双击适应。"),
-      hint("工具栏「关节轴」= 在每个关节上画出它自己的局部坐标轴（红 X / 绿 Y / 蓝 Z），用来核对关节转向；默认关。")
+      hint("树：基座 → J1 → J2 …；点关节名编辑关节，点右边「杆」小标签编辑那根杆的几何；IMU 挂在它装的那根杆下面。")
     ], true));
-
-    var jl = U.el("div", "mlist");
-    (cfg.robot.joints || []).forEach(function (j, idx) {
-      var it = U.el("div", "mitem online" + (UI.selKind === "joint" && UI.selJoint === j.id ? " active" : ""));
-      it.appendChild(U.el("span", "nm", "J" + (idx + 1) + " " + (j.name || j.id)));
-      it.appendChild(U.el("span", "meta", "电机 #" + (j.motorId == null ? "—" : j.motorId)));
-      it.onclick = function () { UI.selKind = "joint"; UI.selJoint = j.id; if (j.motorId != null) UI.sel = j.motorId; UI.renderSidebar(); UI.renderContext(); };
-      jl.appendChild(it);
-    });
-    var ll = U.el("div", "mlist");
-    (cfg.robot.joints || []).forEach(function (j, idx) {
-      var L = (cfg.robot.links || {})[j.id] || {};
-      var it = U.el("div", "mitem online" + (UI.selKind === "link" && UI.selLink === j.id ? " active" : ""));
-      it.appendChild(U.el("span", "nm", "L" + (idx + 1) + " " + (j.name || j.id)));
-      it.appendChild(U.el("span", "meta", U.fmt(L.len, 3) + " m"));
-      it.onclick = function () { UI.selKind = "link"; UI.selLink = j.id; UI.renderSidebar(); UI.renderContext(); };
-      ll.appendChild(it);
-    });
-    var addJ = U.el("button", "ghost", "＋ 关节");
-    addJ.onclick = function () {
-      var list = cfg.robot.joints || (cfg.robot.joints = []);
-      var n = list.length + 1;
-      var nid = "j" + (Date.now() % 1000);
-      list.push({ id: nid, name: "关节" + n, parent: list.length ? list[list.length - 1].id : "base", type: "revolute",
-        axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], fk2: true, zero: 0, dir: 1, motorId: null });
-      cfg.robot.links = cfg.robot.links || {};
-      cfg.robot.links[nid] = { len: 0.15, r: 0.04, shape: "cylinder", offset: [0, 0, 0] };
-      store.save();
-      if (APP.view3d) APP.view3d.refresh();
-      bus.emit("motors-changed");
-      UI.selKind = "joint"; UI.selJoint = nid; UI.renderSidebar(); UI.renderContext();
-      log.ok("已新增关节 " + nid);
-    };
-    host.appendChild(section("建模（关节 / 杆）", (cfg.robot.joints || []).length + " 组", [
-      hint("关节管运动（转轴/安装旋转/零点/电机），杆管几何（长度/截面/偏移/枪管）。点一行到右侧编辑。"),
-      U.el("div", "sub", "关节"), jl,
-      U.el("div", "sub", "杆"), ll,
-      addJ
-    ], false));
 
     var gp = cfg.inputs.gamepad;
     host.appendChild(section("输入映射", gp.enabled ? "已启用" : "未启用", [
@@ -459,6 +422,66 @@
     });
     form.appendChild(row(label, s)); return s;
   }
+  function addJointBtn() {
+    var b = U.el("button", "ghost", "＋ 关节");
+    b.title = "在最后一节后面接一个新关节（自动配一根 0.15 m 的杆）";
+    b.onclick = addJoint;
+    return b;
+  }
+
+  function addJoint() {
+    var list = store.cfg.robot.joints || (store.cfg.robot.joints = []);
+    var nid = "j" + (list.length + 1);
+    while (list.some(function (x) { return x.id === nid; })) nid = nid + "_x";
+    var parent = list.length ? list[list.length - 1].id : "base";
+    list.push({ id: nid, name: "关节" + (list.length + 1), parent: parent, type: "revolute",
+      axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], fk2: true, zero: 0, dir: 1, motorId: null });
+    store.cfg.robot.links = store.cfg.robot.links || {};
+    store.cfg.robot.links[nid] = { len: 0.15, r: 0.04, shape: "cylinder", offset: [0, 0, 0] };
+    store.save();
+    if (APP.view3d) { APP.view3d.refresh(); if (APP.view3d.fit) APP.view3d.fit(); }
+    bus.emit("motors-changed");
+    UI.selKind = "joint"; UI.selJoint = nid;
+    UI.renderSidebar(); UI.renderContext();
+    log.ok("已新增关节 " + nid + "，父关节 " + parent);
+  }
+  function buildTree() {
+    var r0 = store.cfg.robot;
+    var list = r0.joints || [];
+    var wrap = U.el("div", "tree");
+    function leafImu(im, depth) {
+      var r = U.el("div", "trow imu");
+      r.style.paddingLeft = (depth * 14) + "px";
+      var n = U.el("span", "tname", "IMU " + im.id + " " + im.name);
+      n.onclick = function () { UI.selKind = null; UI.sel = "imu:" + im.id; UI.tab = "状态"; UI.renderSidebar(); UI.renderContext(); };
+      r.appendChild(n);
+      r.appendChild(U.el("span", "tmeta", im.uuid || ""));
+      wrap.appendChild(r);
+    }
+    function add(j, depth) {
+      var idx = list.indexOf(j) + 1;
+      var L = (r0.links || {})[j.id] || {};
+      var r = U.el("div", "trow" + (UI.selKind === "joint" && UI.selJoint === j.id ? " active" : ""));
+      r.style.paddingLeft = (depth * 14) + "px";
+      var n = U.el("span", "tname", "J" + idx + " " + (j.name || j.id));
+      n.onclick = function () { UI.selKind = "joint"; UI.selJoint = j.id; if (j.motorId != null) UI.sel = j.motorId; UI.renderSidebar(); UI.renderContext(); };
+      r.appendChild(n);
+      r.appendChild(U.el("span", "tmeta", j.motorId == null ? "无电机" : ("电机 #" + j.motorId)));
+      var lc = U.el("span", "tchip" + (UI.selKind === "link" && UI.selLink === j.id ? " active" : ""), "杆 " + U.fmt(L.len, 2) + " m");
+      lc.onclick = function () { UI.selKind = "link"; UI.selLink = j.id; UI.renderSidebar(); UI.renderContext(); };
+      r.appendChild(lc);
+      wrap.appendChild(r);
+      (mock.imus || []).forEach(function (im) { if (im.mountedOn === j.id) leafImu(im, depth + 1); });
+      list.filter(function (c) { return c.parent === j.id; }).forEach(function (c) { add(c, depth + 1); });
+    }
+    var b = U.el("div", "trow");
+    b.appendChild(U.el("span", "tname", "基座 base"));
+    wrap.appendChild(b);
+    (mock.imus || []).forEach(function (im) { if (!im.mountedOn || im.mountedOn === "base") leafImu(im, 1); });
+    list.filter(function (j) { return !j.parent || j.parent === "base"; }).forEach(function (j) { add(j, 1); });
+    return wrap;
+  }
+
   function renderGeomEditor(host, title) {
     var r = store.cfg.robot;
     var isJ = UI.selKind === "joint";
@@ -494,7 +517,9 @@
       if (isJ) {
         j.name = (nameIn.value || j.id).trim();
         j.parent = fields.parent.value;
-        if (j.parent === j.id) { log.warn("父关节不能是自己"); return; }
+        var anc = j.parent, bad = (j.parent === j.id);
+        while (anc && anc !== "base") { if (anc === j.id) { bad = true; break; } var pp = (r.joints || []).filter(function (x) { return x.id === anc; })[0]; anc = pp ? pp.parent : null; }
+        if (bad) { log.warn("父关节会造成环（自己或自己的子孙），已拒绝"); return; }
         j.axis = fields.axis.map(function (i) { return parseFloat(i.value) || 0; });
         j.origin = fields.origin.map(function (i) { return parseFloat(i.value) || 0; });
         j.frame = fields.frame.map(function (i) { return parseFloat(i.value) || 0; });
