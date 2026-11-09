@@ -253,3 +253,7 @@ body.col-chart #chartPanel{overflow:hidden}
 .dd-menu.open{display:block}
 .dd-menu label{display:flex;align-items:center;gap:6px;padding:5px 10px;font-size:12px;cursor:pointer}
 .dd-menu label:hover{background:#1d3348}
+
+/* 外观设置盒 */
+.apbox{margin-top:8px;border:1px solid #243444;border-radius:6px;padding:8px 8px 4px;background:#0f1720}
+.aptitle{font-size:12px;color:#9fb3c8;margin-bottom:6px}

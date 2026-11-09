@@ -118,6 +118,10 @@ window.APP = window.APP || {};
       baseImuId: "base",           /* baseSource=input 时，姿态取自哪台 IMU */
       baseEuler: [0, 0, 0],
       pose0: [0, 0, 0, 0],   /* 上电显示姿态：画布默认竖直（各俯仰关节 0°） */
+      appearance: {
+        joint: { color: "#3fbf7f", rScale: 1.6, hScale: 2.0 },
+        sensor: { color: "#ff8c00", size: 0.03 }
+      },
       joints: [
         /* URDF 约定：关节系 z = 转轴；frame 是关节系到连杆系的固定旋转 */
         { id: "j1", name: "云台Yaw", parent: "base", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, -90, 0], fk2: true,
