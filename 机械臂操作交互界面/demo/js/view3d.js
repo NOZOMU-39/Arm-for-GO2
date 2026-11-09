@@ -102,19 +102,19 @@
     baseGroup = new T.Group(); scene.add(baseGroup);
   }
 
-  function drawLink(geo, parent, nodeId) {
-    geo = geo || {};
-    var shape = geo.shape || "none";
-    var off = geo.offset || [0, 0, 0];
-    var holder = new T.Group();
-    holder.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
-    var rr0 = geo.rot || [0, 0, 0];
-    holder.quaternion.setFromEuler(new T.Euler((Number(rr0[0]) || 0) * DEG, (Number(rr0[1]) || 0) * DEG, (Number(rr0[2]) || 0) * DEG, "XYZ"));
-    parent.add(holder);
+  /* 画一个几何块：offset/rot 各自独立，一根杆可以挂多个 */
+  function drawPart(part, parentObj, key) {
+    part = part || {};
+    var g = new T.Group();
+    var off = part.offset || [0, 0, 0];
+    g.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
+    var rr = part.rot || [0, 0, 0];
+    g.quaternion.setFromEuler(new T.Euler((Number(rr[0]) || 0) * DEG, (Number(rr[1]) || 0) * DEG, (Number(rr[2]) || 0) * DEG, "XYZ"));
+    parentObj.add(g);
 
-    var r = Number(geo.r) || 0.04;
-    var h = Number(geo.h) || 0.1;
-    var sx = Number(geo.sx) || 0.1, sy = Number(geo.sy) || 0.1, sz = Number(geo.sz) || 0.1;
+    var shape = part.shape || "none";
+    var r = Number(part.r) || 0.04, h = Number(part.h) || 0.1;
+    var sx = Number(part.sx) || 0.1, sy = Number(part.sy) || 0.1, sz = Number(part.sz) || 0.1;
     var mesh = null;
     if (shape === "cylinder") {
       mesh = new T.Mesh(new T.CylinderGeometry(r, r, h, 24), makeMat(0x5a6b7c));
@@ -130,22 +130,31 @@
       mesh = new T.Mesh(new T.SphereGeometry(r, 24, 16), makeMat(0x5a6b7c));
       mesh.position.x = r;
     } else if (shape === "mesh") {
-      var g = APP.mesh && APP.mesh.get(nodeId);
-      if (g) {
-        mesh = new T.Mesh(g, makeMat(0x7c8b99));
-        var scale = Number(geo.scale) || 1;
+      var mg = APP.mesh && APP.mesh.get(key);
+      if (mg) {
+        mesh = new T.Mesh(mg, makeMat(0x7c8b99));
+        var scale = Number(part.scale) || 1;
         mesh.scale.set(scale, scale, scale);
       }
     }
     if (mesh && showLinkModel) {
-      var lc = (geo.color && /^#[0-9a-fA-F]{6}$/.test(geo.color)) ? parseInt(geo.color.slice(1), 16) : LINK_COLOR;
+      var lc = (part.color && /^#[0-9a-fA-F]{6}$/.test(part.color)) ? parseInt(part.color.slice(1), 16) : LINK_COLOR;
       mesh.material.color.setHex(lc);
-      mesh.userData.nodeId = nodeId;
+      mesh.userData.nodeId = key.split(":")[0];
       mesh.userData.baseColor = lc;
-      holder.add(mesh);
-      meshes[nodeId] = mesh;
-      builtCount.link++;
+      g.add(mesh);
+      meshes[key] = mesh;
+      return { group: g, mesh: mesh };
     }
+    return { group: g, mesh: null };
+  }
+
+  function drawLink(geo, parentObj, nodeId) {
+    geo = geo || {};
+    var pri = drawPart(geo, parentObj, nodeId);
+    var holder = pri.group;
+    if (pri.mesh) builtCount.link++;
+
     if (showLinkNames) {
       var ln = APP.scene && APP.scene.byId(nodeId);
       var llab = makeLabel("连杆 " + ((ln && ln.name) || nodeId));
@@ -162,6 +171,11 @@
       lax.add(axisArrow(new T.Vector3(0, 0, 1), 0x0000ff, 0.08));
       holder.add(lax);
     }
+    (geo.parts || []).forEach(function (pt, i) {
+      pt = pt || {};
+      var key = nodeId + ":" + (pt.pid || ("p" + (i + 1)));
+      drawPart(pt, parentObj, key);
+    });
     if (APP.scene) {
       APP.scene.children(nodeId).forEach(function (k) { if (k.type === "sensor") drawSensor(k, holder); });
     }

@@ -622,19 +622,20 @@
     return box;
   }
 
-  function pickMesh(linkId) {
+  /* key = 内存里的几何键（主几何用 link id，附加几何用 linkId:pid）；part 存在时只改这一块 */
+  function pickMesh(linkId, part, key) {
     var inp = document.createElement("input");
     inp.type = "file"; inp.accept = ".stl,.obj";
     inp.onchange = function () {
       var f = inp.files && inp.files[0];
       if (!f) return;
-      APP.mesh.load(linkId, f, function (res) {
+      var memKey = key || linkId;
+      APP.mesh.load(memKey, f, function (res) {
         if (!res.ok) { log.error("模型导入失败：" + res.error); return; }
         var n = nodeById(linkId);
         if (!n) return;
-        n.geometry = n.geometry || {};
-        n.geometry.shape = "mesh";
-        n.geometry.meshName = res.name;
+        if (part) { part.shape = "mesh"; part.meshName = res.name; }
+        else { n.geometry = n.geometry || {}; n.geometry.shape = "mesh"; n.geometry.meshName = res.name; }
         store.save();
         if (APP.view3d) { APP.view3d.refresh(); if (APP.view3d.fit) APP.view3d.fit(); }
         UI.renderSidebar(); UI.renderContext();
@@ -750,6 +751,64 @@
       form.appendChild(row("外观颜色 RGB", fields.color));
       fields.offset = geomVec(form, "模型偏移 x/y/z m", g.offset || [0, 0, 0]);
       fields.rot = geomVec(form, "模型旋转 R/P/Y °", g.rot || [0, 0, 0]);
+
+      /* ---- 附加几何：同一根杆可以挂多块（方管本体 + 两头法兰等） ---- */
+      var partsArr = g.parts || (g.parts = []);
+      form.appendChild(U.el("div", "parthead", "附加几何（可多个）"));
+      fields.parts = [];
+      partsArr.forEach(function (pt, pi) {
+        if (!pt.pid) pt.pid = "p" + Math.random().toString(36).slice(2, 7);
+        var card = U.el("div", "partcard");
+        card.appendChild(U.el("div", "parttitle", "几何 " + (pi + 1) + "（" + (pt.shape || "cylinder") + "）"));
+        var box1 = U.el("div", "form"); card.appendChild(box1);
+        var pf = {};
+        pf.shape = geomSel(box1, "形状", [["cylinder", "圆柱"], ["capsule", "胶囊"], ["box", "长方体"], ["sphere", "球"], ["mesh", "导入模型"]], pt.shape || "cylinder");
+        var box2 = U.el("div", "form"); card.appendChild(box2);
+        function rebuildSub() {
+          box2.innerHTML = "";
+          pf.r = pf.h = pf.sx = pf.sy = pf.sz = pf.scale = null;
+          var sh = pf.shape.value;
+          if (sh === "cylinder" || sh === "capsule") {
+            pf.r = geomNum(box2, "半径 m", pt.r, "0.005");
+            pf.h = geomNum(box2, sh === "capsule" ? "柱段高度 m" : "长度 m", pt.h, "0.005");
+          } else if (sh === "box") {
+            pf.sx = geomNum(box2, "长 x m", pt.sx, "0.005");
+            pf.sy = geomNum(box2, "宽 y m", pt.sy, "0.005");
+            pf.sz = geomNum(box2, "高 z m", pt.sz, "0.005");
+          } else if (sh === "sphere") {
+            pf.r = geomNum(box2, "半径 m", pt.r, "0.005");
+          } else if (sh === "mesh") {
+            pf.scale = geomNum(box2, "缩放（毫米模型填 0.001）", pt.scale || 1, "0.001");
+            var pb = U.el("button", "ghost", "导入 STL / OBJ");
+            pb.onclick = function () { pickMesh(n.id, pt, n.id + ":" + pt.pid); };
+            box2.appendChild(pb);
+          }
+        }
+        pf.shape.onchange = function () { pt.shape = pf.shape.value; rebuildSub(); };
+        rebuildSub();
+        pf.offset = geomVec(box1, "偏移 x/y/z m", pt.offset || [0, 0, 0]);
+        pf.rot = geomVec(box1, "旋转 R/P/Y °", pt.rot || [0, 0, 0]);
+        pf.color = U.el("input"); pf.color.type = "color"; pf.color.value = pt.color || g.color || "#5a6b7c";
+        box1.appendChild(row("颜色 RGB", pf.color));
+        var del = U.el("button", "ghost", "删除这个几何");
+        del.onclick = function () {
+          var k = partsArr.indexOf(pt); if (k >= 0) partsArr.splice(k, 1);
+          store.save(); if (APP.view3d) APP.view3d.refresh();
+          log.info("已删除附加几何，剩 " + partsArr.length + " 块");
+          UI.renderContext();
+        };
+        card.appendChild(del);
+        form.appendChild(card);
+        fields.parts.push({ part: pt, f: pf });
+      });
+      var addPart = U.el("button", "ghost", "＋ 添加附加几何");
+      addPart.onclick = function () {
+        partsArr.push({ pid: "p" + Math.random().toString(36).slice(2, 7), shape: "cylinder", r: 0.02, h: 0.05, offset: [0, 0, 0], rot: [0, 0, 0], color: g.color || "#5a6b7c" });
+        store.save(); if (APP.view3d) APP.view3d.refresh();
+        log.info("已添加附加几何，共 " + partsArr.length + " 块");
+        UI.renderContext();
+      };
+      form.appendChild(addPart);
     } else {
       var s = n.sensor || (n.sensor = {});
       var linkOpts = [];
@@ -790,6 +849,20 @@
         if (fields.color) g2.color = fields.color.value;
         g2.offset = fields.offset.map(function (i) { return parseFloat(i.value) || 0; });
         g2.rot = fields.rot.map(function (i) { return parseFloat(i.value) || 0; });
+        if (fields.parts) {
+          g2.parts = fields.parts.map(function (it) {
+            var pt = it.part, f = it.f, sh = f.shape.value;
+            pt.shape = sh;
+            if (sh === "cylinder" || sh === "capsule") { pt.r = Math.max(0.0001, parseFloat(f.r.value) || 0.02); pt.h = Math.max(0.0001, parseFloat(f.h.value) || 0.05); }
+            else if (sh === "box") { pt.sx = Math.max(0.0001, parseFloat(f.sx.value) || 0.05); pt.sy = Math.max(0.0001, parseFloat(f.sy.value) || 0.05); pt.sz = Math.max(0.0001, parseFloat(f.sz.value) || 0.05); }
+            else if (sh === "sphere") { pt.r = Math.max(0.0001, parseFloat(f.r.value) || 0.02); }
+            else if (sh === "mesh") { pt.scale = Math.max(0.000001, parseFloat(f.scale.value) || 1); }
+            pt.offset = f.offset.map(function (i) { return parseFloat(i.value) || 0; });
+            pt.rot = f.rot.map(function (i) { return parseFloat(i.value) || 0; });
+            pt.color = f.color.value;
+            return pt;
+          });
+        }
       } else if (n.type === "sensor") {
         if (fields.host && fields.host.value && fields.host.value !== n.parent && !APP.scene.reparent(n.id, fields.host.value)) {
           log.warn("sensor 只能挂在 link 下，已拒绝"); return;
