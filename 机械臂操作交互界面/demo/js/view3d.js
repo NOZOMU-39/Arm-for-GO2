@@ -135,9 +135,6 @@
         mesh = new T.Mesh(mg, makeMat(0x7c8b99));
         var scale = Number(part.scale) || 1;
         mesh.scale.set(scale, scale, scale);
-        if (part.autoCenter !== false && part.meshCenter && part.meshCenter.length === 3) {
-          mesh.position.set(-(Number(part.meshCenter[0]) || 0) * scale, -(Number(part.meshCenter[1]) || 0) * scale, -(Number(part.meshCenter[2]) || 0) * scale);
-        }
       }
     }
     if (mesh && showLinkModel) {
