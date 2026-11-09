@@ -107,6 +107,8 @@
     var off = geo.offset || [0, 0, 0];
     var holder = new T.Group();
     holder.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
+    var rr0 = geo.rot || [0, 0, 0];
+    holder.quaternion.setFromEuler(new T.Euler((Number(rr0[0]) || 0) * DEG, (Number(rr0[1]) || 0) * DEG, (Number(rr0[2]) || 0) * DEG, "XYZ"));
     parent.add(holder);
 
     var r = Number(geo.r) || 0.04;
@@ -213,12 +215,7 @@
 
     var link = linkNode(jn.id);
     var geo = (link && link.geometry) || geomOf(jn.id);
-    var linkGroup = new T.Group();
-    var off = geo.offset || [0, 0, 0];
-    linkGroup.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
-    var fe = (link && link.geometry && link.geometry.rot) || [0, 0, 0];
-    linkGroup.quaternion.setFromEuler(new T.Euler(
-      (Number(fe[0]) || 0) * DEG, (Number(fe[1]) || 0) * DEG, (Number(fe[2]) || 0) * DEG, "XYZ"));
+    var linkGroup = new T.Group();   /* 纯容器：offset/rot 统一在 drawLink 里套 */
     g.add(linkGroup);
 
     var drawn = drawLink(geo, linkGroup, link ? link.id : jn.id);
@@ -254,9 +251,6 @@
 
     var kids = APP.scene.children(jn.id);
     var childJoints = kids.filter(function (k) { return k.type === "joint"; });
-    kids.filter(function (k) { return k.type === "link" && k.id !== (link && link.id); }).forEach(function (k) {
-      drawLink(k.geometry || {}, linkGroup, k.id);
-    });
     kids.filter(function (k) { return k.type === "link" && k.id !== (link && link.id); }).forEach(function (k) { drawLink(k.geometry || {}, linkGroup, k.id); });
     kids.filter(function (k) { return k.type === "sensor"; }).forEach(function (k) { if (!link) drawSensor(k, linkGroup); });
 
@@ -800,5 +794,14 @@
       drawCalls: renderer ? renderer.info.render.calls : 0,
       selected: selectedNodeId(), picked: pickedJoint
     };
+  };
+
+  /* 自检用：取某个连杆/传感器模型的整体位姿（holder 的局部平移 + 世界位姿） */
+  V.debugNode = function (id) {
+    var m = meshes[id];
+    if (!m || !m.parent) return null;
+    var wp = new T.Vector3(); m.parent.getWorldPosition(wp);
+    var wq = new T.Quaternion(); m.parent.getWorldQuaternion(wq);
+    return { local: [m.parent.position.x, m.parent.position.y, m.parent.position.z], world: [wp.x, wp.y, wp.z], quat: [wq.x, wq.y, wq.z, wq.w] };
   };
 })(window.APP);
