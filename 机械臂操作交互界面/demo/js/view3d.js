@@ -135,6 +135,8 @@
     var off = sensorNode.offset || [0, 0, 0];
     var g = new T.Group();
     g.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
+    var rr2 = sensorNode.rot || [0, 0, 0];
+    g.quaternion.setFromEuler(new T.Euler((Number(rr2[0]) || 0) * DEG, (Number(rr2[1]) || 0) * DEG, (Number(rr2[2]) || 0) * DEG, "XYZ"));
     var box = new T.Mesh(new T.BoxGeometry(0.06, 0.045, 0.02), makeMat(0xd08a2a));
     box.userData.nodeId = sensorNode.id;
     g.add(box);
@@ -163,7 +165,7 @@
     var linkGroup = new T.Group();
     var off = geo.offset || [0, 0, 0];
     linkGroup.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
-    var fe = jn.frame || [0, 0, 0];
+    var fe = (link && link.geometry && link.geometry.rot) || [0, 0, 0];
     linkGroup.quaternion.setFromEuler(new T.Euler(
       (Number(fe[0]) || 0) * DEG, (Number(fe[1]) || 0) * DEG, (Number(fe[2]) || 0) * DEG, "XYZ"));
     g.add(linkGroup);
@@ -201,8 +203,12 @@
     kids.filter(function (k) { return k.type === "sensor"; }).forEach(function (k) { if (!link) drawSensor(k, linkGroup); });
 
     if (!childJoints.length) {
+      var endX = 0.05;
+      if (geo.shape === "cylinder" || geo.shape === "capsule") endX = Number(geo.h) || 0.05;
+      else if (geo.shape === "box") endX = Number(geo.sx) || 0.05;
+      else if (geo.shape === "sphere") endX = 2 * (Number(geo.r) || 0.03);
       var tip = new T.Mesh(new T.ConeGeometry(r * 1.0, 0.07, 14), makeMat(0xd08a2a));
-      tip.rotation.z = -Math.PI / 2; tip.position.x = 0.05;
+      tip.rotation.z = -Math.PI / 2; tip.position.x = endX + 0.035;
       tip.userData.nodeId = jn.id + ":tip";
       linkGroup.add(tip);
       meshes[jn.id + ":tip"] = tip;

@@ -7,19 +7,14 @@
   function initSplitters() {
     U.$$(".splitter").forEach(function (sp) {
       var key = sp.getAttribute("data-split"), vert = sp.classList.contains("v");
-      if (sp.getAttribute("data-split") === "stageH") {
-        sp.classList.add("locked");
-        sp.title = "三维与曲线的比例固定，不提供拖动（双击恢复默认布局）";
-      }
       sp.addEventListener("pointerdown", function (ev) {
-        if (sp.getAttribute("data-split") === "stageH") return;
         ev.preventDefault();
         var start = vert ? ev.clientX : ev.clientY, root = document.documentElement, cur;
         if (key === "stageH") cur = U.$("#stage").getBoundingClientRect().height;
         else if (key === "logH") cur = U.$("#logbar").getBoundingClientRect().height;
         else if (key === "sideW") cur = U.$("#sidebar").getBoundingClientRect().width;
         else cur = U.$("#context").getBoundingClientRect().width;
-        sp.setPointerCapture(ev.pointerId);
+        try { sp.setPointerCapture(ev.pointerId); } catch (e0) {}
         function move(e) {
           var d = (vert ? e.clientX : e.clientY) - start, v;
           if (key === "sideW") v = U.clamp(cur + d, 180, 560);
@@ -374,10 +369,6 @@
     host.appendChild(section("关节与 3D", nj + " 关节 · " + nl + " 连杆 · " + ns + " 传感器", [
       buildTree(),
       treeActions(),
-      baseSelRow,
-      baseDevRow,
-      rpyWrap,
-      baseHint,
       hint("三维操作：左键点关节=选中，左键在空白处拖动=平移；中键拖动=旋转；右键拖动=平移；滚轮缩放；双击适应。"),
       hint("树：base 是特殊关节（世界根）→ joint/link/sensor；＋ 在节点下加子节点，× 删除整棵子树；link 可导入 STL/OBJ 模型。点节点在右侧编辑。")
     ], true));
@@ -468,7 +459,8 @@
     }
     document.body.appendChild(menu);
     setTimeout(function () {
-      document.addEventListener("pointerdown", function once() { closeNodeMenu(); document.removeEventListener("pointerdown", once); });
+      function onDown(e) { if (menu.parentNode && menu.contains(e.target)) return; closeNodeMenu(); document.removeEventListener("pointerdown", onDown); }
+      document.addEventListener("pointerdown", onDown);
     }, 0);
   }
 
@@ -633,7 +625,21 @@
 
     if (n.type === "joint") {
       if (n.special) {
-        form.appendChild(hint("base 是场景根节点，代表世界；它也可以被当成一个特殊关节，子节点挂 joint / link / sensor。"));
+        form.appendChild(hint("base 是场景根节点，代表世界；子节点挂 joint / link。"));
+        var bs = geomSel(form, "基座姿态输入", [["fixed", "固定（世界水平）"], ["input", "IMU 输入"], ["manual", "手动欧拉角"]], store.cfg.robot.baseSource || "fixed");
+        var imuOpts = [];
+        mock.imus.forEach(function (im) { imuOpts.push([im.id, "#" + im.id + " " + im.name]); });
+        var bd = geomSel(form, "输入设备", imuOpts, store.cfg.robot.baseImuId || "base");
+        var be = geomVec(form, "手动 R/P/Y °", store.cfg.robot.baseEuler || [0, 0, 0]);
+        var bdRow = bd.parentNode, beRow = be[0].parentNode;
+        var syncBase = function () {
+          bdRow.style.display = bs.value === "input" ? "" : "none";
+          beRow.style.display = bs.value === "manual" ? "" : "none";
+        };
+        bs.onchange = function () { store.cfg.robot.baseSource = bs.value; store.save(); syncBase(); if (APP.view3d) { APP.view3d.refresh(); if (APP.view3d.refreshBaseShow) APP.view3d.refreshBaseShow(); } log.info("基座姿态输入：" + bs.options[bs.selectedIndex].text); };
+        bd.onchange = function () { store.cfg.robot.baseImuId = bd.value; store.save(); if (APP.view3d) { APP.view3d.refresh(); if (APP.view3d.refreshBaseShow) APP.view3d.refreshBaseShow(); } log.info("基座姿态输入设备：" + bd.options[bd.selectedIndex].text); };
+        be.forEach(function (inp, i) { inp.onchange = function () { store.cfg.robot.baseEuler = store.cfg.robot.baseEuler || [0, 0, 0]; store.cfg.robot.baseEuler[i] = parseFloat(inp.value) || 0; store.save(); if (APP.view3d) APP.view3d.refresh(); log.info("手动欧拉角：" + store.cfg.robot.baseEuler.join(", ")); }; });
+        syncBase();
       } else {
         var parentOpts = [];
         sceneNodes().forEach(function (x) {
@@ -643,7 +649,6 @@
         fields.mount = geomVec(form, "安装位置 x/y/z m", n.mount || [0, 0, 0]);
         fields.axis = geomVec(form, "转轴（关节系）", n.axis || [0, 0, 1]);
         fields.origin = geomVec(form, "安装旋转 R/P/Y °", n.origin || [0, 0, 0]);
-        fields.frame = geomVec(form, "连杆旋转 R/P/Y °", n.frame || [0, 0, 0]);
         fields.zero = geomNum(form, "零点 °", n.zero || 0, "0.1");
         fields.dir = geomSel(form, "方向", [[1, "+1"], [-1, "−1"]], n.dir || 1);
         var moOpts = [["", "（不绑定）"]];
@@ -685,6 +690,7 @@
         form.appendChild(hint("模型只存在内存里：刷新页面后文件名还在，几何需要重新导入。"));
       }
       fields.offset = geomVec(form, "模型偏移 x/y/z m", g.offset || [0, 0, 0]);
+      fields.rot = geomVec(form, "模型旋转 R/P/Y °", g.rot || [0, 0, 0]);
     } else {
       var s = n.sensor || (n.sensor = {});
       var linkOpts = [];
@@ -694,6 +700,7 @@
       var roleIn = U.el("input"); roleIn.value = s.role || ""; form.appendChild(row("角色", roleIn));
       var uuidIn = U.el("input"); uuidIn.value = s.uuid || ""; form.appendChild(row("UUID / 序号", uuidIn));
       fields.offset = geomVec(form, "安装偏移 x/y/z m", n.offset || [0, 0, 0]);
+      fields.rot = geomVec(form, "安装旋转 R/P/Y °", n.rot || [0, 0, 0]);
     }
 
     var apply = U.el("button", "primary", "应用");
@@ -709,7 +716,6 @@
         n.mount = fields.mount.map(function (i) { return parseFloat(i.value) || 0; });
         n.axis = fields.axis.map(function (i) { return parseFloat(i.value) || 0; });
         n.origin = fields.origin.map(function (i) { return parseFloat(i.value) || 0; });
-        n.frame = fields.frame.map(function (i) { return parseFloat(i.value) || 0; });
         n.zero = parseFloat(fields.zero.value) || 0;
         n.dir = parseInt(fields.dir.value, 10) === -1 ? -1 : 1;
         n.motorId = fields.motor.value === "" ? null : parseInt(fields.motor.value, 10);
@@ -723,6 +729,7 @@
         if (fields.sz) g2.sz = Math.max(0.0001, parseFloat(fields.sz.value) || 0.0001);
         if (fields.scale) g2.scale = Math.max(0.000001, parseFloat(fields.scale.value) || 1);
         g2.offset = fields.offset.map(function (i) { return parseFloat(i.value) || 0; });
+        g2.rot = fields.rot.map(function (i) { return parseFloat(i.value) || 0; });
       } else if (n.type === "sensor") {
         if (fields.host && fields.host.value && fields.host.value !== n.parent && !APP.scene.reparent(n.id, fields.host.value)) {
           log.warn("sensor 只能挂在 link 下，已拒绝"); return;
@@ -732,6 +739,7 @@
         s2.role = roleIn.value.trim();
         s2.uuid = uuidIn.value.trim();
         n.offset = fields.offset.map(function (i) { return parseFloat(i.value) || 0; });
+        n.rot = fields.rot.map(function (i) { return parseFloat(i.value) || 0; });
       }
       store.save();
       if (APP.view3d) APP.view3d.refresh();
@@ -743,7 +751,7 @@
     back.onclick = function () { UI.selNode = null; UI.renderSidebar(); UI.renderContext(); };
     var rb = U.el("div", "btnrow"); rb.appendChild(apply); rb.appendChild(back);
     form.appendChild(rb);
-    if (n.type === "joint") form.appendChild(hint("转轴写关节系方向（URDF：z 为转轴）；安装旋转把关节系摆到父节点；连杆旋转把杆的 +X 摆进关节系。"));
+    if (n.type === "joint") form.appendChild(hint("转轴写关节系方向（URDF：z 为转轴）；安装旋转把关节系摆到父节点；连杆外形与朝向在它下面那根 link 里设。"));
     if (n.type === "sensor") form.appendChild(hint("sensor 是 link 的子类：它自己不产生运动，只是挂在父节点上的一个测点（IMU 装在哪就挂哪）。"));
     host.appendChild(form);
   }

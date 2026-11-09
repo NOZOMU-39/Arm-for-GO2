@@ -32,7 +32,7 @@
   var S = APP.scene = {};
   var TYPES = { joint: "J", link: "L", sensor: "S" };
   S.TYPES = TYPES;
-  S.VERSION = 4;
+  S.VERSION = 5;
   S.SHAPES = ["none", "cylinder", "capsule", "box", "sphere", "mesh"];
 
   function robot() { return APP.store.cfg.robot; }
@@ -68,9 +68,9 @@
     var links = r.links || {};
     var nodes = [];
     nodes.push({ id: "base", type: "joint", special: true, name: "基座", parent: null,
-      mount: [0, 0, 0], axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], zero: 0, dir: 1, motorId: null });
+      mount: [0, 0, 0], axis: [0, 0, 1], origin: [0, 0, 0], zero: 0, dir: 1, motorId: null });
     nodes.push({ id: "l_base", type: "link", name: LINK_NAMES.base, parent: "base",
-      geometry: { shape: "cylinder", r: 0.10, h: 0.08, offset: [0, 0, 0] } });
+      geometry: { shape: "cylinder", r: 0.10, h: 0.08, offset: [0, 0, 0], rot: [0, 0, 0] } });
 
     var order = [], left = joints.slice(), guard = 0;
     while (left.length && guard++ < 200) {
@@ -92,11 +92,11 @@
         mount = [geomLen(PL && PL.geometry) || 0, 0, 0];
       }
       nodes.push(Object.assign({}, j, {
-        id: j.id, type: "joint", parent: parentId, mount: mount,
+        id: j.id, type: "joint", parent: parentId, mount: mount, frame: undefined,
         geometry: undefined, len: undefined, barrel: undefined
       }));
       nodes.push({ id: "l_" + j.id, type: "link", name: LINK_NAMES[j.id] || ((j.name || j.id) + " 连杆"), parent: j.id,
-        geometry: { shape: "cylinder", r: rr, h: len, offset: L.offset || [0, 0, 0] } });
+        geometry: { shape: "cylinder", r: rr, h: len, offset: L.offset || [0, 0, 0], rot: (j.frame || [0, 0, 0]).slice() } });
     });
 
     (APP.store.cfg.imus || []).forEach(function (im) {
@@ -104,7 +104,7 @@
       if (!S.byIdIn(nodes, host)) host = "l_base";
       nodes.push({ id: "s_" + im.id, type: "sensor", name: im.name || im.id, parent: host,
         sensor: { kind: "imu", role: im.role || "", uuid: im.uuid || "", model: im.model || "" },
-        offset: [0, 0, 0] });
+        offset: [0, 0, 0], rot: [0, 0, 0] });
     });
     r.scene = { version: S.VERSION, nodes: nodes };
     return r.scene;
@@ -138,13 +138,14 @@
       node.motorId = node.motorId != null ? node.motorId : null;
       S.nodes().push(node);
       S.nodes().push({ id: uniqueId("l_"), type: "link", name: (node.name || node.id) + " 连杆", parent: node.id,
-        geometry: { shape: "cylinder", r: 0.04, h: 0.15, offset: [0, 0, 0] } });
+        geometry: { shape: "cylinder", r: 0.04, h: 0.15, offset: [0, 0, 0], rot: [0, 0, 0] } });
     } else if (type === "link") {
-      node.geometry = node.geometry || { shape: "none", offset: [0, 0, 0] };
+      node.geometry = node.geometry || { shape: "none", offset: [0, 0, 0], rot: [0, 0, 0] };
       S.nodes().push(node);
     } else {
       node.sensor = node.sensor || { kind: "imu", role: "", uuid: "" };
       node.offset = node.offset || [0, 0, 0];
+      node.rot = node.rot || [0, 0, 0];
       S.nodes().push(node);
     }
     return node;
