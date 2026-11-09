@@ -121,14 +121,21 @@ window.APP = window.APP || {};
       joints: [
         /* URDF 约定：关节系 z = 转轴；frame 是关节系到连杆系的固定旋转 */
         { id: "j1", name: "云台Yaw", parent: "base", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, -90, 0], fk2: true,
-          zero: 0, dir: 1, len: 0.10, motorId: 1, shape: { type: "cylinder", r: 0.06, h: 0.12 } },
+          zero: 0, dir: 1, motorId: 1 },
         { id: "j2", name: "大臂Pitch", parent: "j1", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], fk2: true,
-          zero: 0, dir: 1, len: 0.32, motorId: 2, shape: { type: "box", w: 0.09, h: 0.09, d: 0.32 } },
+          zero: 0, dir: 1, motorId: 2 },
         { id: "j3", name: "小臂Pitch", parent: "j2", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], fk2: true,
-          zero: 0, dir: 1, len: 0.30, motorId: 3, shape: { type: "box", w: 0.08, h: 0.08, d: 0.30 } },
+          zero: 0, dir: 1, motorId: 3 },
         { id: "j4", name: "手腕Pitch", parent: "j3", type: "revolute", axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], fk2: true,
-          zero: 0, dir: 1, len: 0.10, barrel: 0.13, motorId: 4, shape: { type: "box", w: 0.07, h: 0.07, d: 0.10 } }
-      ]
+          zero: 0, dir: 1, motorId: 4 }
+      ],
+      /* 杆（几何）与关节（运动）分开：这里只放几何，索引键 = 驱动它的关节 id */
+      links: {
+        j1: { len: 0.10, r: 0.06, shape: "cylinder", offset: [0, 0, 0] },
+        j2: { len: 0.32, r: 0.06, shape: "cylinder", offset: [0, 0, 0] },
+        j3: { len: 0.30, r: 0.05, shape: "cylinder", offset: [0, 0, 0] },
+        j4: { len: 0.10, r: 0.04, shape: "cylinder", offset: [0, 0, 0], barrel: 0.13 }
+      }
     },
     poses: { rest: null, def: null },
     inputs: {
@@ -168,6 +175,17 @@ window.APP = window.APP || {};
         merged.robot = Object.assign(this.defaults().robot, saved.robot || {});
         merged.inputs = Object.assign(this.defaults().inputs, saved.inputs || {});
         this.cfg = merged;
+        if (merged.robot && !merged.robot.links) {
+          var lks = {};
+          (merged.robot.joints || []).forEach(function (j) {
+            var sh = j.shape || {};
+            var rr = Number(sh.r) || (Math.min(Number(sh.w) || 0.08, Number(sh.h) || 0.08) / 2) || 0.05;
+            lks[j.id] = { len: Number(j.len) || 0.2, r: rr, shape: "cylinder", offset: [0, 0, 0] };
+            if (j.barrel) lks[j.id].barrel = j.barrel;
+          });
+          merged.robot.links = lks;
+        }
+
         if (merged.record && !merged.record.items) {
           var items = [];
           (merged.record.motorIds || []).forEach(function (id) {

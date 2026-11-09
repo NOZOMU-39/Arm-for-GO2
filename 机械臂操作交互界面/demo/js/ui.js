@@ -157,7 +157,7 @@
       it.appendChild(U.el("span", "dot"));
       it.appendChild(U.el("span", "nm", "#" + m.id + " " + m.name));
       it.appendChild(U.el("span", "meta", m.proto));
-      it.onclick = function () { UI.sel = m.id; UI.tab = "状态"; UI.renderSidebar(); UI.renderContext(); };
+      it.onclick = function () { UI.selKind = null; UI.sel = m.id; UI.tab = "状态"; UI.renderSidebar(); UI.renderContext(); };
       list.appendChild(it);
     });
     var bb = U.el("div", "btnrow");
@@ -193,7 +193,7 @@
       var metaEl = U.el("span", "meta", shortModel);
       metaEl.title = "型号 " + (im.model || "—") + " · 板上速率 " + (im.rateHz || 0) + " Hz";
       it.appendChild(metaEl);
-      it.onclick = function () { UI.sel = "imu:" + im.id; UI.tab = "状态"; UI.renderSidebar(); UI.renderContext(); };
+      it.onclick = function () { UI.selKind = null; UI.sel = "imu:" + im.id; UI.tab = "状态"; UI.renderSidebar(); UI.renderContext(); };
       il.appendChild(it);
     });
     var bb2 = U.el("div", "btnrow");
@@ -379,6 +379,45 @@
       hint("工具栏「关节轴」= 在每个关节上画出它自己的局部坐标轴（红 X / 绿 Y / 蓝 Z），用来核对关节转向；默认关。")
     ], true));
 
+    var jl = U.el("div", "mlist");
+    (cfg.robot.joints || []).forEach(function (j, idx) {
+      var it = U.el("div", "mitem online" + (UI.selKind === "joint" && UI.selJoint === j.id ? " active" : ""));
+      it.appendChild(U.el("span", "nm", "J" + (idx + 1) + " " + (j.name || j.id)));
+      it.appendChild(U.el("span", "meta", "电机 #" + (j.motorId == null ? "—" : j.motorId)));
+      it.onclick = function () { UI.selKind = "joint"; UI.selJoint = j.id; if (j.motorId != null) UI.sel = j.motorId; UI.renderSidebar(); UI.renderContext(); };
+      jl.appendChild(it);
+    });
+    var ll = U.el("div", "mlist");
+    (cfg.robot.joints || []).forEach(function (j, idx) {
+      var L = (cfg.robot.links || {})[j.id] || {};
+      var it = U.el("div", "mitem online" + (UI.selKind === "link" && UI.selLink === j.id ? " active" : ""));
+      it.appendChild(U.el("span", "nm", "L" + (idx + 1) + " " + (j.name || j.id)));
+      it.appendChild(U.el("span", "meta", U.fmt(L.len, 3) + " m"));
+      it.onclick = function () { UI.selKind = "link"; UI.selLink = j.id; UI.renderSidebar(); UI.renderContext(); };
+      ll.appendChild(it);
+    });
+    var addJ = U.el("button", "ghost", "＋ 关节");
+    addJ.onclick = function () {
+      var list = cfg.robot.joints || (cfg.robot.joints = []);
+      var n = list.length + 1;
+      var nid = "j" + (Date.now() % 1000);
+      list.push({ id: nid, name: "关节" + n, parent: list.length ? list[list.length - 1].id : "base", type: "revolute",
+        axis: [0, 0, 1], origin: [0, 0, 0], frame: [0, 0, 0], fk2: true, zero: 0, dir: 1, motorId: null });
+      cfg.robot.links = cfg.robot.links || {};
+      cfg.robot.links[nid] = { len: 0.15, r: 0.04, shape: "cylinder", offset: [0, 0, 0] };
+      store.save();
+      if (APP.view3d) APP.view3d.refresh();
+      bus.emit("motors-changed");
+      UI.selKind = "joint"; UI.selJoint = nid; UI.renderSidebar(); UI.renderContext();
+      log.ok("已新增关节 " + nid);
+    };
+    host.appendChild(section("建模（关节 / 杆）", (cfg.robot.joints || []).length + " 组", [
+      hint("关节管运动（转轴/安装旋转/零点/电机），杆管几何（长度/截面/偏移/枪管）。点一行到右侧编辑。"),
+      U.el("div", "sub", "关节"), jl,
+      U.el("div", "sub", "杆"), ll,
+      addJ
+    ], false));
+
     var gp = cfg.inputs.gamepad;
     host.appendChild(section("输入映射", gp.enabled ? "已启用" : "未启用", [
       hint("手柄：" + gp.model), hint("连接：" + gp.link),
@@ -395,9 +434,115 @@
     return r;
   }
 
+  /* ===== 建模：关节与杆分开编辑 ===== */
+  function geomNum(form, label, val, step) {
+    var i = U.el("input"); i.type = "number"; i.step = step || "0.01"; i.value = (val == null ? "" : val);
+    form.appendChild(row(label, i)); return i;
+  }
+  function geomVec(form, label, arr) {
+    var wrap = U.el("div", "row");
+    wrap.appendChild(U.el("label", null, label));
+    var out = [];
+    [0, 1, 2].forEach(function (k) {
+      var i = U.el("input"); i.type = "number"; i.step = "1"; i.value = (arr && arr[k] != null) ? arr[k] : 0;
+      i.style.maxWidth = "60px";
+      wrap.appendChild(i); out.push(i);
+    });
+    form.appendChild(wrap); return out;
+  }
+  function geomSel(form, label, opts, val) {
+    var s = U.el("select");
+    opts.forEach(function (o) {
+      var op = U.el("option", null, o[1]); op.value = o[0];
+      if (String(o[0]) === String(val)) op.selected = true;
+      s.appendChild(op);
+    });
+    form.appendChild(row(label, s)); return s;
+  }
+  function renderGeomEditor(host, title) {
+    var r = store.cfg.robot;
+    var isJ = UI.selKind === "joint";
+    var id = isJ ? UI.selJoint : UI.selLink;
+    var j = (r.joints || []).filter(function (x) { return x.id === id; })[0];
+    if (!j) { title.textContent = "未选择"; host.appendChild(hint("该对象已不存在，点左侧列表重新选。")); return; }
+    title.textContent = (isJ ? "关节 " : "杆 ") + (j.name || j.id);
+    var form = U.el("div", "form");
+    var fields = {};
+    if (isJ) {
+      var nameIn = U.el("input"); nameIn.value = j.name || j.id; form.appendChild(row("名称", nameIn));
+      var parentOpts = [["base", "base（世界）"]];
+      (r.joints || []).forEach(function (x) { if (x.id !== j.id) parentOpts.push([x.id, x.id + " " + (x.name || "")]); });
+      fields.parent = geomSel(form, "父关节", parentOpts, j.parent || "base");
+      fields.axis = geomVec(form, "转轴（关节系）", j.axis || [0, 0, 1]);
+      fields.origin = geomVec(form, "安装旋转 R/P/Y °", j.origin || [0, 0, 0]);
+      fields.frame = geomVec(form, "连杆旋转 R/P/Y °", j.frame || [0, 0, 0]);
+      fields.zero = geomNum(form, "零点 °", j.zero || 0, "0.1");
+      fields.dir = geomSel(form, "方向", [[1, "+1"], [-1, "−1"]], j.dir || 1);
+      var moOpts = [["", "（不绑定）"]];
+      mock.motors.forEach(function (m) { moOpts.push([m.id, "#" + m.id + " " + m.name]); });
+      fields.motor = geomSel(form, "对应电机", moOpts, j.motorId == null ? "" : j.motorId);
+    } else {
+      var L = (r.links || {})[j.id] || {};
+      fields.len = geomNum(form, "长度 m", L.len, "0.005");
+      fields.r = geomNum(form, "截面半径 m", L.r, "0.005");
+      fields.shape = geomSel(form, "形状", [["cylinder", "圆柱"], ["box", "长方体"], ["sphere", "球"]], L.shape || "cylinder");
+      fields.offset = geomVec(form, "偏移 x/y/z m", L.offset || [0, 0, 0]);
+      fields.barrel = geomNum(form, "枪管长度 m（0=无）", L.barrel || 0, "0.005");
+    }
+    var apply = U.el("button", "primary", "应用");
+    apply.onclick = function () {
+      if (isJ) {
+        j.name = (nameIn.value || j.id).trim();
+        j.parent = fields.parent.value;
+        if (j.parent === j.id) { log.warn("父关节不能是自己"); return; }
+        j.axis = fields.axis.map(function (i) { return parseFloat(i.value) || 0; });
+        j.origin = fields.origin.map(function (i) { return parseFloat(i.value) || 0; });
+        j.frame = fields.frame.map(function (i) { return parseFloat(i.value) || 0; });
+        j.zero = parseFloat(fields.zero.value) || 0;
+        j.dir = parseInt(fields.dir.value, 10) === -1 ? -1 : 1;
+        j.motorId = (fields.motor.value === "") ? null : parseInt(fields.motor.value, 10);
+      } else {
+        var L2 = (r.links || (r.links = {}))[j.id] || (r.links[j.id] = {});
+        L2.len = Math.max(0.001, parseFloat(fields.len.value) || 0.001);
+        L2.r = Math.max(0.001, parseFloat(fields.r.value) || 0.001);
+        L2.shape = fields.shape.value;
+        L2.offset = fields.offset.map(function (i) { return parseFloat(i.value) || 0; });
+        var b = parseFloat(fields.barrel.value) || 0;
+        if (b > 0) L2.barrel = b; else delete L2.barrel;
+      }
+      store.save();
+      if (APP.view3d) APP.view3d.refresh();
+      bus.emit("motors-changed");
+      log.ok("已应用" + (isJ ? "关节" : "杆") + "参数：" + (j.name || j.id));
+      UI.renderSidebar(); UI.renderContext();
+    };
+    var back = U.el("button", "ghost", "返回设备列表");
+    back.onclick = function () { UI.selKind = null; UI.renderSidebar(); UI.renderContext(); };
+    var rowb = U.el("div", "btnrow"); rowb.appendChild(apply);
+    if (isJ) {
+      var del = U.el("button", "danger", "删除这个关节");
+      del.onclick = function () {
+        (r.joints || []).forEach(function (x) { if (x.parent === j.id) x.parent = j.parent || "base"; });
+        r.joints = (r.joints || []).filter(function (x) { return x.id !== j.id; });
+        if (r.links) delete r.links[j.id];
+        store.save(); UI.selKind = null; UI.selJoint = null;
+        if (APP.view3d) APP.view3d.refresh();
+        bus.emit("motors-changed");
+        log.warn("已删除关节 " + (j.name || j.id));
+        UI.renderSidebar(); UI.renderContext();
+      };
+      rowb.appendChild(del);
+    }
+    rowb.appendChild(back);
+    form.appendChild(rowb);
+    form.appendChild(hint("转轴写关节系方向（URDF：z 为转轴）；安装旋转把关节系摆到父杆；连杆旋转把杆的 +X 摆进关节系。"));
+    host.appendChild(form);
+  }
+
   UI.renderContext = function () {
     var host = U.$("#ctxBody"), title = U.$("#ctxTitle");
     host.innerHTML = "";
+    if (UI.selKind === "joint" || UI.selKind === "link") { renderGeomEditor(host, title); return; }
     var m = (typeof UI.sel === "number") ? mock.find(UI.sel) : null;
     var im = (typeof UI.sel === "string" && UI.sel.indexOf("imu:") === 0)
       ? mock.imus.filter(function (x) { return x.id === UI.sel.slice(4); })[0] : null;
@@ -546,7 +691,7 @@
       var inp = U.el("input"); inp.type = "number"; inp.step = "1"; inp.value = U.fmt(m.angle(), 2);
       var targetRow = row("目标 °", inp);
       var modeSel = U.el("select");
-      [["abs", "绝对位置（以世界零点为基准）"], ["rel", "相对位置（以当前位置为基准）"]].forEach(function (o) {
+      [["abs", "绝对位置（以设定零点为基准）"], ["rel", "相对位置（以当前位置为基准）"]].forEach(function (o) {
         var op = U.el("option", null, o[1]); op.value = o[0];
         if (mode === o[0]) op.selected = true; modeSel.appendChild(op);
       });
