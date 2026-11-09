@@ -293,10 +293,10 @@
       var row = U.el("div", "mitem online");
       row.appendChild(U.el("span", "nm", x.name));
       row.appendChild(U.el("span", "meta", U.fmt(x.dur, 1) + "s / " + U.fmt(x.sizeMB, 1) + "MB"));
-      var kb = U.el("button", "ghost" + (x.keep ? " on" : ""), x.keep ? "已保护" : "保护");
-      kb.title = x.keep ? "点一下取消保护" : "配额满了自动清理时，不会删掉被保护的会话";
+      var kb = U.el("button", "primary", "导出");
+      kb.title = "把这个会话导出成文件（演示环境直接下载 JSON）";
       kb.style.padding = "0 6px";
-      kb.onclick = function (ev) { ev.stopPropagation(); mock.setKeep(x.name, !x.keep); UI.renderSidebar(); };
+      kb.onclick = function (ev) { ev.stopPropagation(); mock.saveSession(x.name); };
       row.appendChild(kb);
       var db = U.el("button", "ghost", "删除");
       db.title = "从列表里删除这个录制会话";
@@ -308,7 +308,7 @@
 
     host.appendChild(section("录制", chans.length + " 通道", [
       hint("一行 = 一台设备的一个参数。要同一台设备录位置和电流，就加两行。"),
-      hint("录完自动保存到 Jetson 的 ~/imu_data/<时间>_<标签>/，不需要手动存；『保护』只是防止配额满了被自动清理删掉。"),
+      hint("停止后这一行出现『导出』：点它把这段录制写成文件（演示环境直接下载 JSON）。"),
       rowsWrap, addRow, sumBox, rbr, rst, sesWrap
     ], true));
 

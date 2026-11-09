@@ -24,12 +24,12 @@
   function joints() {
     return (cfg().joints || []).map(function (j) {
       var o = Object.assign({}, j);
-      if (!o.frame || !o.origin) {
-        var ax = o.axis || [0, 0, 1];
-        if (Math.abs(Number(ax[1]) || 0) > 0.9) { o.origin = [-90, 0, 0]; o.frame = [90, 0, 0]; }
-        else if (Math.abs(Number(ax[0]) || 0) > 0.9) { o.origin = [0, -90, 0]; o.frame = [0, 90, 0]; }
-        else { o.origin = [0, 0, 0]; o.frame = [0, 0, 0]; }
+      if (!o.fk2) {
+        var first = !o.parent || o.parent === "base";
+        o.origin = [0, 0, 0];
+        o.frame = first ? [0, -90, 0] : [0, 0, 0];
         o.axis = [0, 0, 1];
+        o.fk2 = true;
       }
       return o;
     });
@@ -96,7 +96,7 @@
 
     function addOne(j, parentGroup, offsetZ, idx) {
       var g = new T.Group();
-      g.position.set(0, 0, offsetZ || 0);
+      g.position.set(offsetZ || 0, 0, 0);
       g.userData.jointId = j.id;
       var oe = j.origin || [0, 0, 0];
       g.userData.q0 = new T.Quaternion().setFromEuler(new T.Euler(
@@ -116,7 +116,7 @@
       g.add(linkGroup);
 
       var link = new T.Mesh(new T.CylinderGeometry(r * 0.55, r * 0.55, len, 20), makeMat(0x5a6b7c));
-      link.rotation.x = Math.PI / 2; link.position.z = len / 2;
+      link.rotation.z = -Math.PI / 2; link.position.x = len / 2;
       link.userData.jointId = j.id;
       linkGroup.add(link);
       meshes[j.id] = link;
@@ -146,7 +146,7 @@
       var kids = list.filter(function (c) { return (c.parent || "") === j.id; });
       if (!kids.length) {
         var tip = new T.Mesh(new T.ConeGeometry(r * 1.0, 0.07, 14), makeMat(0xd08a2a));
-        tip.rotation.x = Math.PI / 2; tip.position.z = len + 0.035;
+        tip.rotation.z = -Math.PI / 2; tip.position.x = len + 0.035;
         tip.userData.jointId = j.id;
         linkGroup.add(tip);
         meshes[j.id + ":tip"] = tip;
@@ -544,8 +544,12 @@
     var out = {};
     Object.keys(nodes).forEach(function (id) {
       var q = nodes[id].getWorldQuaternion(new T.Quaternion());
+      var x = new T.Vector3(1, 0, 0).applyQuaternion(q);
       var z = new T.Vector3(0, 0, 1).applyQuaternion(q);
-      out[id] = [+z.x.toFixed(3), +z.y.toFixed(3), +z.z.toFixed(3)];
+      var p = new T.Vector3(); nodes[id].getWorldPosition(p);
+      out[id] = { x: [+x.x.toFixed(3), +x.y.toFixed(3), +x.z.toFixed(3)],
+                  z: [+z.x.toFixed(3), +z.y.toFixed(3), +z.z.toFixed(3)],
+                  p: [+p.x.toFixed(3), +p.y.toFixed(3), +p.z.toFixed(3)] };
     });
     return out;
   };
