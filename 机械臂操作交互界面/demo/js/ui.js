@@ -293,8 +293,8 @@
       var row = U.el("div", "mitem online");
       row.appendChild(U.el("span", "nm", x.name));
       row.appendChild(U.el("span", "meta", U.fmt(x.dur, 1) + "s / " + U.fmt(x.sizeMB, 1) + "MB"));
-      var kb = U.el("button", "ghost" + (x.keep ? " on" : ""), x.keep ? "已锁定" : "锁定");
-      kb.title = x.keep ? "点一下解除锁定" : "锁定后配额清理不会删掉这个会话";
+      var kb = U.el("button", "ghost" + (x.keep ? " on" : ""), x.keep ? "已保护" : "保护");
+      kb.title = x.keep ? "点一下取消保护" : "配额满了自动清理时，不会删掉被保护的会话";
       kb.style.padding = "0 6px";
       kb.onclick = function (ev) { ev.stopPropagation(); mock.setKeep(x.name, !x.keep); UI.renderSidebar(); };
       row.appendChild(kb);
@@ -308,6 +308,7 @@
 
     host.appendChild(section("录制", chans.length + " 通道", [
       hint("一行 = 一台设备的一个参数。要同一台设备录位置和电流，就加两行。"),
+      hint("录完自动保存到 Jetson 的 ~/imu_data/<时间>_<标签>/，不需要手动存；『保护』只是防止配额满了被自动清理删掉。"),
       rowsWrap, addRow, sumBox, rbr, rst, sesWrap
     ], true));
 
@@ -374,7 +375,7 @@
       baseDevRow,
       rpyWrap,
       baseHint,
-      hint("三维操作（SW 习惯）：中键拖旋转、右键或 Ctrl+中键拖平移、滚轮缩放、双击适应；点关节方块或连杆会选中对应电机。"),
+      hint("三维操作：左键点关节=选中，左键在空白处拖动=平移；中键拖动=旋转；右键拖动=平移；滚轮缩放；双击适应。"),
       hint("工具栏「关节轴」= 在每个关节上画出它自己的局部坐标轴（红 X / 绿 Y / 蓝 Z），用来核对关节转向；默认关。")
     ], true));
 

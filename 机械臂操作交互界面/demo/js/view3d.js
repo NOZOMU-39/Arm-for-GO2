@@ -1,6 +1,6 @@
 /* view3d.js — 三维主视图（P3 A 档）
  * 世界系 Z 朝上；连杆沿局部 +Z；关节绕配置 axis 旋转；每个关节有独立方块 + 名称标签。
- * 视角沿用 SolidWorks：中键拖=旋转，右键/Ctrl+中键拖=平移，滚轮=缩放，双击=适应。
+ * 视角沿用 SolidWorks：左键空白拖=平移、点关节=选中；中键拖=旋转；右键拖=平移；滚轮=缩放；双击=适应。
  * 坐标配色按 MuJoCo：X 纯红 / Y 纯绿 / Z 纯蓝（不受色调映射影响）。
  */
 (function (APP) {
@@ -21,7 +21,19 @@
   var pickedJoint = null;
 
   function cfg() { return (APP.store.cfg && APP.store.cfg.robot) || {}; }
-  function joints() { return cfg().joints || []; }
+  function joints() {
+    return (cfg().joints || []).map(function (j) {
+      var o = Object.assign({}, j);
+      if (!o.frame || !o.origin) {
+        var ax = o.axis || [0, 0, 1];
+        if (Math.abs(Number(ax[1]) || 0) > 0.9) { o.origin = [-90, 0, 0]; o.frame = [90, 0, 0]; }
+        else if (Math.abs(Number(ax[0]) || 0) > 0.9) { o.origin = [0, -90, 0]; o.frame = [0, 90, 0]; }
+        else { o.origin = [0, 0, 0]; o.frame = [0, 0, 0]; }
+        o.axis = [0, 0, 1];
+      }
+      return o;
+    });
+  }
   function baseSource() {
     var r = cfg();
     var s = r.baseSource || r.baseMode || "fixed";
@@ -86,6 +98,9 @@
       var g = new T.Group();
       g.position.set(0, 0, offsetZ || 0);
       g.userData.jointId = j.id;
+      var oe = j.origin || [0, 0, 0];
+      g.userData.q0 = new T.Quaternion().setFromEuler(new T.Euler(
+        (Number(oe[0]) || 0) * DEG, (Number(oe[1]) || 0) * DEG, (Number(oe[2]) || 0) * DEG, "XYZ"));
       parentGroup.add(g);
       nodes[j.id] = g;
 
@@ -93,11 +108,17 @@
       var sh = j.shape || {};
       var r = Number(sh.r) || (Math.min(Number(sh.w) || 0.08, Number(sh.h) || 0.08) / 2) || 0.04;
 
-      /* 代理几何统一圆柱，轴线沿局部 +Z */
+      /* URDF 约定：关节坐标架 z = 转轴；连杆挂在带固定旋转的子架里 */
+      var linkGroup = new T.Group();
+      var fe = j.frame || [0, 0, 0];
+      linkGroup.quaternion.setFromEuler(new T.Euler(
+        (Number(fe[0]) || 0) * DEG, (Number(fe[1]) || 0) * DEG, (Number(fe[2]) || 0) * DEG, "XYZ"));
+      g.add(linkGroup);
+
       var link = new T.Mesh(new T.CylinderGeometry(r * 0.55, r * 0.55, len, 20), makeMat(0x5a6b7c));
       link.rotation.x = Math.PI / 2; link.position.z = len / 2;
       link.userData.jointId = j.id;
-      g.add(link);
+      linkGroup.add(link);
       meshes[j.id] = link;
 
       var jb = new T.Mesh(new T.CylinderGeometry(r * 1.6, r * 1.6, r * 2.0, 22), makeMat(0x8fa4b8));
@@ -127,10 +148,10 @@
         var tip = new T.Mesh(new T.ConeGeometry(r * 1.0, 0.07, 14), makeMat(0xd08a2a));
         tip.rotation.x = Math.PI / 2; tip.position.z = len + 0.035;
         tip.userData.jointId = j.id;
-        g.add(tip);
+        linkGroup.add(tip);
         meshes[j.id + ":tip"] = tip;
       }
-      kids.forEach(function (c) { addOne(c, g, len, list.indexOf(c) + 1); });
+      kids.forEach(function (c) { addOne(c, linkGroup, len, list.indexOf(c) + 1); });
     }
 
     list.filter(function (j) { return !j.parent || j.parent === "base"; }).forEach(function (j) { addOne(j, root, 0, list.indexOf(j) + 1); });
@@ -174,7 +195,9 @@
       var axis = j.axis || [0, 0, 1];
       var v = new T.Vector3(axis[0] || 0, axis[1] || 0, axis[2] || 0);
       if (v.length() < 1e-6) v.set(0, 0, 1);
-      g.quaternion.setFromAxisAngle(v.normalize(), a);
+      var qA = new T.Quaternion().setFromAxisAngle(v.normalize(), a);
+      var q0 = g.userData.q0 || new T.Quaternion();
+      g.quaternion.copy(q0).multiply(qA);  /* URDF：安装旋转 × 绕关节系 z */
     });
     applyBase();
   }
@@ -253,8 +276,29 @@
     applyCamera();
   }
 
+  function jointAt(ev) {
+    if (!root) return null;
+    var r = canvas.getBoundingClientRect();
+    ndc.x = ((ev.clientX - r.left) / r.width) * 2 - 1;
+    ndc.y = -((ev.clientY - r.top) / r.height) * 2 + 1;
+    raycaster.setFromCamera(ndc, cam);
+    var hits = raycaster.intersectObjects(root.children, true);
+    for (var i = 0; i < hits.length; i++) {
+      var o = hits[i].object;
+      while (o && !o.userData.jointId) o = o.parent;
+      if (o && o.userData.jointId) return o.userData.jointId;
+    }
+    return null;
+  }
+
   function onPointerDown(ev) {
-    if (ev.button === 0) { drag = "pick"; moved = false; lastX = ev.clientX; lastY = ev.clientY; return; }
+    if (ev.button === 0) {
+      /* 左键：点在关节上=选择；点在空白处拖动=平移 */
+      drag = jointAt(ev) ? "pick" : "pan";
+      moved = false; lastX = ev.clientX; lastY = ev.clientY;
+      if (canvas.setPointerCapture) { try { canvas.setPointerCapture(ev.pointerId); } catch (e) {} }
+      return;
+    }
     if (ev.button === 1 || ev.button === 2) {
       drag = (ev.ctrlKey || ev.shiftKey || ev.button === 2) ? "pan" : "rotate";
       moved = false; lastX = ev.clientX; lastY = ev.clientY;
@@ -354,7 +398,7 @@
     var tip = tipWorld();
     var srcName = baseSource() === "input" ? ("IMU 输入（" + (cfg().baseImuId || "base") + "）")
       : (baseSource() === "manual" ? "手动欧拉角" : "固定（世界水平）");
-    el.textContent = fps + " fps · 基座输入 " + srcName + " · 末端 (" + tip.x.toFixed(2) + ", " + tip.y.toFixed(2) + ", " + tip.z.toFixed(2) + ") m";
+    el.textContent = fps + " fps · 基座输入：" + srcName + " · 末端 (" + tip.x.toFixed(2) + ", " + tip.y.toFixed(2) + ", " + tip.z.toFixed(2) + ") m";
   }
 
   function inputOptions() {
@@ -414,12 +458,6 @@
 
     bar.appendChild(sel([["persp", "透视"], ["ortho", "正交"]], mode, function (v) { setMode(v); }, "投影类型"));
     var sep = document.createElement("span"); sep.className = "tb-sep"; bar.appendChild(sep);
-
-    var show = document.createElement("span");
-    show.className = "v3d-show"; show.id = "v3dBaseShow";
-    show.title = "在左侧『关节与 3D → 基座姿态输入』里修改";
-    bar.appendChild(show);
-    refreshBaseShow();
 
     function toggle(text, on, cb, title) {
       var l = document.createElement("label");
@@ -491,7 +529,7 @@
 
     started = true;
     requestAnimationFrame(frame);
-    APP.log.ok("三维视图就绪：" + joints().length + " 个关节（中键旋转 / 右键或 Ctrl+中键平移 / 滚轮缩放 / 双击适应）");
+    APP.log.ok("三维视图就绪：" + joints().length + " 个关节（左键空白拖平移 / 点关节选中 / 中键旋转 / 右键平移 / 滚轮缩放 / 双击适应）");
     return true;
   };
 
@@ -501,6 +539,15 @@
     var p = new T.Vector3(); g.getWorldPosition(p); p.project(cam);
     var r = canvas.getBoundingClientRect();
     return { x: r.left + (p.x + 1) / 2 * r.width, y: r.top + (1 - p.y) / 2 * r.height };
+  };
+  V.jointFrames = function () {
+    var out = {};
+    Object.keys(nodes).forEach(function (id) {
+      var q = nodes[id].getWorldQuaternion(new T.Quaternion());
+      var z = new T.Vector3(0, 0, 1).applyQuaternion(q);
+      out[id] = [+z.x.toFixed(3), +z.y.toFixed(3), +z.z.toFixed(3)];
+    });
+    return out;
   };
   V.refresh = function () { buildRobot(); refreshBaseShow(); };
   V.refreshBaseShow = refreshBaseShow;

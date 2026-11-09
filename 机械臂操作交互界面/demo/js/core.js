@@ -118,13 +118,14 @@ window.APP = window.APP || {};
       baseImuId: "base",           /* baseSource=input 时，姿态取自哪台 IMU */
       baseEuler: [0, 0, 0],
       joints: [
-        { id: "j1", name: "云台Yaw", parent: "base", type: "revolute", axis: [0, 0, 1],
+        /* URDF 约定：关节系 z = 转轴；frame 是关节系到连杆系的固定旋转 */
+        { id: "j1", name: "云台Yaw", parent: "base", type: "revolute", axis: [0, 0, 1], frame: [0, 0, 0],
           zero: 0, dir: 1, len: 0.10, motorId: 1, shape: { type: "cylinder", r: 0.06, h: 0.12 } },
-        { id: "j2", name: "大臂Pitch", parent: "j1", type: "revolute", axis: [0, 1, 0],
+        { id: "j2", name: "大臂Pitch", parent: "j1", type: "revolute", axis: [0, 0, 1], origin: [-90, 0, 0], frame: [90, 0, 0],
           zero: 0, dir: 1, len: 0.32, motorId: 2, shape: { type: "box", w: 0.09, h: 0.09, d: 0.32 } },
-        { id: "j3", name: "小臂Pitch", parent: "j2", type: "revolute", axis: [0, 1, 0],
+        { id: "j3", name: "小臂Pitch", parent: "j2", type: "revolute", axis: [0, 0, 1], origin: [-90, 0, 0], frame: [90, 0, 0],
           zero: 0, dir: 1, len: 0.30, motorId: 3, shape: { type: "box", w: 0.08, h: 0.08, d: 0.30 } },
-        { id: "j4", name: "手腕Pitch", parent: "j3", type: "revolute", axis: [0, 1, 0],
+        { id: "j4", name: "手腕Pitch", parent: "j3", type: "revolute", axis: [0, 0, 1], origin: [-90, 0, 0], frame: [90, 0, 0],
           zero: 0, dir: 1, len: 0.10, motorId: 4, shape: { type: "box", w: 0.07, h: 0.07, d: 0.10 } }
       ]
     },
