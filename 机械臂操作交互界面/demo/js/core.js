@@ -240,7 +240,7 @@ window.APP = window.APP || {};
                  roll: 0, pitch: 0, yaw: 0, gx: 0, gy: 0, gz: 0,
                  ax: 0, ay: 0, az: 1, temp: 30, phase: Math.random() * 6.283,
                  accSat: false, gyrSat: false, isStatic: true, lost: 0,
-                 get hz() { return this.rateHz || 1000; } };
+                 rateHz: im.rateHz || 1000 };
       });
       this.started = true;
       log.ok("虚拟总线就绪：" + this.motors.length + " 台电机，设备侧全速模拟（不占真实总线）");
@@ -325,6 +325,24 @@ window.APP = window.APP || {};
     normCoord: function (c) {
       var map = { "右-前-上（ENU）": "ENU 世界系（东-北-天）", "右-前-上（NWU）": "NWU 世界系（北-西-天）", "自定义（填 URFR 码）": "自定义 URFR 码（如 024）" };
       return map[c] || c || "ENU 世界系（东-北-天）";
+    },
+    seedDemoImus: function () {
+      var seeded = store.defaults().imus || [];
+      var added = 0;
+      seeded.forEach(function (d) {
+        if (mock.imus.filter(function (x) { return x.id === d.id; }).length) return;
+        mock.imus.push(Object.assign({}, d, { phase: Math.random() * 6.283,
+          roll: 0, pitch: 0, yaw: 0, gx: 0, gy: 0, gz: 0, ax: 0, ay: 0, az: 1, temp: 30,
+          accSat: false, gyrSat: false, isStatic: true, lost: 0 }));
+        store.cfg.imus = store.cfg.imus || [];
+        store.cfg.imus.push(U.clone(d));
+        added++;
+      });
+      store.save();
+      bus.emit("motors-changed");
+      if (added) log.ok("已恢复 " + added + " 台演示 IMU（基座 base / 枪口 muzzle）");
+      else log.info("演示 IMU 已存在，无需恢复");
+      return added;
     },
     scanImu: function () {
       log.info("扫描 USB 串口：枚举 CH340 / CP210x / FTDI …");
