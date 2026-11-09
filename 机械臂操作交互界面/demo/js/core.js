@@ -381,6 +381,33 @@ window.APP = window.APP || {};
         self.moveTo(m.id, m.defaultPosDeg);
       });
     },
+    markRestAll: function () {
+      var self = this, n = 0;
+      this.motors.forEach(function (m) {
+        m.restDeg = m.angle();
+        m.restDegDate = new Date().toISOString().slice(0, 10);
+        m.restStale = false;
+        n++;
+      });
+      log.ok("已把当前姿态记为全部 " + n + " 台电机的上电位置（批量）");
+      bus.emit("motors-changed");
+    },
+    setDefaultAll: function () {
+      var self = this, n = 0;
+      this.motors.forEach(function (m) { m.defaultPosDeg = m.angle(); n++; });
+      log.ok("已把当前姿态设为全部 " + n + " 台电机的默认位置（批量）");
+      bus.emit("motors-changed");
+    },
+    goDefaultAll: function () {
+      if (this.estop) { log.error("急停保持中：已拦截『移动到默认位置』"); return; }
+      var self = this, n = 0;
+      this.motors.forEach(function (m) {
+        if (m.defaultPosDeg == null) return;
+        self.moveTo(m.id, m.defaultPosDeg);
+        n++;
+      });
+      log.info("移动到默认位置：已对 " + n + " 台电机下发 0xA4（批量）");
+    },
     scan: function () {
       var self = this;
       log.info("开始扫描 1~32 号（模拟）…");
