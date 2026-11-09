@@ -113,6 +113,7 @@ window.APP = window.APP || {};
           zero: 0, len: 0.10, motorId: 4, shape: { type: "box", w: 0.07, h: 0.07, d: 0.10 } }
       ]
     },
+    poses: { rest: null, def: null },
     inputs: {
       gamepad: {
         model: "WHEELTEC 多模智控手柄",
@@ -381,32 +382,70 @@ window.APP = window.APP || {};
         self.moveTo(m.id, m.defaultPosDeg);
       });
     },
+    snapshot: function () {
+      var ang = {};
+      this.motors.forEach(function (m) { ang[m.id] = m.angle(); });
+      var d = new Date();
+      function p(n) { return String(n).length < 2 ? "0" + n : String(n); }
+      return {
+        date: d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " +
+              p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()),
+        angles: ang
+      };
+    },
+    poseText: function (snap) {
+      if (!snap) return "未记录";
+      var self = this;
+      return snap.date + " · " + this.motors.map(function (m) {
+        var v = snap.angles[m.id];
+        return "#" + m.id + " " + (v == null ? "—" : U.fmt(v, 1) + "°");
+      }).join(" ");
+    },
+    poses: function () { return store.cfg.poses || {}; },
     markRestAll: function () {
-      var self = this, n = 0;
+      var snap = this.snapshot();
+      store.cfg.poses = store.cfg.poses || {};
+      store.cfg.poses.rest = snap;
+      store.save();
       this.motors.forEach(function (m) {
-        m.restDeg = m.angle();
-        m.restDegDate = new Date().toISOString().slice(0, 10);
+        m.restDeg = snap.angles[m.id];
+        m.restDegDate = snap.date.slice(0, 10);
         m.restStale = false;
-        n++;
       });
-      log.ok("已把当前姿态记为全部 " + n + " 台电机的上电位置（批量）");
+      log.ok("已记录整机上电位置（一组关节角，" + this.motors.length + " 个）：" + snap.date);
       bus.emit("motors-changed");
+      bus.emit("pose-changed");
     },
     setDefaultAll: function () {
-      var self = this, n = 0;
-      this.motors.forEach(function (m) { m.defaultPosDeg = m.angle(); n++; });
-      log.ok("已把当前姿态设为全部 " + n + " 台电机的默认位置（批量）");
+      var snap = this.snapshot();
+      store.cfg.poses = store.cfg.poses || {};
+      store.cfg.poses.def = snap;
+      store.save();
+      this.motors.forEach(function (m) { m.defaultPosDeg = snap.angles[m.id]; });
+      log.ok("已设为整机默认位置（一组关节角，" + this.motors.length + " 个）：" + snap.date);
       bus.emit("motors-changed");
+      bus.emit("pose-changed");
     },
     goDefaultAll: function () {
-      if (this.estop) { log.error("急停保持中：已拦截『移动到默认位置』"); return; }
+      if (this.estop) { log.error("急停保持中：已拦截『回默认位置』"); return; }
+      var snap = (store.cfg.poses || {}).def;
       var self = this, n = 0;
-      this.motors.forEach(function (m) {
-        if (m.defaultPosDeg == null) return;
-        self.moveTo(m.id, m.defaultPosDeg);
-        n++;
-      });
-      log.info("移动到默认位置：已对 " + n + " 台电机下发 0xA4（批量）");
+      if (snap) {
+        this.motors.forEach(function (m) {
+          var v = snap.angles[m.id];
+          if (v == null) return;
+          self.moveTo(m.id, v);
+          n++;
+        });
+        log.info("回默认位置：按 " + snap.date + " 记录的整机组关节角下发，共 " + n + " 台");
+      } else {
+        this.motors.forEach(function (m) {
+          if (m.defaultPosDeg == null) return;
+          self.moveTo(m.id, m.defaultPosDeg);
+          n++;
+        });
+        log.warn("还没有整机默认位置快照，按各电机 defaultPosDeg 下发，共 " + n + " 台");
+      }
     },
     scan: function () {
       var self = this;
