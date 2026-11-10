@@ -43,7 +43,7 @@ LINUX_AXIS_TO_BROWSER = {v: k for k, v in BROWSER_AXIS_TO_LINUX.items()}
 
 DEFAULT_MAP = {
     "jog": {"stepDeg": 0.5, "rateHz": 30, "fastMul": 5},
-    "gamepad": {"enabled": True, "deadzone": 0.28},
+    "gamepad": {"enabled": True, "deadzone": 0.35},
     "triggers": {"nextMotor": "click", "prevMotor": "click",
                  "estopToggle": "double", "stopDisable": "double", "goDefault": "click"},
     "map": {"gamepad": {
@@ -152,6 +152,8 @@ class GamepadNode(Node):
         self.jog_last = 0.0
         self.fast = False
         self.axis_prev = {}
+        self.axis_down = {}
+        self.last_switch = 0.0
         self.stop_queue = []
         self.home_queue = []
         self.reload_at = time.monotonic()
@@ -178,6 +180,7 @@ class GamepadNode(Node):
         if m and m != self.map_mtime:
             self.map_mtime = m
             self.map_cfg = load_map()
+            print("[info] 映射已重载: deadzone=%.2f" % self._deadzone(), flush=True)
             print("[ok] 映射文件已更新", flush=True)
 
     def _on_state(self, msg):
@@ -193,7 +196,7 @@ class GamepadNode(Node):
         return self.map_cfg.get("map", {}).get("gamepad", {}) if isinstance(self.map_cfg, dict) else {}
 
     def _deadzone(self):
-        return float(self.map_cfg.get("gamepad", {}).get("deadzone", 0.28))
+        return float(self.map_cfg.get("gamepad", {}).get("deadzone", 0.35))
 
     def _binding(self, action):
         return self._cfg().get(action)
@@ -210,7 +213,19 @@ class GamepadNode(Node):
             if idx is None:
                 return False
             val = float(self.js.axes.get(idx, 0.0))
-            return val * (1 if int(b.get("dir", 1)) >= 0 else -1) > self._deadzone()
+            sign = 1.0 if int(b.get("dir", 1)) >= 0 else -1.0
+            v = val * sign
+            dz = self._deadzone()
+            prev = bool(self.axis_down.get(action, False))
+            # 回差：推过 dz 才算按下，退回 dz 的 60% 才算松开；避免摇杆在门槛附近抖成连发
+            if v > dz:
+                down = True
+            elif v < dz * 0.6:
+                down = False
+            else:
+                down = prev
+            self.axis_down[action] = down
+            return down
         return False
 
     def _edge(self, action, now):
@@ -302,6 +317,12 @@ class GamepadNode(Node):
         self.pub_event.publish(msg)
 
     def _fire(self, action):
+        # 遥控不需要高控制频率：切电机加 180ms 冷却，避免摇杆/按键抖动连续跳台
+        if action in ("nextMotor", "prevMotor"):
+            now = time.monotonic()
+            if now - self.last_switch < 0.18:
+                return
+            self.last_switch = now
         if self.estop and action != "estopToggle":
             print("[warn] 本地急停锁存中，忽略 %s" % action, flush=True)
             return

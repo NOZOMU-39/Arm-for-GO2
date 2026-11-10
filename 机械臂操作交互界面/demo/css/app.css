@@ -281,8 +281,10 @@ body.col-chart #chartPanel{overflow:hidden}
 .inp-chip input{margin:0;width:12px;height:12px}
 .inp-cols{display:flex;flex-direction:column;gap:10px;align-items:stretch}
 .inp-left{min-width:0}
-.inp-right{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;align-items:start}
+.inp-right{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px;align-items:start}
 .inp-right .inp-btns{grid-column:1 / -1}
+.inp-right .inp-card{margin-bottom:0}
+.inp-card.wide{grid-column:1 / -1}
 .inp-grid{display:flex;flex-direction:column;gap:2px}
 .inp-hrow,.inp-row{display:grid;grid-template-columns:minmax(0,1fr) 76px 76px 92px;gap:5px;align-items:center}
 .inp-hrow{font-size:11px;color:#7f95aa;padding:0 2px 4px;border-bottom:1px solid #1d2a37}
