@@ -252,7 +252,7 @@
     var fps = mock.framesPerSec, budget = Number(cfg.rates.busBudgetFps) || 200;
     var cls = fps > budget ? "err" : (fps > budget * 0.8 ? "warn" : "");
     var rows = isReal ? [
-      row("Jetson 轮询", ro("20 ms/轮 · 约 45.5 样本/s/台")),
+      row("Jetson 轮询", ro("20 ms/轮 · 轮询约 45.5/s/台，状态回传 30 Hz/台")),
       row("CAN 负载", ro("约 550 帧/秒（4 台 × 3 帧）")),
       row("IMU 采集", devHz),
       row("IMU 传输", ro("50 Hz/路（Jetson 网关抽帧）")),

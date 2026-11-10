@@ -51,7 +51,7 @@ POLL_CMDS = (0x9A, 0x9C, 0x92)
 # 在线超时窗(秒): 与情报"CAN 反馈超时 2s 自动软急停"看门狗一致
 OFFLINE_AFTER = 2.0
 # 状态发布周期(Hz)
-STATE_HZ = 10.0
+STATE_HZ = 30.0   # /arm/motor_states 发布率；10 Hz 时三维/角度显示明显一卡一卡（2026-11-11 用户反馈）
 STATUS_HZ = 1.0
 
 

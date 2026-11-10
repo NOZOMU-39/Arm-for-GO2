@@ -44,7 +44,7 @@ LINUX_BUTTON_TO_BROWSER = {v: k for k, v in BROWSER_BUTTON_TO_LINUX.items()}
 LINUX_AXIS_TO_BROWSER = {v: k for k, v in BROWSER_AXIS_TO_LINUX.items()}
 
 DEFAULT_MAP = {
-    "jog": {"stepDeg": 0.5, "rateHz": 30, "fastMul": 5},
+    "jog": {"stepDeg": 0.5, "rateHz": 10, "fastMul": 5},
     "gamepad": {"enabled": True, "deadzone": 0.35},
     "triggers": {"nextMotor": "click", "prevMotor": "click",
                  "estopToggle": "double", "stopDisable": "double", "goDefault": "click"},
@@ -548,7 +548,7 @@ class GamepadNode(Node):
             ax = float(self.js.axes.get(1, 0.0))
             self._event("点动 #%d %s" % (self.jog_id, "正转" if wanted > 0 else "反转"), motor_id=self.jog_id, action="jog")
             print("[info] 点动开始 #%d %s（axis1=%+.2f）" % (self.jog_id, "正转" if wanted > 0 else "反转", ax), flush=True)
-        rate = float((self.map_cfg.get("jog") or {}).get("rateHz", 30) or 30)
+        rate = float((self.map_cfg.get("jog") or {}).get("rateHz", 10) or 10)
         rate = max(5.0, min(50.0, rate))
         if now - self.jog_last >= 1.0 / rate:
             self.jog_last = now
