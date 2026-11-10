@@ -14,7 +14,8 @@
     Minus: "减号", Equal: "等号", BracketLeft: "左方括号", BracketRight: "右方括号", Semicolon: "分号", Quote: "引号",
     Comma: "逗号", Period: "句号", Slash: "斜杠", Backquote: "反引号"
   };
-  var PAD_BTN = ["A（下）", "B（右）", "X（左）", "Y（上）", "LB（左肩）", "RB（右肩）", "LT（左扳机）", "RT（右扳机）", "Back（视图）", "Start（菜单）", "LS（左摇杆按）", "RS（右摇杆按）", "十字上", "十字下", "十字左", "十字右", "Home"];
+  /* 列头已经写了「手柄」，键帽只给按键名，不加括号里的位置说明 */
+  var PAD_BTN = ["A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start", "LS", "RS", "十字上", "十字下", "十字左", "十字右", "Home"];
   var PAD_AXIS = ["LX", "LY", "RX", "RY", "LT", "RT"];
 
   var pressedKeys = {};
@@ -23,6 +24,7 @@
   var padState = { connected: false, id: "", buttons: [], axes: [] };
   var activeSet = {};
   var edgeSeen = {};
+  var lastPress = {};
   var jogAcc = {};
   var jogLogged = {};
   var rafId = null;
@@ -40,9 +42,9 @@
     list.push({ id: "fast", label: "加速", desc: "按住时步长乘倍率", group: "动作" });
     list.push({ id: "nextMotor", label: "切换↑", desc: "当前电机换下一台", group: "动作" });
     list.push({ id: "prevMotor", label: "切换↓", desc: "当前电机换上一台", group: "动作" });
-    list.push({ id: "estop", label: "急停", desc: "锁住电机保持位置", group: "动作" });
-    list.push({ id: "estopReset", label: "解除", desc: "解除急停锁", group: "动作" });
-    list.push({ id: "stopAll", label: "全停", desc: "所有电机停止", group: "动作" });
+    list.push({ id: "estopToggle", label: "紧急停止(保持)/解除停止", desc: "短按双击切换：双击进入保持停止，再双击解除（其它安全锁导致的保持也一并解除）", group: "动作" });
+    list.push({ id: "stopDisable", label: "停止(失能)", desc: "短按双击：全部电机失能", group: "动作" });
+    list.push({ id: "goDefault", label: "回到默认位置", desc: "按电机编号从后往前依次回到默认位置", group: "动作" });
     return list;
   }
   function actionById(id) { return actions().filter(function (a) { return a.id === id; })[0]; }
@@ -50,15 +52,17 @@
   /* ---------- 默认映射 ---------- */
   function defaultMap() {
     return {
-      keyboard: { "jog:+": "KeyE", "jog:-": "KeyQ", fast: "ShiftLeft", estop: "Space", estopReset: "KeyX", stopAll: "KeyC", nextMotor: "KeyN", prevMotor: "KeyB" },
+      keyboard: { "jog:+": "KeyE", "jog:-": "KeyQ", fast: "ShiftLeft", nextMotor: "KeyN", prevMotor: "KeyB", estopToggle: "Space", stopDisable: "KeyC", goDefault: "KeyR" },
+      /* 手柄默认：左摇杆上下=点动，左右=换电机；A=加速，Start=急停，Back=失能，Y=回默认位置 */
       gamepad: {
-        "jog:+": { type: "button", index: 0, dir: 1 },
-        "jog:-": { type: "button", index: 1, dir: 1 },
-        fast: { type: "button", index: 10, dir: 1 },
-        estop: { type: "button", index: 9, dir: 1 },
-        estopReset: { type: "button", index: 8, dir: 1 },
-        nextMotor: { type: "button", index: 5, dir: 1 },
-        prevMotor: { type: "button", index: 4, dir: 1 }
+        "jog:+": { type: "axis", index: 1, dir: -1 },
+        "jog:-": { type: "axis", index: 1, dir: 1 },
+        fast: { type: "button", index: 0, dir: 1 },
+        nextMotor: { type: "axis", index: 0, dir: 1 },
+        prevMotor: { type: "axis", index: 0, dir: -1 },
+        estopToggle: { type: "button", index: 9, dir: 1 },
+        stopDisable: { type: "button", index: 8, dir: 1 },
+        goDefault: { type: "button", index: 3, dir: 1 }
       },
       mouse: {}
     };
@@ -69,6 +73,8 @@
     var bad = !c.map || !c.map.keyboard || !c.map.gamepad || !c.map.mouse;
     /* 旧版按电机逐条绑定的映射（键名 jog:1:+）不再适用：换电机 + 正反通用动作 */
     if (!bad && !c.map.keyboard["jog:+"]) bad = true;
+    /* 语义变过：旧版急停/解除/全停 → 现在合并成双击切换；见到旧键名就换新默认表 */
+    if (!bad && (!c.map.keyboard.estopToggle || c.map.keyboard.estop || c.map.keyboard.stopAll || !c.map.keyboard.goDefault)) bad = true;
     if (bad) { c.map = defaultMap(); store.save(); }
     return c.map;
   }
@@ -89,7 +95,11 @@
   function padLabel(b) {
     if (!b) return "未绑定";
     if (b.type === "button") return padBtnName(b.index);
-    return padAxisName(b.index) + (b.dir < 0 ? " −" : " +");
+    var glyph;
+    if (b.index === 0 || b.index === 2) glyph = b.dir < 0 ? "←" : "→";
+    else if (b.index === 1 || b.index === 3) glyph = b.dir < 0 ? "↑" : "↓";
+    else glyph = b.dir < 0 ? "−" : "+";
+    return padAxisName(b.index) + glyph;
   }
   function mouseLabel(b) { return b == null ? "未绑定" : ("鼠标 " + ({ 1: "中键", 3: "侧键 1", 4: "侧键 2" }[b] || ("按钮" + b))); }
   function bindingText(actionId) {
@@ -163,6 +173,7 @@
     if (isTyping(e)) return;
     pressedKeys[e.code] = true;
     if (e.code === "Space") e.preventDefault();
+    if (!e.repeat) edgeFromInput("keyboard", e.code);
   }, true);
   window.addEventListener("keyup", function (e) { delete pressedKeys[e.code]; }, true);
   window.addEventListener("blur", function () { pressedKeys = {}; pressedMouse = {}; });
@@ -176,7 +187,7 @@
       cancelCapture();
       return;
     }
-    if (e.button === 1 || e.button === 3 || e.button === 4) pressedMouse[e.button] = true;
+    if (e.button === 1 || e.button === 3 || e.button === 4) { pressedMouse[e.button] = true; edgeFromInput("mouse", e.button); }
   }, true);
   window.addEventListener("mouseup", function (e) { delete pressedMouse[e.button]; }, true);
 
@@ -243,14 +254,40 @@
     APP.ui.renderSidebar(); APP.ui.renderContext();
     log.info("输入映射选中电机：#" + ms[idx].id + " " + ms[idx].name);
   }
-  function fireEdge(a) {
-    if (a === "estop" && !mock.estop) mock.setEstop(true);
-    else if (a === "estopReset" && mock.estop) mock.setEstop(false);
-    else if (a === "stopAll") {
-      mock.motors.forEach(function (m) { mock.stop(m.id); });
-      log.warn("全部停止（输入映射触发）");
+  /* 某个设备上的某个输入触发了哪些动作（一个输入可能被绑到多个动作） */
+  function actionsForInput(dev, value) {
+    var m = ensureMap(), map = m[dev] || {}, out = [];
+    Object.keys(map).forEach(function (a) {
+      var b = map[a];
+      if (dev === "keyboard" && b === value) out.push(a);
+      else if (dev === "mouse" && b === value) out.push(a);
+    });
+    return out;
+  }
+  function pressAction(a, dev) {
+    if (a === "estopToggle" || a === "stopDisable") {
+      var key = dev + ":" + a, now = performance.now();
+      if (lastPress[key] && now - lastPress[key] <= 420) { lastPress[key] = 0; fireEdge(a); }
+      else lastPress[key] = now;
+    } else {
+      fireEdge(a);
     }
-    else if (a === "nextMotor") cycleMotor(1);
+  }
+  function edgeFromInput(dev, value) {
+    actionsForInput(dev, value).forEach(function (a) { pressAction(a, dev); });
+  }
+
+  function fireEdge(a) {
+    if (a === "estopToggle") {
+      var on = !mock.estop;
+      mock.setEstop(on);
+      log.warn(on ? "紧急停止（保持）：输入映射双击触发" : "解除停止：输入映射双击解除");
+    } else if (a === "stopDisable") {
+      mock.motors.forEach(function (m) { mock.disable(m.id); });
+      log.warn("停止（失能）：输入映射双击触发，全部电机已失能");
+    } else if (a === "goDefault") {
+      mock.goDefaultAllSeq(200);
+    } else if (a === "nextMotor") cycleMotor(1);
     else if (a === "prevMotor") cycleMotor(-1);
   }
 
@@ -262,9 +299,11 @@
     lastT = t;
     var pad = pollPad();
     var act = computeActive(pad);
-    var edges = ["estop", "estopReset", "stopAll", "nextMotor", "prevMotor"];
-    edges.forEach(function (a) {
-      if (act[a] && !edgeSeen[a]) { edgeSeen[a] = true; fireEdge(a); }
+    /* 手柄没有事件可听，只能在这里判边沿；键盘与鼠标在按下事件里已经处理过 */
+    var padMap = ensureMap().gamepad || {};
+    ["nextMotor", "prevMotor", "goDefault", "estopToggle", "stopDisable"].forEach(function (a) {
+      if (!padMap[a]) return;
+      if (act[a] && !edgeSeen[a]) { edgeSeen[a] = true; pressAction(a, "gamepad"); }
       if (!act[a] && edgeSeen[a]) delete edgeSeen[a];
     });
     activeSet = act;
@@ -449,7 +488,7 @@
     mouseLabel: mouseLabel,
     padState: function () { return padState; },
     active: function () { return activeSet; },
-    state: function () { return { pad: padState, active: Object.keys(activeSet), capture: capturing, map: ensureMap(), jog: cfg().jog }; },
+    state: function () { return { pad: padState, active: Object.keys(activeSet), capture: capturing, map: ensureMap(), jog: cfg().jog, edgeSeen: JSON.parse(JSON.stringify(edgeSeen)), lastPress: JSON.parse(JSON.stringify(lastPress)), t: performance.now() }; },
     snapshotMap: snapshotMap,
     syncPush: pushMap,
     syncSchedule: schedulePush,
@@ -464,6 +503,8 @@
       return true;
     },
     computeActive: function () { return computeActive(pollPad()); },
+    fire: function (actionId) { var a = actionById(actionId); if (a) fireEdge(actionId); return !!a; },
+    doubleMs: 420,
     testPress: function (actionId, on) {
       if (on) activeSet[actionId] = true; else delete activeSet[actionId];
       return Object.keys(activeSet);

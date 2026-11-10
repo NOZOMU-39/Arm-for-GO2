@@ -279,13 +279,16 @@ body.col-chart #chartPanel{overflow:hidden}
 .inp-chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#9fb3c8;border:1px solid #243444;border-radius:20px;padding:3px 10px;cursor:pointer;background:#0f1720}
 .inp-chip.on{color:#dff1ff;border-color:#2f6f9a;background:#132434}
 .inp-chip input{margin:0;width:12px;height:12px}
-.inp-cols{display:grid;grid-template-columns:minmax(0,1fr) 230px;gap:10px;align-items:start}
+.inp-cols{display:flex;flex-direction:column;gap:10px;align-items:stretch}
+.inp-left{min-width:0}
+.inp-right{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;align-items:start}
+.inp-right .inp-btns{grid-column:1 / -1}
 .inp-grid{display:flex;flex-direction:column;gap:2px}
-.inp-hrow,.inp-row{display:grid;grid-template-columns:minmax(0,1fr) 88px 88px 88px;gap:5px;align-items:center}
+.inp-hrow,.inp-row{display:grid;grid-template-columns:minmax(0,1fr) 68px 68px 68px;gap:5px;align-items:center}
 .inp-hrow{font-size:11px;color:#7f95aa;padding:0 2px 4px;border-bottom:1px solid #1d2a37}
 .inp-hcell{text-align:center}
 .inp-group{margin:8px 0 2px;font-size:11px;color:#7f95aa;letter-spacing:.5px}
-.inp-act{font-size:12px;color:#cfe3f5;padding:2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.inp-act{font-size:12px;color:#cfe3f5;padding:2px 0;min-width:0}
 .kcap{background:#1b2530;border:1px solid #2c3d50;border-bottom-width:2px;border-radius:5px;padding:3px 4px;font-size:11px;color:#dbe9f6;cursor:pointer;text-align:center;min-height:22px;transition:background .12s}
 .kcap:hover{background:#22303f}
 .kcap.empty{color:#6c8095;font-style:italic}
@@ -301,7 +304,7 @@ body.col-chart #chartPanel{overflow:hidden}
 .inp-warnline{color:#e08a8a;font-size:11px;line-height:1.4}
 .inp-btns{margin-top:2px}
 
-.inp-actname{font-size:12px;color:#dcebf8;line-height:1.25}
+.inp-actname{font-size:12px;color:#dcebf8;line-height:1.25;white-space:normal;overflow-wrap:anywhere}
 .inp-actdesc{font-size:10px;color:#6f8296;line-height:1.3;margin-top:1px}
 .inp-note{white-space:pre-line}
 
