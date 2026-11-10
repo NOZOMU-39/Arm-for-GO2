@@ -1163,10 +1163,12 @@
       z.onclick = function () { mock.setZero(m.id, parseFloat(x.value)); UI.renderContext(); };
       var c3 = U.el("div", "card");
       c3.appendChild(U.el("h4", null, "标定（把当前位置定义为所填角度）"));
-      c3.appendChild(row("当前读数 °", (function () { var d = U.el("div", "v", U.fmt(now, 2) + "°"); return d; })()));
+      var calNow = U.el("div", "v", U.fmt(now, 2) + "°");
+      calNow.id = "cal_now";
+      c3.appendChild(row("当前读数 °", calNow));
       c3.appendChild(row("设为角度 °", x));
       var b3 = U.el("div", "btnrow"); b3.appendChild(z); c3.appendChild(b3);
-      c3.appendChild(U.el("div", "hint", "填 0 就是设零；填其它角度就是偏移标定。会改写该电机的零位参数（V3 的 E0 / V4 的 E4）。"));
+      c3.appendChild(U.el("div", "hint", "填 0 就是设零；填其它角度就是偏移标定。会改写该电机的零点标定。"));
       host.appendChild(c3);
       var c4 = U.el("div", "card");
       c4.appendChild(U.el("h4", null, "整机位置快照（顶栏三个按钮记录）"));
@@ -1210,6 +1212,7 @@
       set("live_alarm", m.alarm || "无");
       set("live_rest", m.restDeg == null ? "未标定" : U.fmt(m.restDeg, 2) + "°（" + (m.restDegDate || "") + "）");
       set("live_def", m.defaultPosDeg == null ? "—" : U.fmt(m.defaultPosDeg, 2) + "°");
+      set("cal_now", U.fmt(m.angle(), 2) + "°");
       var ps = mock.poses();
       set("live_rest_snap", mock.poseText(ps.rest));
       set("live_def_snap", mock.poseText(ps.def));
