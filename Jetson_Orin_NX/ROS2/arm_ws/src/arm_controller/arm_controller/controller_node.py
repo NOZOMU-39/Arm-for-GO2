@@ -55,6 +55,25 @@ def _num_key(x) -> float | None:
     return None if x != x else x
 
 
+def _sleep_gap(sec: float):
+    """短间隔精确等待: >=2ms 用 sleep, 更短用自旋(1ms 以下 sleep 精度不够)。"""
+    if sec <= 0:
+        return
+    if sec >= 0.002:
+        time.sleep(sec)
+        return
+    end = time.perf_counter() + sec
+    while time.perf_counter() < end:
+        pass
+
+
+def _interleaved_global_gap_ms(same_motor_gap_ms: float, n_motors: int) -> float:
+    """交错调度的全局帧间隔 = 同台间隔 / 电机数; 保证同台 >= same_motor_gap_ms。"""
+    if n_motors <= 0:
+        return 0.0
+    return max(same_motor_gap_ms, 0.0) / n_motors
+
+
 def _frame_interval(period_ms: float, n_motors: int, n_cmds: int = len(POLL_CMDS),
                     min_gap_ms: float = 5.0) -> float:
     """帧间隔(ms) = 周期 × 0.8 ÷ 每轮帧数, 下限 min_gap_ms(默认 5ms)。
@@ -76,6 +95,9 @@ class ArmControllerNode(Node):
         self.declare_parameter("poll_enable", True)
         # 帧间隔下限(ms); 2026-11-10 只读实测 4 台×3 帧在 2.2ms 间隔下零丢包, 默认仍保守留 5ms
         self.declare_parameter("frame_gap_min_ms", 5.0)
+        # 调度: serial=逐台连发3条(旧行为); interleaved=跨电机交错, 同台命令间隔由 same_motor_gap_ms 控制
+        self.declare_parameter("schedule", "serial")
+        self.declare_parameter("same_motor_gap_ms", 2.0)
         # 只读模式: true 时只发查询帧(9A/9C/92), 不发 0x81 停止、不放行任何 JointCmd
         self.declare_parameter("read_only", False)
         self._read_only = bool(self.get_parameter("read_only").value)
@@ -126,28 +148,55 @@ class ArmControllerNode(Node):
             self._poll_thread.start()
         self.create_timer(1.0 / STATE_HZ, self._publish_states)
         self.create_timer(1.0 / STATUS_HZ, self._publish_status)
-        self.get_logger().info(
-            f"轮询周期 {self.get_parameter('poll_interval_ms').value}ms, "
-            f"帧间隔 {_frame_interval(self.get_parameter('poll_interval_ms').value, len(self.motors), min_gap_ms=float(self.get_parameter('frame_gap_min_ms').value)):.1f}ms")
+        _sched = str(self.get_parameter("schedule").value)
+        if _sched == "interleaved":
+            _n = max(len(self.motors), 1)
+            _same = float(self.get_parameter("same_motor_gap_ms").value)
+            self.get_logger().info(
+                f"轮询周期 {self.get_parameter('poll_interval_ms').value}ms, 调度 interleaved, "
+                f"同台间隔 {_same:.2f}ms -> 全局 {_interleaved_global_gap_ms(_same, _n):.2f}ms")
+        else:
+            self.get_logger().info(
+                f"轮询周期 {self.get_parameter('poll_interval_ms').value}ms, "
+                f"帧间隔 {_frame_interval(self.get_parameter('poll_interval_ms').value, len(self.motors), min_gap_ms=float(self.get_parameter('frame_gap_min_ms').value)):.1f}ms")
 
     # ---------------- 轮询线程 ----------------
     def _poll_loop(self):
         period_ms = float(self.get_parameter("poll_interval_ms").value)
+        schedule = str(self.get_parameter("schedule").value)
+        same_gap_ms = float(self.get_parameter("same_motor_gap_ms").value)
         while not self._stop.is_set():
             if self._poll_paused:
                 self._stop.wait(0.2)
                 continue
-            interval = _frame_interval(period_ms, len(self.motors),
-                                       min_gap_ms=float(self.get_parameter("frame_gap_min_ms").value))
             t0 = time.monotonic()
-            for m in list(self.motors):
-                if self._stop.is_set():
-                    return
+            if schedule == "interleaved":
+                # 跨电机交错: 每条命令后隔 全局间隔, 同台间隔 = 全局 × 电机数
+                n = max(len(self.motors), 1)
+                gap = _interleaved_global_gap_ms(same_gap_ms, n) / 1000.0
+                paused = False
                 for cmd in POLL_CMDS:
-                    if self._poll_paused:
+                    if self._stop.is_set():
+                        return
+                    for m in list(self.motors):
+                        if self._poll_paused:
+                            paused = True
+                            break
+                        self._send(m["id"], bytes([cmd, 0, 0, 0, 0, 0, 0, 0]), silent=True)
+                        _sleep_gap(gap)
+                    if paused:
                         break
-                    self._send(m["id"], bytes([cmd, 0, 0, 0, 0, 0, 0, 0]), silent=True)
-                    time.sleep(interval / 1000.0)
+            else:
+                interval = _frame_interval(period_ms, len(self.motors),
+                                           min_gap_ms=float(self.get_parameter("frame_gap_min_ms").value))
+                for m in list(self.motors):
+                    if self._stop.is_set():
+                        return
+                    for cmd in POLL_CMDS:
+                        if self._poll_paused:
+                            break
+                        self._send(m["id"], bytes([cmd, 0, 0, 0, 0, 0, 0, 0]), silent=True)
+                        time.sleep(interval / 1000.0)
             el = time.monotonic() - t0
             if el < period_ms / 1000.0:
                 self._stop.wait((period_ms / 1000.0) - el)
