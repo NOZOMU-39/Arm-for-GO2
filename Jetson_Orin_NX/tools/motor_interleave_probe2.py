@@ -38,6 +38,8 @@ def main():
     ap.add_argument("--duration", type=float, default=5.0)
     ap.add_argument("--round-period-ms", type=float, default=0.0,
                     help="每轮结束后的最小周期(ms); 0=连续不等, 20=50Hz/台")
+    ap.add_argument("--ctrl-frames", type=int, default=0,
+                    help="每台每轮插入的占位控制帧数(只用 0x300+id 哑帧，不碰电机)")
     ap.add_argument("--dev", default="/dev/pcanusb32")
     args = ap.parse_args()
     sys.setswitchinterval(0.0005)
@@ -47,6 +49,8 @@ def main():
     c.open()
     rx = collections.Counter()
     sent = collections.Counter()
+    send_times = {}
+    lat = collections.defaultdict(list)
     stop = threading.Event()
 
     def recv_loop():
@@ -55,6 +59,12 @@ def main():
             if got:
                 cid, data = got
                 if data and data[0] in CMDS:
+                    now = time.perf_counter()
+                    mid = cid - 0x140 if 0x141 <= cid <= 0x144 else (cid - 0x240 if 0x241 <= cid <= 0x244 else None)
+                    key = (mid, data[0])
+                    t0 = send_times.get(key)
+                    if t0 is not None:
+                        lat[mid].append((now - t0) * 1000.0)
                     rx[(cid & 0x1FFFFFFF, data[0])] += 1
 
     th = threading.Thread(target=recv_loop, daemon=True)
@@ -66,8 +76,14 @@ def main():
     try:
         while time.perf_counter() < t_end:
             round_start = time.perf_counter()
+            for _ in range(args.ctrl_frames):
+                for mid in ids:
+                    c.send(0x300 + mid, b"\x00" * 8)
+                    t += gap
+                    spin_until(t)
             for cmd in CMDS:
                 for mid in ids:
+                    send_times[(mid, cmd)] = time.perf_counter()
                     c.send(0x140 + mid, bytes([cmd, 0, 0, 0, 0, 0, 0, 0]))
                     sent[mid] += 1
                     now = time.perf_counter()
@@ -87,7 +103,7 @@ def main():
         th.join(timeout=1.0)
         c.close()
     dur = time.perf_counter() - t_start
-    print(f"scenario={args.scenario} ids={ids} gap={args.gap_ms}ms duration={dur:.2f}s rounds={rounds} ({rounds/dur:.1f}/s)")
+    print(f"scenario={args.scenario} ids={ids} gap={args.gap_ms}ms ctrl={args.ctrl_frames}/motor duration={dur:.2f}s rounds={rounds} ({rounds/dur:.1f}/s)")
     def motor_of(cid):
         if 0x141 <= cid <= 0x144:
             return cid - 0x140
@@ -99,6 +115,9 @@ def main():
         n = sum(v for (cid, _), v in rx.items() if motor_of(cid) == mid)
         exp = sent[mid]
         print(f"id{mid}: sent={exp} rx={n} loss={100.0*(exp-n)/exp if exp else 0:.2f}%")
+        if lat[mid]:
+            a = sorted(lat[mid])
+            print(f"  latency ms: mean={sum(a)/len(a):.3f} p95={a[int(len(a)*0.95)-1]:.3f} max={a[-1]:.3f} n={len(a)}")
     for cid in sorted({cid for cid, _ in rx}):
         print("rx", hex(cid), {cmd: rx[(cid, cmd)] for cmd in CMDS if (cid, cmd) in rx})
 
