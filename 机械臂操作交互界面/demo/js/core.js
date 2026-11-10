@@ -145,20 +145,16 @@ window.APP = window.APP || {};
     inputs: {
       gamepad: {
         model: "WHEELTEC 多模智控手柄",
-        link: "2.4G 接收器 / Type-C 有线",
-        axes: { throttle: 1, steer: 0, lt: 2, rt: 5 },
-        buttons: { unlock: 4, left: 5, right: 4, accel: 9, decel: 8, vibe: 6 },
-        enabled: false
+        link: "2.4G 接收器 / Type-C 有线（插 Jetson 即 /dev/input/js0）",
+        deadzone: 0.15,
+        enabled: true
       },
-      /* P4：键盘方向键点动（多电机）——先占位，做成每关节一对步进键 */
-      keyboard: {
-        enabled: false,
-        stepDeg: 1,
-        fastStepDeg: 5,
-        repeatDelayMs: 350,
-        repeatRateMs: 60,
-        map: {}
-      },
+      keyboard: { enabled: true },
+      mouse: { enabled: true },
+      /* 按住连续点动：频率 × 步长 = 速度；加速键乘 fastMul */
+      jog: { rateHz: 30, stepDeg: 0.5, fastMul: 5 },
+      /* 动作 → 绑定的映射表，首次运行由 js/input.js 按电机列表生成默认值 */
+      map: null
     }
   };
 

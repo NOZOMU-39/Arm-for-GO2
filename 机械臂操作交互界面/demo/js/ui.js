@@ -375,12 +375,13 @@
       appearanceBox()
     ], true));
 
-    var gp = cfg.inputs.gamepad;
-    host.appendChild(section("输入映射", gp.enabled ? "已启用" : "未启用", [
-      hint("手柄：" + gp.model), hint("连接：" + gp.link),
-      hint("键盘方向键点动（多电机）＝ P4 必做项：每个关节一对步进键，按住连续走、Shift 加速；实现时与手柄共用同一张映射表。"),
-      hint("P4 做实装：独立控制器设置页，映射表存 JSON。")
-    ], false));
+    var inDevs = [];
+    if (cfg.inputs.keyboard.enabled !== false) inDevs.push("键盘");
+    if (cfg.inputs.gamepad.enabled !== false) inDevs.push("手柄");
+    if (cfg.inputs.mouse.enabled !== false) inDevs.push("鼠标");
+    host.appendChild(section("输入映射", inDevs.length ? inDevs.join(" · ") : "全部停用", [
+      (APP.inputUI ? APP.inputUI.panel() : hint("输入模块未加载"))
+    ], cfg.inputs.keyboard.enabled !== false));
   };
 
   function kvRow(label, valueId) {
