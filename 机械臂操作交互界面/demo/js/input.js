@@ -566,6 +566,7 @@
     active: function () { return activeSet; },
     state: function () { return { pad: padState, active: Object.keys(activeSet), capture: capturing, map: ensureMap(), jog: cfg().jog, edgeSeen: JSON.parse(JSON.stringify(edgeSeen)), lastPress: JSON.parse(JSON.stringify(lastPress)), t: performance.now() }; },
     snapshotMap: snapshotMap,
+    syncLive: syncLive,
     syncPush: pushMap,
     syncSchedule: schedulePush,
     syncState: function () { return syncState; },

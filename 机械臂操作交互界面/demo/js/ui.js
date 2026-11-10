@@ -388,6 +388,8 @@
     host.appendChild(section("输入映射", inDevs.length ? inDevs.join(" · ") : "全部停用", [
       (APP.inputUI ? APP.inputUI.panel() : hint("输入模块未加载"))
     ], kbOn));
+    /* 刚重建的输入面板里实时行是空的：立刻补一次，避免推摇杆/换电机时字幕闪一下 */
+    if (APP.input && APP.input.syncLive) APP.input.syncLive();
   };
 
   function kvRow(label, valueId) {
