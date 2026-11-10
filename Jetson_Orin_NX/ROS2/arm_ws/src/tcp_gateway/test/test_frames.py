@@ -134,3 +134,26 @@ def test_recv_exact_completes_across_chunks():
     """分片到达仍能读满"""
     from tcp_gateway.frames import recv_exact
     assert recv_exact(_Sock([b"\x00", b"\x07"]), 2, timeout=0.01) == b"\x00\x07"
+
+
+def test_telemetry_roundtrip():
+    import struct
+    from tcp_gateway.frames import decode_telemetry, encode_telemetry, FRAME_TELEMETRY
+    obj = {'type': 'motor', 't': 123, 'id': 2, 'online': True, 'deg': -1.5}
+    frame = encode_telemetry(obj)
+    assert frame[2] == FRAME_TELEMETRY
+    assert frame[:2] == struct.pack('>H', len(frame) - 2)
+    assert decode_telemetry(frame[3:]) == obj
+
+
+def test_telemetry_rejects_bad_payload():
+    from tcp_gateway.frames import decode_telemetry
+    assert decode_telemetry(b'') is None
+    assert decode_telemetry(b'\x09{}') is None
+    assert decode_telemetry(b'\x01not-json') is None
+
+
+def test_telemetry_keeps_unicode_readable():
+    from tcp_gateway.frames import decode_telemetry, encode_telemetry
+    obj = {'type': 'status', 'alarm': '整臂 LOCKED'}
+    assert decode_telemetry(encode_telemetry(obj)[3:]) == obj
