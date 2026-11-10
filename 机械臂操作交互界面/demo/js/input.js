@@ -271,6 +271,11 @@
     }
     return false;
   }
+  function padActive(pad) {
+    var m = ensureMap().gamepad || {}, out = {};
+    Object.keys(m).forEach(function (a) { if (sourceActive("gamepad", m[a], pad)) out[a] = true; });
+    return out;
+  }
   function computeActive(pad) {
     var m = ensureMap(), out = {};
     Object.keys(m.keyboard).forEach(function (a) { if (sourceActive("keyboard", m.keyboard[a], pad)) out[a] = true; });
@@ -344,12 +349,13 @@
     lastT = t;
     var pad = pollPad();
     var act = computeActive(pad);
-    /* 手柄没有事件可听，只能在这里判边沿；键盘与鼠标在按下事件里已经处理过 */
-    var padMap = ensureMap().gamepad || {};
+    /* 手柄没有事件可听，只能在这里判边沿；键盘与鼠标在按下事件里已经处理过。
+       注意必须只看手柄这一路的输入：act 是键盘/鼠标/手柄合并后的结果，拿它判会让键盘按一下也触发一次手柄动作 */
+    var pAct = padActive(pad);
     ["nextMotor", "prevMotor", "goDefault", "estopToggle", "stopDisable"].forEach(function (a) {
-      if (!padMap[a]) return;
-      if (act[a] && !edgeSeen[a]) { edgeSeen[a] = true; pressAction(a, "gamepad"); }
-      if (!act[a] && edgeSeen[a]) { delete edgeSeen[a]; releaseAction(a, "gamepad"); }
+      if (!(ensureMap().gamepad || {})[a]) return;
+      if (pAct[a] && !edgeSeen[a]) { edgeSeen[a] = true; pressAction(a, "gamepad"); }
+      if (!pAct[a] && edgeSeen[a]) { delete edgeSeen[a]; releaseAction(a, "gamepad"); }
     });
     activeSet = act;
     applyJog(act, dt);
