@@ -157,9 +157,6 @@ body.col-log #logbar .log-tools{display:none}
 /* ===== v3：三角形增大/方向、多图表、顶栏运动组 ===== */
 .collapse{font-size:16px;line-height:1;padding:2px 6px;color:#9fb0c4}
 .collapse:hover{color:var(--accent)}
-body.col-side #sidebar .collapse,body.col-ctx #context .collapse,
-body.col-stage #stage .collapse,body.col-chart #chartPanel .collapse,
-body.col-log #logbar .collapse{transform:rotate(-90deg)}
 body.col-side #sidebar .pane-head,body.col-ctx #context .pane-head{height:100%}
 .chart-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:6px}
 .chart-card{display:flex;flex-direction:column;min-height:150px;flex:1 0 150px;border:1px solid var(--border);border-radius:5px;background:#10151b;overflow:hidden}
