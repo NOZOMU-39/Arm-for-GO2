@@ -14,7 +14,7 @@
     Minus: "减号", Equal: "等号", BracketLeft: "左方括号", BracketRight: "右方括号", Semicolon: "分号", Quote: "引号",
     Comma: "逗号", Period: "句号", Slash: "斜杠", Backquote: "反引号"
   };
-  var PAD_BTN = ["A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start", "LS", "RS", "十字上", "十字下", "十字左", "十字右", "Home"];
+  var PAD_BTN = ["A（下）", "B（右）", "X（左）", "Y（上）", "LB（左肩）", "RB（右肩）", "LT（左扳机）", "RT（右扳机）", "Back（视图）", "Start（菜单）", "LS（左摇杆按）", "RS（右摇杆按）", "十字上", "十字下", "十字左", "十字右", "Home"];
   var PAD_AXIS = ["LX", "LY", "RX", "RY", "LT", "RT"];
 
   var pressedKeys = {};
@@ -35,14 +35,14 @@
   /* 动作表与型号无关：点动只分正反，作用在「当前选中电机」；换电机另有动作 */
   function actions() {
     var list = [];
-    list.push({ id: "jog:+", label: "点动 · 正转", group: "点动" });
-    list.push({ id: "jog:-", label: "点动 · 反转", group: "点动" });
-    list.push({ id: "fast", label: "加速（按住）", group: "速度" });
-    list.push({ id: "estop", label: "急停（保持）", group: "安全" });
-    list.push({ id: "estopReset", label: "解除急停", group: "安全" });
-    list.push({ id: "stopAll", label: "全部停止", group: "安全" });
-    list.push({ id: "nextMotor", label: "选中下一台电机", group: "选择" });
-    list.push({ id: "prevMotor", label: "选中上一台电机", group: "选择" });
+    list.push({ id: "jog:+", label: "正转", desc: "当前电机沿正方向连续转", group: "点动" });
+    list.push({ id: "jog:-", label: "反转", desc: "当前电机沿反方向连续转", group: "点动" });
+    list.push({ id: "fast", label: "加速", desc: "按住时步长 × 加速倍率", group: "速度" });
+    list.push({ id: "estop", label: "急停", desc: "锁住全部电机，保持当前位置", group: "安全" });
+    list.push({ id: "estopReset", label: "解除急停", desc: "解锁，允许再次运动", group: "安全" });
+    list.push({ id: "stopAll", label: "全部停止", desc: "对所有电机发停止指令", group: "安全" });
+    list.push({ id: "nextMotor", label: "下一台电机", desc: "切换当前电机到下一台", group: "选择" });
+    list.push({ id: "prevMotor", label: "上一台电机", desc: "切换当前电机到上一台", group: "选择" });
     return list;
   }
   function actionById(id) { return actions().filter(function (a) { return a.id === id; })[0]; }
@@ -106,6 +106,7 @@
     else if (device === "gamepad") m.gamepad[actionId] = value;
     else if (device === "mouse") m.mouse[actionId] = value;
     store.save();
+    schedulePush();
     bus.emit("input-changed", { actionId: actionId, device: device });
     var a = actionById(actionId);
     log.ok("已绑定：" + (a ? a.label : actionId) + "  ←  " + (device === "keyboard" ? keyLabel(value) : device === "gamepad" ? padLabel(value) : mouseLabel(value)));
@@ -116,6 +117,7 @@
     else if (device === "gamepad") delete m.gamepad[actionId];
     else if (device === "mouse") delete m.mouse[actionId];
     store.save();
+    schedulePush();
     bus.emit("input-changed", { actionId: actionId, device: device });
     var a = actionById(actionId);
     log.info("已解绑：" + (a ? a.label : actionId));
@@ -124,6 +126,7 @@
     var c = cfg();
     c.map = defaultMap();
     store.save();
+    schedulePush();
     bus.emit("input-changed", { reset: true });
     log.warn("输入映射已恢复默认");
   }
@@ -319,6 +322,8 @@
         n.textContent = ["LX", "LY", "RX", "RY", "LT", "RT"].map(function (nm, i) {
           return nm + " " + (a[i] == null ? 0 : a[i]).toFixed(2);
         }).join("   ");
+      } else if (k === "sync") {
+        n.textContent = syncState.msg;
       } else if (k === "motor") {
         var mid = currentMotorId();
         var m = mid == null ? null : mock.find(mid);
@@ -331,6 +336,41 @@
         n.textContent = capturing ? ("正在等输入：" + (a3 ? a3.label : capturing.actionId) + "，Esc 取消") : "";
       }
     });
+  }
+
+  /* ---------- 同步到 Jetson ---------- */
+  var syncTimer = null;
+  var syncState = { ok: null, msg: "未同步", at: 0 };
+  function syncCfg() {
+    var c = cfg();
+    if (!c.sync) c.sync = { url: "http://192.168.31.114:8899", auto: true };
+    return c.sync;
+  }
+  function syncEmit() { bus.emit("input-sync", syncState); syncLive(); }
+  function pushMap() {
+    var sc = syncCfg();
+    if (!sc.url) { syncState = { ok: false, msg: "没填 Jetson 地址", at: Date.now() }; syncEmit(); return; }
+    syncState = { ok: null, msg: "同步中…", at: Date.now() }; syncEmit();
+    var url = sc.url.replace(/\/+$/, "") + "/api/input-map";
+    var body = JSON.stringify(snapshotMap());
+    fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: body })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+      .then(function () {
+        syncState = { ok: true, msg: "已同步到 Jetson（" + new Date().toLocaleTimeString() + "）", at: Date.now() };
+        log.ok("输入映射已推送到 Jetson：" + sc.url);
+        syncEmit();
+      })
+      .catch(function (e) {
+        syncState = { ok: false, msg: "同步失败：" + e.message + "（Jetson 侧服务没开或地址不对）", at: Date.now() };
+        log.warn("输入映射推送失败：" + e.message + "；先确认 Jetson 上已运行 tools/input_map_sync/server.py");
+        syncEmit();
+      });
+  }
+  function schedulePush() {
+    var sc = syncCfg();
+    if (!sc.auto) return;
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = setTimeout(pushMap, 400);
   }
 
   var MAP_SCHEMA = "armgo2.input-map.v1";
@@ -370,6 +410,7 @@
       c.map = data.map;
       ensureMap();
       store.save();
+      schedulePush();
       bus.emit("input-changed", { imported: true });
       log.ok("输入映射已导入（" + (data.map.keyboard ? Object.keys(data.map.keyboard).length : 0) + " 个键盘绑定）");
       cb({ ok: true });
@@ -397,6 +438,10 @@
     active: function () { return activeSet; },
     state: function () { return { pad: padState, active: Object.keys(activeSet), capture: capturing, map: ensureMap(), jog: cfg().jog }; },
     snapshotMap: snapshotMap,
+    syncPush: pushMap,
+    syncSchedule: schedulePush,
+    syncState: function () { return syncState; },
+    syncCfg: syncCfg,
     exportMap: exportMap,
     importMap: importMap,
     testHold: function (ids, seconds) {

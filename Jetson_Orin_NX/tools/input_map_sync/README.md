@@ -1,0 +1,56 @@
+# 输入映射同步服务
+
+给交互界面与 Jetson 手柄执行程序搭桥用的小服务：界面改完键位，把映射 JSON 推到这里落盘，Jetson 上读手柄的程序从同一份文件取配置。界面关掉、Windows 关机都不影响手柄执行程序继续用最后一次同步的配置。
+
+## 怎么启动
+
+在 Jetson 上：
+
+```
+python3 server.py
+```
+
+默认监听 `0.0.0.0:8899`，默认保存到 `~/.config/armgo2/input-map.json`。要换端口或换文件位置，用环境变量：
+
+```
+PORT=8899 ARMG02_INPUT_MAP=/home/nvidia/armgo2/input-map.json python3 server.py
+```
+
+只用 Python 标准库，不需要装依赖。
+
+## 界面那边怎么填
+
+交互界面「输入映射 → 同步到 Jetson」里填：
+
+```
+http://192.168.31.114:8899
+```
+
+勾上「改键位自动推送」后，每次改绑定、恢复默认、导入映射都会自动推一次；也可以点「立即同步」手动推。状态行会写清楚成功还是失败。
+
+## 接口
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | /api/health | 健康检查，返回保存路径与是否已有配置 |
+| GET | /api/input-map | 取回当前保存的映射 |
+| POST | /api/input-map | 写入映射，校验 schema=armgo2.input-map.v1，原子替换文件 |
+
+跨域已放开（`Access-Control-Allow-Origin: *`），界面用 `file://` 直接打开也能推。
+
+## 文件内容
+
+与界面导出的 `armgo2-input-map.json` 同一份结构：
+
+```json
+{
+  "schema": "armgo2.input-map.v1",
+  "jog": { "stepDeg": 0.5, "rateHz": 30, "fastMul": 5 },
+  "gamepad": { "enabled": true, "deadzone": 0.15 },
+  "keyboard": { "enabled": true },
+  "mouse": { "enabled": true },
+  "map": { "keyboard": {}, "gamepad": {}, "mouse": {} }
+}
+```
+
+每次写入会补一个 `savedAt`（本地时间带时区），方便确认拿到的是哪一版。
