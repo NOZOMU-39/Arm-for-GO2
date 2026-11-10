@@ -205,21 +205,22 @@ class GatewayNode(Node):
                 elif ftype == FRAME_JOINT_CMD:
                     if not self._allow_joint_cmd:
                         self.get_logger().warn("未开启语义关节指令: 已丢弃一条 0x07(allow_joint_cmd=false)")
-                        self._joint_ack(conn, False, "allow_joint_cmd=false")
+                        self._joint_ack(conn, False, "allow_joint_cmd=false", 0, 0)
                         continue
                     cmd = decode_joint_cmd(payload)
                     if cmd is None:
                         self.get_logger().warn("0x07 载荷非法: 已丢弃")
-                        self._joint_ack(conn, False, "bad_payload")
+                        self._joint_ack(conn, False, "bad_payload", 0, 0)
                         continue
                     msg = JointCmd()
                     msg.header.stamp = self.get_clock().now().to_msg()
+                    msg.seq = int(cmd["seq"])
                     msg.motor_id = int(cmd["motor_id"])
                     msg.kind = int(cmd["kind"])
                     msg.deg = float(cmd["deg"])
                     msg.spd_dps = float(cmd["spd_dps"])
                     self.pub_joint.publish(msg)
-                    self._joint_ack(conn, True, "", msg.motor_id)
+                    self._joint_ack(conn, True, "", msg.motor_id, msg.seq)
                     self.get_logger().info(
                         f"JointCmd #{msg.motor_id} kind={msg.kind} deg={msg.deg:.2f} spd={msg.spd_dps:.1f}")
                 elif ftype == FRAME_CMD_REQ:
@@ -237,9 +238,11 @@ class GatewayNode(Node):
             self.get_logger().info(f"客户端断开: {addr[0]}")
 
     @staticmethod
-    def _joint_ack(conn: socket.socket, ok: bool, error: str = "", motor_id: int = 0) -> None:
+    def _joint_ack(conn: socket.socket, ok: bool, error: str = "", motor_id: int = 0,
+                   seq: int = 0) -> None:
         """0x07 的网关级 ACK：只表示“已收/已转 /arm/joint_cmd”，不代表 controller 已执行。"""
-        body = json.dumps({"ok": bool(ok), "error": error, "motor_id": int(motor_id)},
+        body = json.dumps({"ok": bool(ok), "error": error, "motor_id": int(motor_id),
+                           "seq": int(seq)},
                           ensure_ascii=False, separators=(",", ":")).encode()
         try:
             conn.sendall(encode_frame(FRAME_CMD_ACK, body))
