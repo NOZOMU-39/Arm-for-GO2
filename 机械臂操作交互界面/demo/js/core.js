@@ -146,7 +146,7 @@ window.APP = window.APP || {};
       gamepad: {
         model: "WHEELTEC 多模智控手柄",
         link: "2.4G 接收器 / Type-C 有线（插 Jetson 即 /dev/input/js0）",
-        deadzone: 0.15,
+        deadzone: 0.28,
         enabled: true
       },
       keyboard: { enabled: true },

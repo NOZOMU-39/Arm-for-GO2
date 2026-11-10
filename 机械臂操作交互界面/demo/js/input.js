@@ -91,8 +91,19 @@
     };
   }
 
+  function ensureDeadzone() {
+    var c = cfg();
+    if (c.deadzoneVersion === 2) return;
+    c.gamepad = c.gamepad || {};
+    /* 老配置里默认死区是 0.15，手感太灵敏：只迁移一次到 0.28，用户之后自己调的值不动 */
+    if (c.gamepad.deadzone == null || Math.abs(Number(c.gamepad.deadzone) - 0.15) < 1e-6) c.gamepad.deadzone = 0.28;
+    c.deadzoneVersion = 2;
+    store.save();
+  }
+
   function ensureMap() {
     var c = cfg();
+    ensureDeadzone();
     var broken = !c.map || !c.map.keyboard || !c.map.gamepad || !c.map.mouse || !c.map.keyboard["jog:+"];
     if (broken) {
       c.map = defaultMap(); c.mapVersion = 2; store.save();
@@ -244,7 +255,7 @@
           return pad;
         }
       }
-      var dz = Math.max(0.2, Number(cfg().gamepad.deadzone) || 0.15);
+      var dz = Math.max(0.2, Number(cfg().gamepad.deadzone) || 0.28);
       for (var ai = 0; ai < pad.axes.length; ai++) {
         var v = pad.axes[ai];
         if (Math.abs(v) > Math.max(0.6, dz + 0.3)) {
@@ -258,7 +269,8 @@
   }
 
   /* ---------- 动作判定 ---------- */
-  function sourceActive(device, binding, pad) {
+  var axisHold = {};
+  function sourceActive(device, binding, pad, key) {
     if (binding == null) return false;
     if (device === "keyboard") return !!pressedKeys[binding];
     if (device === "mouse") return !!pressedMouse[binding];
@@ -266,14 +278,20 @@
       if (!pad) return false;
       if (binding.type === "button") return !!(pad.buttons[binding.index] && pad.buttons[binding.index].pressed);
       var v = pad.axes[binding.index] || 0;
-      var dz = Number(cfg().gamepad.deadzone) || 0.15;
-      return binding.dir < 0 ? (v < -dz) : (v > dz);
+      var dz = Number(cfg().gamepad.deadzone) || 0.28;
+      var off = dz * 0.6;   /* 回差：比死区再往回退 40% 才算松开，防止在门槛上来回抖 */
+      var k = key || ("pad:" + binding.index + ":" + binding.dir);
+      var on = !!axisHold[k];
+      if (binding.dir < 0) { if (v < -dz) on = true; else if (v > -off) on = false; }
+      else { if (v > dz) on = true; else if (v < off) on = false; }
+      axisHold[k] = on;
+      return on;
     }
     return false;
   }
   function padActive(pad) {
     var m = ensureMap().gamepad || {}, out = {};
-    Object.keys(m).forEach(function (a) { if (sourceActive("gamepad", m[a], pad)) out[a] = true; });
+    Object.keys(m).forEach(function (a) { if (sourceActive("gamepad", m[a], pad, a)) out[a] = true; });
     return out;
   }
   function computeActive(pad) {

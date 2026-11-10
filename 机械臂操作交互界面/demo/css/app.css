@@ -306,6 +306,7 @@ body.col-chart #chartPanel{overflow:hidden}
 .inp-warn{color:#ffb648;font-size:11px;margin-top:6px}
 .inp-warnline{color:#e08a8a;font-size:11px;line-height:1.4}
 .inp-btns{margin-top:2px}
+.inp-range{flex:1;min-width:80px;accent-color:#3ea6ff}
 .inp-trig{background:#1b2530;border:1px solid #2c3d50;border-radius:5px;color:#dbe9f6;font-size:11px;padding:2px 2px;min-height:22px;width:100%}
 .inp-trig:focus{outline:1px solid #2f6f9a}
 .inp-trig-fixed{display:block;text-align:center;font-size:11px;color:#6f8296;border:1px dashed #243444;border-radius:5px;padding:3px 2px;min-height:22px}

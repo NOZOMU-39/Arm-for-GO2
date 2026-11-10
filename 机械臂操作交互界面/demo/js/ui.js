@@ -381,13 +381,13 @@
       appearanceBox()
     ], true));
 
+    var kbOn = cfg.inputs.keyboard.enabled !== false || cfg.inputs.mouse.enabled !== false;
     var inDevs = [];
-    if (cfg.inputs.keyboard.enabled !== false) inDevs.push("键盘");
+    if (kbOn) inDevs.push("键鼠");
     if (cfg.inputs.gamepad.enabled !== false) inDevs.push("手柄");
-    if (cfg.inputs.mouse.enabled !== false) inDevs.push("鼠标");
     host.appendChild(section("输入映射", inDevs.length ? inDevs.join(" · ") : "全部停用", [
       (APP.inputUI ? APP.inputUI.panel() : hint("输入模块未加载"))
-    ], cfg.inputs.keyboard.enabled !== false));
+    ], kbOn));
   };
 
   function kvRow(label, valueId) {
