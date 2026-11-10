@@ -52,10 +52,22 @@
     U.$("#workspace").style.gridTemplateRows = "1fr 5px " + logH;
     setTimeout(function () { if (UI.chart) UI.chart.resize(); }, 40);
   }
+  /* 左右折叠的栏用左右箭头；上下折叠的栏仍用下/右箭头 */
+  function collapseGlyph(w, on) {
+    if (w === "side") return on ? "▶" : "◀";
+    if (w === "ctx") return on ? "◀" : "▶";
+    return on ? "▶" : "▼";
+  }
+  function updateCollapseGlyphs() {
+    U.$$("[data-collapse]").forEach(function (btn) {
+      var w = btn.getAttribute("data-collapse");
+      btn.textContent = collapseGlyph(w, document.body.classList.contains("col-" + w));
+    });
+  }
   function setCollapsed(w, on) {
     document.body.classList.toggle("col-" + w, on);
     var btn = document.querySelector('[data-collapse="' + w + '"]');
-    if (btn) btn.textContent = on ? "▶" : "▼";
+    if (btn) btn.textContent = collapseGlyph(w, on);
     applyLayout();
   }
   function wireCollapse() {
@@ -74,6 +86,7 @@
     root.style.setProperty("--stageH", "62%");
     root.style.setProperty("--logH", "150px");
     ["side", "ctx", "stage", "chart", "log"].forEach(function (w) { document.body.classList.remove("col-" + w); });
+    updateCollapseGlyphs();
     applyLayout();
     log.info("已恢复默认视图布局");
   }
@@ -1525,6 +1538,7 @@
   }
 
   UI.init = function () {
+    updateCollapseGlyphs();
     initSplitters();
     wireCollapse();
     applyLayout();
