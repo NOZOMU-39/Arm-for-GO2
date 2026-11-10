@@ -110,9 +110,9 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 
 ## 5.6 2026-11-11 输入事故复盘（安全相关，先读）
 
-- **事故链**：界面“按键绑定”捕获手柄时，旧逻辑直接取“当前第一个非零轴”；Flydigi 的扳机静止值是 -1，于是 **点动+ 和点动- 被同时绑成 LT−**。`gamepad_node` 的 `_pressed("jog:+")`/`_pressed("jog:-")` 因此常为真，选中的 #3 会持续收到 kind=6 速度帧。用户按失能后，0x80 让关节失去力矩，无抱闸的 #3 小臂/整臂在重力下继续快速下落（日志里 #3 在 0x80 后从 -166° 掉到 -170.4°、#2 从 83° 抬到 93.4°、#1 被反向带动约 60°），看起来像“失能后满速”。**日志中没有失能后的 kind=6**；满速是重力/反驱，不是新速度命令。
+- **事故链**：界面“按键绑定”捕获手柄时，旧逻辑直接取“当前第一个非零轴”；Flydigi 的扳机静止值是 -1，于是 **点动+ 和点动- 被同时绑成 LT−**。`gamepad_node` 的 `_pressed("jog:+")`/`_pressed("jog:-")` 因此常为真，选中的 #3 会持续收到 kind=6 速度帧。用户按失能后，0x80 本应关闭输出，但 `_stop_disable` 未清 `stop_queue`/`jog_dir`，之前排队的 `_stop_hold`（0x81）仍会在 0x80 后发出。**0x81 是“停下并保持、有主动保持力矩”**，电机被重新施力，所以用户感到很大主动力；日志中没有失能后的 kind=6，主动力不是新速度命令，也不是单纯重力。
 - **必须区分**：失能 = 掉力，不是抱闸；#3 小臂和 #1 基座在负载下会掉/被反驱。急停/失能后应有人扶住或先到低势能位；不要把“失能”当“停止保持”。
-- **已修**：`input.js` 捕获改为“先取基线，只接受从基线发生的按键/轴变化，取变化最大的轴”，并拒绝把 jog 绑到 LT/RT（轴 4/5）；`ensureMap` 检测到扳机或同轴同向映射会恢复手柄默认；`bind` 拒绝同轴同向。`inputui.js` 的加速倍率改完立即 `syncSchedule()`，不再等刷新。`core.js` 的 `setEstop`/`disable` 先 `jogStop`，`jogTick` 在急停中直接停，避免 0x81/0x80 后定时器继续发 kind=6。`gamepad_node.py` 失能时清 jog/stop 队列并 `jog_locked=True`，必须等摇杆回中才允许再点动；映射加载时校验扳机/同轴同向，不安全直接禁点动。
+- **已修**：`input.js` 捕获改为“先取基线，只接受从基线发生的按键/轴变化，取变化最大的轴”，并拒绝把 jog 绑到 LT/RT（轴 4/5）；`ensureMap` 检测到扳机或同轴同向映射会恢复手柄默认；`bind` 拒绝同轴同向。`inputui.js` 的加速倍率改完立即 `syncSchedule()`，不再等刷新。`core.js` 的 `setEstop`/`disable` 先 `jogStop`，`jogTick` 在急停中直接停，避免 0x81/0x80 后定时器继续发 kind=6；`disable` 还在 `jogStop` 后立即 `JOG.stopToken++`，取消它排的 1 s 内 5 次 0x81 重发，确保 0x80 是最后一条。`gamepad_node.py` 失能时清 jog/stop 队列并 `jog_locked=True`，必须等摇杆回中才允许再点动；映射加载时校验扳机/同轴同向，不安全直接禁点动。
 - **当前状态（2026-11-11 07:4x）**：`gamepad.service` 已 **stop**；Jetson controller `mode=6 LOCKED`（全失联 ≥2s），`/arm/status` 的 `last_alarm=全失联 ≥2s → 整臂 LOCKED, 需 SafetyReset 复位`；ROS 当前 #1≈0.08°、#2≈93.4°、#3≈-170.4°、#4≈-6.6°，速度 0。**未调用 SafetyReset，也未重启 gamepad**；等用户现场确认姿态后再决定。
 - **恢复顺序**：现场确认/扶住臂 → 检查 #1 是否真的偏 60°（桥/界面可能显示旧帧，以 `/arm/motor_states` 为准）→ 需要复位时 `ros2 service call /arm/safety_reset arm_interfaces/srv/SafetyReset "{}"` → 确认点动映射为左摇杆、扳机未绑 jog → 再 `systemctl start gamepad`。不要在未确认姿态时直接复位/使能。
 
