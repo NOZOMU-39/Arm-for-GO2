@@ -7,9 +7,9 @@
 模式语义(总线单主纪律):
   - 界面主模式(默认): 总线主 = Windows 界面(经 tcp_gateway); 起 can_bridge + tcp_gateway。
   - 自主任模式(controller:=true): 总线主 = arm_controller(Jetson); 防界面误连双主, 网关不起。
-  - controller 轮询周期由 launch 参数 poll_ms 指定(默认 30ms); 遥测/自主任模式共用。
-    gap_ms 是帧间隔下限(默认 2.0ms)。2026-11-10 实测 31Hz/台、约 746 帧/s、3 分钟零丢;
-    此前 18Hz 的元凶是 can_bridge 逐帧 INFO 日志(已降 debug)。
+  - controller 轮询周期由 launch 参数 poll_ms 指定(默认 100ms); 遥测/自主任模式共用。
+    gap_ms 是帧间隔下限(默认 5ms)。2026-11-10 实测 31Hz/台(746帧/s)虽零丢但约 2 分钟
+    触发 pcan_netdev_rx 内核 Oops 重启, 故默认退回保守 100ms; 30Hz 需先解决驱动。
 
 ⚠️ 用 ExecuteProcess 而非 launch Node: 本栈 console_scripts 由新版 setuptools 装到
    install/*/bin/(launch Node 默认找 libexec 目录会报不存在); 命令名在 source 后的 PATH 可直跑。
@@ -59,9 +59,9 @@ def generate_launch_description():
                                           "false=界面主模式(v1, 起网关供界面接入)"),
         DeclareLaunchArgument("telemetry", default_value="false",
                               description="true=遥测模式: 控制器轮询 + 网关只读转发, 界面只能看不能动"),
-        DeclareLaunchArgument("poll_ms", default_value="30",
-                              description="controller 轮询周期(ms); 30=实测 31Hz/台, 500=旧默认"),
-        DeclareLaunchArgument("gap_ms", default_value="2.0",
-                              description="帧间隔下限(ms); 只读实测 1.5ms 起零丢, 默认 2.0"),
+        DeclareLaunchArgument("poll_ms", default_value="100",
+                              description="controller 轮询周期(ms); 30=31Hz/台但会触发pcan Oops, 100=保守安全档"),
+        DeclareLaunchArgument("gap_ms", default_value="5.0",
+                              description="帧间隔下限(ms); 只读实测 1.5ms 起零丢, 默认 5.0 保守"),
         OpaqueFunction(function=_stack),
     ])
