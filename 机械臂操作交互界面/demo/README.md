@@ -13,6 +13,11 @@
 - 打包版固定走 Jetson TCP + 真机数据：隐藏顶栏「虚拟数据」开关和连接页「数据」下拉，默认就是真机。
 - mock 数据与虚拟总线不进入成品构建；开发版继续保留，方便无硬件调试。
 
+## 第八十四版改了什么
+
+- 手柄插 Jetson 时也能在界面按键设置：`/arm/gamepad_raw` 把原始按键/轴（已转浏览器索引）经遥测 SSE 推到界面，`input.js` 用 `remotePad` 回填，捕获流程与本地手柄一致。
+- 映射同步：捕获后界面直接 POST 到 Jetson `:8899/api/input-map`，`gamepad_node` 自动重载 `~/.config/armgo2/input-map.json`；同步服务在 `Jetson_Orin_NX/tools/input_map_sync/server.py`。
+
 ## 第八十三版改了什么
 
 - 手柄切换电机同步到界面：`/arm/gamepad_event` 的 `select` 事件带 `motor_id`，界面日志页收到后同时切换右侧「选中设备」，与键盘切换一致。

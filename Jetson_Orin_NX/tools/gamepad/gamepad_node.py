@@ -38,6 +38,8 @@ BROWSER_BUTTON_TO_LINUX = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5,
                            8: 6, 9: 7, 10: 9, 11: 10, 16: 8}
 # Linux js: 0 LX,1 LY,2 LT,3 RX,4 RY,5 RT,6 dpadX,7 dpadY
 BROWSER_AXIS_TO_LINUX = {0: 0, 1: 1, 2: 3, 3: 4, 4: 2, 5: 5}
+LINUX_BUTTON_TO_BROWSER = {v: k for k, v in BROWSER_BUTTON_TO_LINUX.items()}
+LINUX_AXIS_TO_BROWSER = {v: k for k, v in BROWSER_AXIS_TO_LINUX.items()}
 
 DEFAULT_MAP = {
     "jog": {"stepDeg": 0.5, "rateHz": 30, "fastMul": 5},
@@ -156,6 +158,7 @@ class GamepadNode(Node):
         qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
         self.pub = self.create_publisher(JointCmd, "/arm/joint_cmd", qos)
         self.pub_event = self.create_publisher(String, "/arm/gamepad_event", qos)
+        self.pub_raw = self.create_publisher(String, "/arm/gamepad_raw", qos)
         self.create_subscription(MotorState, "/arm/motor_states", self._on_state, qos)
         self.create_timer(0.02, self._tick)
         print("[ok] gamepad_node 已启动：topic=/arm/joint_cmd，映射=%s" % STORE, flush=True)
@@ -269,6 +272,27 @@ class GamepadNode(Node):
         else:
             self._fire(action)
 
+    def _raw(self, kind, num, value):
+        """原始手柄事件(按键/轴)转浏览器索引, 给界面做"按键绑定"用。"""
+        obj = {"connected": True, "kind": kind}
+        if kind == "button":
+            idx = LINUX_BUTTON_TO_BROWSER.get(int(num))
+            if idx is None:
+                return
+            obj["index"] = idx
+            obj["value"] = 1.0 if value else 0.0
+        elif kind == "axis":
+            idx = LINUX_AXIS_TO_BROWSER.get(int(num))
+            if idx is None:
+                return
+            obj["index"] = idx
+            obj["value"] = max(-1.0, min(1.0, float(value) / 32767.0))
+        else:
+            return
+        msg = String()
+        msg.data = json.dumps(obj, ensure_ascii=False)
+        self.pub_raw.publish(msg)
+
     def _event(self, text, **extra):
         """把手柄操作推到 /arm/gamepad_event，界面日志页显示。"""
         obj = {"text": str(text)}
@@ -342,6 +366,8 @@ class GamepadNode(Node):
             if self.js.fd is None:
                 return
         evs = self.js.read(0.0)
+        for kind, num, value in evs:
+            self._raw(kind, num, value)
         if evs and os.environ.get("GAMEPAD_DEBUG"):
             print("[dbg] %s" % evs, flush=True)
         now = time.monotonic()
