@@ -1271,6 +1271,26 @@
       card3.appendChild(row("最大速度 °/s", ms)); card3.appendChild(row("最大电流 A", mi));
       var bb2 = U.el("div", "btnrow"); bb2.appendChild(sv); card3.appendChild(bb2);
       host.appendChild(card3);
+
+      var card4 = U.el("div", "card");
+      card4.appendChild(U.el("h4", null, "上电位置核对（只核对，不改 E4）"));
+      card4.appendChild(U.el("div", "hint", "先把整臂人工摆到上电参考位，再点核对。当前 demo 收到的是 Jetson 已换算的显示角，改 E4 必须走 Jetson rest_calib.py；这里只判断差是否接近整数圈。"));
+      var restOut = U.el("div", "hint"); restOut.id = "restCheckResult"; restOut.textContent = "尚未核对";
+      var restBtn = U.el("button", "ghost", "核对上电位置");
+      restBtn.onclick = function () {
+        if (!confirm("上电位置核对的前提：整臂已人工摆到上电参考位。\n如果当前只是工作姿态，整数圈结果没有意义。\n继续核对？")) return;
+        var rs = mock.checkRest();
+        restOut.innerHTML = "";
+        if (!rs.length) { restOut.textContent = "没有可核对的 V4 上电位置档案"; return; }
+        rs.forEach(function (r) {
+          var line = U.el("div", null, r.text);
+          line.style.color = (!r.ok || r.N !== 0 || r.stale) ? "#fbbf24" : "#8fd18f";
+          restOut.appendChild(line);
+        });
+      };
+      var br = U.el("div", "btnrow"); br.appendChild(restBtn); card4.appendChild(br);
+      card4.appendChild(restOut);
+      host.appendChild(card4);
     }
 
     if (UI.tab === "标定") {
