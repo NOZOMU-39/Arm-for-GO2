@@ -612,8 +612,12 @@ window.APP = window.APP || {};
       var fromGamepad = !!(opts && opts.fromGamepad);
       var was = this.estop;
       this.estop = !!on;
-      if (on && !fromGamepad) {
-        this.motors.forEach(function (m) { m.targetOut = m.angle(); sendRealCmd(m.id, 3, 0, 0); });
+      if (on) {
+        /* 急停必须同时停掉本页的点动定时器，否则 kind=6 速度帧会在 0x81 之后继续发。 */
+        if (JOG.id) jogStop(JOG.id);
+        if (!fromGamepad) {
+          this.motors.forEach(function (m) { m.targetOut = m.angle(); sendRealCmd(m.id, 3, 0, 0); });
+        }
       }
       if (!fromGamepad) {
         if (on) log.error("紧急停止（保持）：全部运动指令已锁定，保持当前位置；解除后才能再动");
@@ -669,6 +673,8 @@ window.APP = window.APP || {};
     disable: function (id) {
       var m = this.find(id);
       if (!m) return;
+      /* 取消正在跑的点动定时器，再发 0x80；否则定时器下一帧又发 kind=6 把电机推起来。 */
+      if (JOG.id === Number(id)) jogStop(id);
       m.targetOut = m.angle();
       m.current = 0;
       sendRealCmd(id, 4, 0, 0);
@@ -1107,6 +1113,7 @@ window.APP = window.APP || {};
   var JOG = { timer: null, id: 0, dir: 0, speedDps: 10, rateHz: 10, stopToken: 0 };
 
   function jogTick() {
+    if (mock.estop) { jogStop(JOG.id); return; }
     if (!JOG.id || !JOG.dir) return;
     var m = mock.find(JOG.id);
     if (!m) { jogStop(JOG.id); return; }

@@ -179,7 +179,7 @@
       card1.appendChild(r);
       return i;
     }
-    numRow("加速倍率", ci.jog.fastMul, "0.5", function (v) { ci.jog.fastMul = Math.max(1, v); store.save(); }, "×");
+    numRow("加速倍率", ci.jog.fastMul, "0.5", function (v) { ci.jog.fastMul = Math.max(1, v); store.save(); if (IN.syncSchedule) IN.syncSchedule(); }, "×");
     /* 摇杆死区：滑杆实时生效，越大越不灵敏 */
     var dzRow = U.el("div", "row");
     dzRow.appendChild(U.el("label", null, "摇杆死区"));
@@ -205,6 +205,7 @@
     var padLine = U.el("div", "inp-line"); padLine.setAttribute("data-input-live", "pad"); card2.appendChild(padLine);
     var axLine = U.el("div", "inp-line mono"); axLine.setAttribute("data-input-live", "axes"); card2.appendChild(axLine);
     card2.appendChild(U.el("div", "inp-note", "A=下方键 / B=右侧键 / X=左侧键 / Y=上方键；LB、RB=肩键；LT、RT=扳机；Start=菜单 / Back=视图；LS、RS=摇杆按下。"));
+    card2.appendChild(U.el("div", "inp-note", "安全：绑定前先松开所有键和摇杆；点动只能绑左/右摇杆，不能绑 LT/RT（扳机静止值不为 0，会让点动常开）。"));
     card2.appendChild(U.el("div", "inp-note", "接收器插 Jetson 时，这里也能绑定；读数来自 Jetson 推送，执行由 gamepad_node 独立完成。"));
     right.appendChild(card2);
 

@@ -21,6 +21,8 @@
   var pressedKeys = {};
   var pressedMouse = {};
   var capturing = null;
+  var captureBase = null;
+  var captureReadyAt = 0;
   var padState = { connected: false, id: "", buttons: [], axes: [] };
   /* Jetson 侧手柄（/dev/input/js0）经 SSE 推来的原始事件：让 Windows 界面也能做按键绑定 */
   var remotePad = { connected: false, id: "Jetson 手柄 (/dev/input/js0)", buttons: [], axes: [], last: 0 };
@@ -112,6 +114,15 @@
     store.save();
   }
 
+  function gamepadMapUnsafe(map) {
+    var g = (map && map.gamepad) || {};
+    var a = g["jog:+"], b = g["jog:-"];
+    function badAxis(x) { return x && x.type === "axis" && (Number(x.index) === 4 || Number(x.index) === 5); }
+    if (badAxis(a) || badAxis(b)) return true;
+    return !!(a && b && a.type === "axis" && b.type === "axis" &&
+      Number(a.index) === Number(b.index) && Number(a.dir) === Number(b.dir));
+  }
+
   function ensureMap() {
     var c = cfg();
     ensureDeadzone();
@@ -133,6 +144,13 @@
       var k = c.map.keyboard;
       if (k.estop || k.estopReset || k.stopAll || !k.estopToggle || !k.goDefault) c.map = defaultMap();
       c.mapVersion = 2; store.save();
+    }
+    if (gamepadMapUnsafe(c.map)) {
+      /* 2026-11-11 事故：点动+/- 被绑成 LT-（扳机静止值 -1），点动永远有效；
+         失能后下一帧又发速度。检测到这种映射直接恢复手柄默认，不让它再上线。 */
+      c.map.gamepad = defaultMap().gamepad;
+      store.save();
+      log.error("检测到不安全的点动手柄映射（扳机或同轴同向），已恢复手柄默认映射；请重新绑定左摇杆");
     }
     ensureTriggers();
     return c.map;
@@ -172,6 +190,18 @@
   /* ---------- 绑定 / 解绑 ---------- */
   function bind(actionId, device, value) {
     var m = ensureMap();
+    if (device === "gamepad" && actionId.indexOf("jog:") === 0 && value && value.type === "axis") {
+      if (Number(value.index) === 4 || Number(value.index) === 5) {
+        log.error("点动不能绑定扳机（LT/RT）：扳机回弹值会让点动一直有效，已拒绝");
+        return false;
+      }
+      var other = actionId === "jog:+" ? "jog:-" : "jog:+";
+      var ob = m.gamepad[other];
+      if (ob && ob.type === "axis" && Number(ob.index) === Number(value.index) && Number(ob.dir) === Number(value.dir)) {
+        log.error("点动+和点动-不能绑到同一轴、同一方向，已拒绝");
+        return false;
+      }
+    }
     if (device === "keyboard") m.keyboard[actionId] = value;
     else if (device === "gamepad") m.gamepad[actionId] = value;
     else if (device === "mouse") m.mouse[actionId] = value;
@@ -180,6 +210,7 @@
     bus.emit("input-changed", { actionId: actionId, device: device });
     var a = actionById(actionId);
     log.ok("已绑定：" + (a ? a.label : actionId) + "  ←  " + (device === "keyboard" ? keyLabel(value) : device === "gamepad" ? padLabel(value) : mouseLabel(value)));
+    return true;
   }
   function unbind(actionId, device) {
     var m = ensureMap();
@@ -204,6 +235,8 @@
   /* ---------- 捕获 ---------- */
   function startCapture(actionId, device) {
     capturing = { actionId: actionId, device: device };
+    captureBase = null;
+    captureReadyAt = performance.now() + 300;   /* 先等手柄状态稳定，再取基线；不拿“当前已按住”当输入 */
     bus.emit("input-capture", capturing);
     var tip = device === "gamepad" ? "手柄按钮，或推一下摇杆" : "键盘按键，或鼠标中键 / 侧键（Esc 取消）";
     log.info("请按下要绑定的" + tip);
@@ -211,6 +244,7 @@
   function cancelCapture() {
     if (!capturing) return;
     capturing = null;
+    captureBase = null;
     bus.emit("input-capture", null);
   }
 
@@ -297,21 +331,38 @@
     padState.buttons = pad.buttons.map(function (b) { return b ? b.value : 0; });
     padState.axes = pad.axes.slice();
     if (capturing && capturing.device === "gamepad") {
+      var now = performance.now();
+      if (now < captureReadyAt) return pad;
+      /* 第一次采样只做基线：必须“从基线发生变化”才算用户输入。
+         旧实现直接看“当前哪个轴非零”，扳机静止在 -1 时会立刻绑成 LT-，
+         导致点动常开；这是 2026-11-11 #3 失控的直接原因。 */
+      if (!captureBase) {
+        if (pad.axes.length < 4 || pad.buttons.length < 8) return pad;  /* 远程手柄的轴/键还没铺满，先别取基线 */
+        captureBase = {
+          buttons: pad.buttons.map(function (b) { return !!(b && b.pressed); }),
+          axes: pad.axes.slice()
+        };
+        return pad;
+      }
+      var bi2 = -1;
       for (var bi = 0; bi < pad.buttons.length; bi++) {
-        if (pad.buttons[bi] && pad.buttons[bi].pressed) {
-          bind(capturing.actionId, "gamepad", { type: "button", index: bi, dir: 1 });
-          cancelCapture();
-          return pad;
-        }
+        if (!captureBase.buttons[bi] && pad.buttons[bi] && pad.buttons[bi].pressed) { bi2 = bi; break; }
+      }
+      if (bi2 >= 0) {
+        if (bind(capturing.actionId, "gamepad", { type: "button", index: bi2, dir: 1 })) cancelCapture();
+        return pad;
       }
       var dz = Math.max(0.2, Number(cfg().gamepad.deadzone) || 0.28);
+      var bestAi = -1, bestDelta = 0, bestV = 0;
       for (var ai = 0; ai < pad.axes.length; ai++) {
-        var v = pad.axes[ai];
-        if (Math.abs(v) > Math.max(0.6, dz + 0.3)) {
-          bind(capturing.actionId, "gamepad", { type: "axis", index: ai, dir: v > 0 ? 1 : -1 });
-          cancelCapture();
-          return pad;
-        }
+        var v = Number(pad.axes[ai]) || 0;
+        var base = Number(captureBase.axes[ai]) || 0;
+        var d = Math.abs(v - base);
+        if (d > bestDelta) { bestDelta = d; bestAi = ai; bestV = v; }
+      }
+      /* 必须从基线明显变化，且当前已过死区；取变化最大的轴，而不是像旧实现那样取第一个。 */
+      if (bestAi >= 0 && bestDelta > 0.5 && Math.abs(bestV) > Math.max(0.6, dz + 0.3)) {
+        if (bind(capturing.actionId, "gamepad", { type: "axis", index: bestAi, dir: bestV > 0 ? 1 : -1 })) cancelCapture();
       }
     }
     return pad;

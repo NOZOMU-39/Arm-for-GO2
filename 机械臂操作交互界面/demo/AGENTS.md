@@ -7,8 +7,8 @@
 ## 1. 当前状态（2026-11-11）
 
 - **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动）；旧界面的限位/报警停止安全链与弹窗已移植进 demo；急停/失能在界面与 Jetson 手柄本地状态之间双向联动。用户 2026-11-11 明确不再切回只读；当前为 motion-enabled 手动栈。
-- **机械臂**：`arm_controller read_only=false allow_joint_cmd=true`；`gamepad.service` 已运行，`/dev/input/js0` 已打开（Flydigi Dune Fox）；机械臂可动，操作时手放急停旁。
-- **Jetson 当前栈**：`arm-telemetry.service` 已 stop；tmux `ops:motion` 手动栈运行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 200 Hz + status 5 Hz）、`gamepad.service`、`input-map-sync.service`（8899）常驻。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。Jetson 重启后 systemd 仍会拉起只读 `arm-telemetry`；需要运动时按上面的手动栈覆盖。`can0` 不存在；旧 `arm-stack.service` 已 disable。
+- **机械臂（2026-11-11 07:4x 事故后）**：`arm_controller` 参数仍 read_only=false，但 controller 当前 **`mode=6 LOCKED`（全失联 ≥2s）**，`last_alarm=全失联 ≥2s → 整臂 LOCKED, 需 SafetyReset 复位`；`gamepad.service` 已 **stop**，`/dev/input/js0` 无节点占用。**当前不可运动**；先按 §5.6 现场确认姿态，再决定 SafetyReset/重标。
+- **Jetson 当前栈**：`arm-telemetry.service` 已 stop；tmux `ops:motion` 手动栈运行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 200 Hz + status 5 Hz）、`input-map-sync.service`（8899）常驻；**`gamepad.service` 已 stop（事故后）**。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。Jetson 重启后 systemd 仍会拉起只读 `arm-telemetry`；需要运动时按上面的手动栈覆盖。`can0` 不存在；旧 `arm-stack.service` 已 disable。
 - **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。测完是否回只读由用户决定；本会话按用户要求保持 motion-enabled。
 - **四台电机**：1 基座云台Yaw（约 0.42°）、2 大臂Pitch（约 94.01°，error=2 为上限锁存；已进入 demo 限幅报警，需反向回限幅内）、3 小臂Pitch（约 -167.99°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 21.34°，本轮平滑度探针后停在正方向安全区）。部分「无响应」还要看方向；#2 上限 94°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
@@ -108,6 +108,14 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **急停/失能双向联动**：`input_map_sync/server.py` 新增 `GET/POST /api/gamepad-ctl`（落盘 `~/.config/armgo2/gamepad-ctl.json`）；界面急停按钮 POST `{estop:bool}`，`gamepad_node` 0.5 s 轮询本地锁存；手柄本地急停/失能发 `action=estop/disable_all` 事件，界面更新按钮/徽章。界面停止(失能)也 POST `{stopDisable:true}`。
 - **#3 待复测**：用户报告 #3 点动偶发一直动、双击回默认偶发不执行。本轮已加日志：点动开始/停止打印 axis1，controller 拒绝打印 seq/kind/原因；请复测后按 `journalctl -u gamepad -n 100` 的 axis1 判断是回中漂移还是停止帧丢失。
 
+## 5.6 2026-11-11 输入事故复盘（安全相关，先读）
+
+- **事故链**：界面“按键绑定”捕获手柄时，旧逻辑直接取“当前第一个非零轴”；Flydigi 的扳机静止值是 -1，于是 **点动+ 和点动- 被同时绑成 LT−**。`gamepad_node` 的 `_pressed("jog:+")`/`_pressed("jog:-")` 因此常为真，选中的 #3 会持续收到 kind=6 速度帧。用户按失能后，0x80 让关节失去力矩，无抱闸的 #3 小臂/整臂在重力下继续快速下落（日志里 #3 在 0x80 后从 -166° 掉到 -170.4°、#2 从 83° 抬到 93.4°、#1 被反向带动约 60°），看起来像“失能后满速”。**日志中没有失能后的 kind=6**；满速是重力/反驱，不是新速度命令。
+- **必须区分**：失能 = 掉力，不是抱闸；#3 小臂和 #1 基座在负载下会掉/被反驱。急停/失能后应有人扶住或先到低势能位；不要把“失能”当“停止保持”。
+- **已修**：`input.js` 捕获改为“先取基线，只接受从基线发生的按键/轴变化，取变化最大的轴”，并拒绝把 jog 绑到 LT/RT（轴 4/5）；`ensureMap` 检测到扳机或同轴同向映射会恢复手柄默认；`bind` 拒绝同轴同向。`inputui.js` 的加速倍率改完立即 `syncSchedule()`，不再等刷新。`core.js` 的 `setEstop`/`disable` 先 `jogStop`，`jogTick` 在急停中直接停，避免 0x81/0x80 后定时器继续发 kind=6。`gamepad_node.py` 失能时清 jog/stop 队列并 `jog_locked=True`，必须等摇杆回中才允许再点动；映射加载时校验扳机/同轴同向，不安全直接禁点动。
+- **当前状态（2026-11-11 07:4x）**：`gamepad.service` 已 **stop**；Jetson controller `mode=6 LOCKED`（全失联 ≥2s），`/arm/status` 的 `last_alarm=全失联 ≥2s → 整臂 LOCKED, 需 SafetyReset 复位`；ROS 当前 #1≈0.08°、#2≈93.4°、#3≈-170.4°、#4≈-6.6°，速度 0。**未调用 SafetyReset，也未重启 gamepad**；等用户现场确认姿态后再决定。
+- **恢复顺序**：现场确认/扶住臂 → 检查 #1 是否真的偏 60°（桥/界面可能显示旧帧，以 `/arm/motor_states` 为准）→ 需要复位时 `ros2 service call /arm/safety_reset arm_interfaces/srv/SafetyReset "{}"` → 确认点动映射为左摇杆、扳机未绑 jog → 再 `systemctl start gamepad`。不要在未确认姿态时直接复位/使能。
+
 ## 5.5 手柄↔电机变化诊断日志（2026-11-11）
 
 - `Jetson_Orin_NX/tools/diag/hand_motor_log.py` 只读：独立读 `/dev/input/js0`（evdev 多读者），并订阅 `/arm/gamepad_event`、`/arm/gamepad_raw`、`/arm/joint_cmd`、`/arm/cmd_result`、`/arm/motor_states`、`/arm/status`，写 `/tmp/claude/armgo2/hand_motor.jsonl`（每行带 `t_mono`）。
@@ -124,7 +132,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 
 ## 6. 安全与操作纪律
 
-- 机械臂当前为 motion-enabled（用户 2026-11-11 明确不要切回只读）：controller `read_only=false`、gateway `allow_joint_cmd=true`、bridge `--allow-commands`；操作时手放急停旁；#2 在 94° 上限锁存，demo 启动会触发限幅报警，需反向回限幅内。
+- 机械臂当前 controller **mode=6 LOCKED**（全失联 ≥2s），不可运动；`read_only=false`/`allow_joint_cmd=true`/bridge `--allow-commands` 只是允许路径，LOCKED 会拒绝运动。先按 §5.6 现场确认姿态，再决定 SafetyReset/重标。
 - 重启 Jetson 后 systemd 只读 `arm-telemetry` 会先起来；需要运动时先 `systemctl stop arm-telemetry`，再在 tmux `ops` 起手动 motion 栈，并给 bridge 加 `--allow-commands`。不要把手动 motion 栈和 `arm-telemetry` 同时留着（会抢 8888 和 `/dev/pcanusb32`）。
 - 不碰旧 `index.html` / `main.py`；demo 是独立试验版。
 - Jetson 操作走 tmux `ops`，base64+paste；命令里不能出现 `#`；不要用 heredoc 配 `sudo -S`。

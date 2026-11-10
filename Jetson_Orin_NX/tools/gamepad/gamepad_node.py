@@ -151,6 +151,7 @@ class GamepadNode(Node):
         super().__init__("gamepad_node")
         self.map_cfg = load_map()
         self.map_mtime = self._mtime()
+        self.jog_map_bad = self._jog_binding_error()
         self.js = JsReader()
         self.js.open()
         self.motor_ids = []
@@ -171,6 +172,8 @@ class GamepadNode(Node):
         self.home_queue = []
         self.home_seq = {}          # 回默认命令 seq → motor_id，用于接 cmd_result 报失败
         self.jog_want_since = 0.0   # 摇杆连续推过死区的起点，防止漂移立刻取消回默认队列
+        self.jog_locked = False     # 失能后必须等点动输入回中，才允许再次点动
+        self._jog_bad_logged = ""
         self.ctl_mtime = 0.0
         self.ctl_check_at = 0.0
         self.ctl_request_id = ""
@@ -200,6 +203,9 @@ class GamepadNode(Node):
         if m and m != self.map_mtime:
             self.map_mtime = m
             self.map_cfg = load_map()
+            self.jog_map_bad = self._jog_binding_error()
+            if self.jog_map_bad:
+                print("[error] 映射里的点动绑定不安全：%s；已禁止点动，请重设左摇杆" % self.jog_map_bad, flush=True)
             print("[info] 映射已重载: deadzone=%.2f" % self._deadzone(), flush=True)
             print("[ok] 映射文件已更新", flush=True)
 
@@ -262,6 +268,10 @@ class GamepadNode(Node):
         self.estop = on
         if on:
             self.home_queue = []
+            self.stop_queue = []
+            self.jog_dir = 0
+            self.jog_id = None
+            self.jog_locked = True
             self._stop_all()
             self._event("急停 ON（本地锁存，再按一次解除）", action="estop", estop=True)
             print("[warn] 本地急停：ON（来源 %s）" % source, flush=True)
@@ -271,11 +281,19 @@ class GamepadNode(Node):
         self._write_ctl(estop=on)
 
     def _stop_disable(self, source="手柄"):
+        # 失能前必须先撤销本节点的点动状态；否则摇杆仍推着时，下一 tick 的
+        # kind=6 速度命令会紧接着 0x80 发出，把电机重新推起来。
+        self.jog_dir = 0
+        self.jog_id = None
+        self.jog_last = 0.0
+        self.jog_want_since = 0.0
+        self.jog_locked = True
+        self.stop_queue = []
         self.home_queue = []
         for mid in self._ids():
             self._publish(mid, 4)
         self._event("停止失能（全部 %s）" % self._ids(), action="disable_all")
-        print("[warn] 停止失能：已下发 %s（来源 %s）" % (self._ids(), source), flush=True)
+        print("[warn] 停止失能：已下发 %s（来源 %s；点动已清并锁定到摇杆回中）" % (self._ids(), source), flush=True)
 
     def _on_cmd_result(self, msg):
         """控制器最终结果：回默认被拒/命令被拒必须可见，不能再静默。"""
@@ -318,6 +336,28 @@ class GamepadNode(Node):
 
     def _binding(self, action):
         return self._cfg().get(action)
+
+    def _jog_binding_error(self):
+        """点动绑定安全检查（2026-11-11 事故后加）。
+
+        扳机轴静止时是 -1，若把 jog 绑到 LT-/RT+，`_pressed` 会一直为真，
+        电机在失能后下一帧又被速度命令推起来。点动必须是回中轴（左/右摇杆），
+        且 +/− 不能是同一个轴、同一个方向。
+        """
+        g = self._cfg()
+        a, b = g.get("jog:+"), g.get("jog:-")
+        for name, x in (("jog:+", a), ("jog:-", b)):
+            if isinstance(x, dict) and x.get("type") == "axis":
+                try:
+                    idx = int(x.get("index", -1))
+                except Exception:
+                    idx = -1
+                if idx in (4, 5):
+                    return "%s 绑到扳机轴 %d（静止值不为 0）" % (name, idx)
+        if isinstance(a, dict) and isinstance(b, dict) and a.get("type") == "axis" and b.get("type") == "axis":
+            if int(a.get("index", -1)) == int(b.get("index", -1)) and int(a.get("dir", 1)) == int(b.get("dir", 1)):
+                return "点动+ 与点动- 同轴同向"
+        return ""
 
     def _axis_allowed(self, idx):
         """同一根摇杆的 X/Y 互斥，且必须回正后才能换方向。
@@ -523,6 +563,21 @@ class GamepadNode(Node):
             self._cycle(-1)
 
     def _jog(self, now):
+        if self.estop or self.jog_map_bad:
+            if self.jog_dir:
+                self._stop_hold(self.jog_id)
+                self.jog_dir = 0
+                self.jog_id = None
+            if self.jog_map_bad and self._jog_bad_logged != self.jog_map_bad:
+                self._jog_bad_logged = self.jog_map_bad
+                print("[error] 点动绑定不安全，已禁止点动：%s" % self.jog_map_bad, flush=True)
+                self._event("点动绑定不安全，已禁止点动：" + self.jog_map_bad, action="jog_invalid")
+            return
+        if self.jog_locked:
+            if not (self._pressed("jog:+") or self._pressed("jog:-")):
+                self.jog_locked = False
+                print("[info] 点动输入已回中，失能锁解除", flush=True)
+            return
         wanted = 0
         if self._pressed("jog:+"):
             wanted = 1
