@@ -211,14 +211,6 @@
     card2.appendChild(U.el("div", "inp-note", "接收器插 Jetson 时，本页也能收到原始按键/轴并做按键绑定；测试读数来自 Jetson 推送，执行仍由 gamepad_node 独立完成。"));
     right.appendChild(card2);
 
-    /* 实时 */
-    var card3 = U.el("div", "inp-card");
-    card3.appendChild(U.el("div", "inp-cardtitle", "实时状态"));
-    var motorLine = U.el("div", "inp-line"); motorLine.setAttribute("data-input-live", "motor"); card3.appendChild(motorLine);
-    var liveLine = U.el("div", "inp-line"); liveLine.setAttribute("data-input-live", "active"); card3.appendChild(liveLine);
-    var capLine = U.el("div", "inp-line wait"); capLine.setAttribute("data-input-live", "capture"); card3.appendChild(capLine);
-    right.appendChild(card3);
-
     /* 按钮 */
     var btns = U.el("div", "inp-btns");
     var reset = U.el("button", "ghost", "恢复默认映射");

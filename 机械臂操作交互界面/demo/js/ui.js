@@ -143,6 +143,8 @@
 
   UI.renderSidebar = function () {
     var cfg = store.cfg, host = U.$("#sidebarBody");
+    /* 重建 DOM 时保住用户当前的滚动位置：切换电机/重绘面板不应让侧栏自己漂 */
+    var keepScrollTop = host.scrollTop;
     host.innerHTML = "";
 
     if (cfg.transport.type !== "usb" && cfg.transport.type !== "jetson") cfg.transport.type = "jetson";
@@ -446,6 +448,7 @@
     ], kbOn));
     /* 刚重建的输入面板里实时行是空的：立刻补一次，避免推摇杆/换电机时字幕闪一下 */
     if (APP.input && APP.input.syncLive) APP.input.syncLive();
+    host.scrollTop = keepScrollTop;
   };
 
   function kvRow(label, valueId) {
