@@ -689,6 +689,22 @@ window.APP = window.APP || {};
       bus.emit("motors-changed");
       bus.emit("pose-changed");
     },
+    /* 按电机编号从后往前依次回默认位置（每台间隔 stepMs，前一台到不了位不影响后一台） */
+    goDefaultAllSeq: function (stepMs) {
+      if (this.estop) { log.error("急停保持中：已拦截『回默认位置』"); return; }
+      var self = this, gap = Math.max(0, Number(stepMs) || 200);
+      var snap = (store.cfg.poses || {}).def;
+      var list = this.motors.slice().sort(function (a, b) { return b.id - a.id; });
+      var n = 0;
+      list.forEach(function (m, i) {
+        var v = snap && snap.angles && snap.angles[m.id] != null ? snap.angles[m.id] : m.defaultPosDeg;
+        if (v == null) return;
+        setTimeout(function () { self.moveTo(m.id, v); }, i * gap);
+        n++;
+      });
+      if (!n) { log.warn("没有可用的默认位置，什么都没发"); return; }
+      log.info("回默认位置：按编号从后往前依次下发，" + n + " 台，间隔 " + gap + " ms" + (snap ? "（快照 " + snap.date + "）" : "（无快照，用各电机默认角）"));
+    },
     goDefaultAll: function () {
       if (this.estop) { log.error("急停保持中：已拦截『回默认位置』"); return; }
       var snap = (store.cfg.poses || {}).def;
