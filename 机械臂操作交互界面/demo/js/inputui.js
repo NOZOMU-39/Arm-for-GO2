@@ -57,7 +57,11 @@
       grid.appendChild(gh);
       rows.forEach(function (a) {
         var row = U.el("div", "inp-row");
-        row.appendChild(U.el("div", "inp-act", a.label));
+        var nm = U.el("div", "inp-act");
+        nm.appendChild(U.el("div", "inp-actname", a.label));
+        if (a.desc) nm.appendChild(U.el("div", "inp-actdesc", a.desc));
+        nm.title = a.label + (a.desc ? "：" + a.desc : "");
+        row.appendChild(nm);
         devices().forEach(function (d) {
           var btn = U.el("button", "kcap" + (hasBind(d.id, a.id) ? "" : " empty"));
           btn.textContent = hasBind(d.id, a.id) ? labelOf(d.id, a.id) : "未绑定";
@@ -143,6 +147,29 @@
     card0.appendChild(fileIn);
     right.appendChild(card0);
 
+    /* 同步到 Jetson：Jetson 上跑 tools/input_map_sync/server.py，改键位自动推过去 */
+    var cardS = U.el("div", "inp-card");
+    cardS.appendChild(U.el("div", "inp-cardtitle", "同步到 Jetson"));
+    var sc = IN.syncCfg();
+    var urlRow = U.el("div", "row");
+    urlRow.appendChild(U.el("label", null, "Jetson 地址"));
+    var urlIn = U.el("input"); urlIn.value = sc.url || ""; urlIn.placeholder = "http://192.168.31.114:8899";
+    urlIn.onchange = function () { sc.url = urlIn.value.trim(); store.save(); log.info("Jetson 同步地址：" + (sc.url || "（空）")); };
+    urlRow.appendChild(urlIn);
+    cardS.appendChild(urlRow);
+    var autoRow = U.el("div", "row");
+    autoRow.appendChild(U.el("label", null, "改键位自动推送"));
+    var autoCb = U.el("input"); autoCb.type = "checkbox"; autoCb.checked = sc.auto !== false;
+    autoCb.onchange = function () { sc.auto = autoCb.checked; store.save(); log.info("自动推送：" + (sc.auto ? "开" : "关")); };
+    autoRow.appendChild(autoCb);
+    cardS.appendChild(autoRow);
+    var syncBtn = U.el("button", "ghost", "立即同步");
+    syncBtn.onclick = function () { IN.syncPush(); };
+    var srow = U.el("div", "inp-btns"); srow.appendChild(syncBtn); cardS.appendChild(srow);
+    var syncLine = U.el("div", "inp-line wait"); syncLine.setAttribute("data-input-live", "sync"); cardS.appendChild(syncLine);
+    cardS.appendChild(U.el("div", "inp-note", "Jetson 上先运行 tools/input_map_sync/server.py（默认 8899 端口）；它把映射存成文件，Jetson 侧手柄程序照这份文件执行。界面不开时手柄照样能控臂。"));
+    right.appendChild(cardS);
+
     /* 点动参数 */
     var card1 = U.el("div", "inp-card");
     card1.appendChild(U.el("div", "inp-cardtitle", "点动参数"));
@@ -167,7 +194,8 @@
     card2.appendChild(U.el("div", "inp-cardtitle", "手柄测试"));
     var padLine = U.el("div", "inp-line"); padLine.setAttribute("data-input-live", "pad"); card2.appendChild(padLine);
     var axLine = U.el("div", "inp-line mono"); axLine.setAttribute("data-input-live", "axes"); card2.appendChild(axLine);
-    card2.appendChild(U.el("div", "inp-note", "接收器插在 Jetson 上就是标准 HID（/dev/input/js0），这张表与平台无关。"));
+    card2.appendChild(U.el("div", "inp-note", "按钮对照：A=下方键 / B=右侧键 / X=左侧键 / Y=上方键；LB、RB=左右肩键；LT、RT=左右扳机；Start=菜单键 / Back=视图键；LS、RS=左右摇杆按下。"));
+    card2.appendChild(U.el("div", "inp-note", "接收器插 Jetson 时是标准 HID（/dev/input/js0），这张表与平台无关。"));
     right.appendChild(card2);
 
     /* 实时 */

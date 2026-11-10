@@ -300,3 +300,13 @@ body.col-chart #chartPanel{overflow:hidden}
 .inp-warn{color:#ffb648;font-size:11px;margin-top:6px}
 .inp-warnline{color:#e08a8a;font-size:11px;line-height:1.4}
 .inp-btns{margin-top:2px}
+
+.inp-actname{font-size:12px;color:#dcebf8;line-height:1.25}
+.inp-actdesc{font-size:10px;color:#6f8296;line-height:1.3;margin-top:1px}
+.inp-note{white-space:pre-line}
+
+/* 分区标题：统一左对齐（箭头固定宽，标题紧跟，状态靠右） */
+.sec>summary{justify-content:flex-start}
+.sec>summary::before{display:inline-block;flex:none;width:14px;text-align:center;margin-right:8px}
+.sec>summary>span:first-of-type{flex:none;padding-left:2px;text-align:left}
+.sec>summary .st{margin-left:auto;padding-left:10px;text-align:right;white-space:nowrap}
