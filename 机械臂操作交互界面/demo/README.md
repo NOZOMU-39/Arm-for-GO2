@@ -7,6 +7,13 @@
 
 双击 index.html，或拖进 Edge。file:// 直开即可，不需要服务器、不需要联网。
 
+## 第六十八版改了什么
+
+- P6.2 控制下行第一段：demo 的运动指令不再只改虚拟目标，真机模式下会 POST 到 real_bridge 的 /cmd，由桥转成 0x07 语义关节指令。
+- real_bridge 默认仍是只读；只有显式加 --allow-commands 才接受 /cmd。指令最终由 Jetson 的 arm_controller 做限幅、在线、急停安全链裁决，控制器拒绝时不落 CAN。
+- 急停保持会向全部电机发 stop-hold；退出急停不会自动恢复运动。
+- 已实测：桥 → 网关 → controller 的 stop-hold 通路打通；9999° 越限指令被 controller 明确拦截，未落总线。
+
 ## 第六十七版改了什么
 
 - 连接方式只保留两项：Jetson TCP 网关、USB 直连（纯电机调试）；删掉 ESP32 无线。

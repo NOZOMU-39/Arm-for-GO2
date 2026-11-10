@@ -294,6 +294,13 @@ window.APP = window.APP || {};
   };
   APP.Motor = Motor;
 
+  /* 真机语义指令：real_bridge 未以 --allow-commands 启动时会被 403 拒绝，这里只负责发。 */
+  function sendRealCmd(id, kind, deg, spd) {
+    if (!(APP.real && APP.real.active)) return false;
+    return APP.real.sendCommand({ motor_id: Number(id), kind: Number(kind),
+      deg: Number(deg) || 0, spd_dps: Number(spd) || 0 });
+  }
+
   /* ---------- 虚拟总线 ---------- */
   var mock = APP.mock = {
     motors: [],
@@ -556,7 +563,7 @@ window.APP = window.APP || {};
     setEstop: function (on) {
       this.estop = !!on;
       if (on) {
-        this.motors.forEach(function (m) { m.targetOut = m.angle(); });
+        this.motors.forEach(function (m) { m.targetOut = m.angle(); sendRealCmd(m.id, 3, 0, 0); });
         log.error("紧急停止（保持）：全部运动指令已锁定，保持当前位置；解除后才能再动");
       } else {
         log.ok("急停已解除：可以继续下发运动指令");
@@ -585,6 +592,7 @@ window.APP = window.APP || {};
       if (!m.inLimit(deg)) { log.error("移动到 " + U.fmt(deg) + "° 被拦截：" + m.name + " 超出软限位 [" + m.limMinDeg + ", " + m.limMaxDeg + "]"); return; }
       if (!m.online) { log.error(m.name + " 离线，命令未发送"); return; }
       m.targetOut = deg;
+      sendRealCmd(id, 1, deg, 0);
       log.tx("TX 0xA4 " + m.name + " 目标 " + U.fmt(deg, 2) + "°（多圈绝对角）");
     },
     moveBy: function (id, delta) {
@@ -599,6 +607,7 @@ window.APP = window.APP || {};
       var m = this.find(id);
       if (!m) return;
       m.targetOut = m.angle();
+      sendRealCmd(id, 3, 0, 0);
       log.tx("TX 0x81 " + m.name + " 停止");
     },
     disable: function (id) {
@@ -606,6 +615,7 @@ window.APP = window.APP || {};
       if (!m) return;
       m.targetOut = m.angle();
       m.current = 0;
+      sendRealCmd(id, 4, 0, 0);
       log.tx("TX 0x80 " + m.name + " 失能（掉力）");
     },
     setZero: function (id, x) {
@@ -766,7 +776,7 @@ window.APP = window.APP || {};
       }
       REAL.active = true;
       REAL.bridge = realUrl();
-      log.info("真机模式：订阅 " + REAL.bridge + "/events（只读，不含任何运动指令）");
+      log.info("真机模式：订阅 " + REAL.bridge + "/events；运动指令走 /cmd，需 real_bridge 以 --allow-commands 启动");
       this._connect();
       return true;
     },
@@ -775,6 +785,17 @@ window.APP = window.APP || {};
       REAL.link = false;
       if (REAL.es) { try { REAL.es.close(); } catch (e) {} REAL.es = null; }
       log.warn("已停止订阅真机遥测");
+    },
+    sendCommand: function (cmd) {
+      if (!REAL.active) return false;
+      if (!REAL.link) { log.warn("真机遥测未连接，指令未发送"); return false; }
+      fetch(realUrl() + "/cmd", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cmd)
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j || !j.ok) log.error("真机指令被拒：" + ((j && j.error) || "未知原因"));
+      }).catch(function (e) { log.warn("真机指令发送失败：" + e.message); });
+      return true;
     },
     _connect: function () {
       var self = this;

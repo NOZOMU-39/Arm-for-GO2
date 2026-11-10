@@ -1,4 +1,5 @@
 """frames 编解码单测 —— 协议格式按 wifi_can_client.py(界面客户端) 手工推算的固定字节向量"""
+import json
 import socket
 
 import pytest
@@ -6,8 +7,8 @@ import pytest
 from tcp_gateway.frames import (CMD_ENABLE_BATCH, FRAME_CAN_BATCH, FRAME_CAN_PUSH,
                                 FRAME_CAN_SEND, FRAME_CMD_REQ, FRAME_CMD_RESP,
                                 decode_batch, decode_can_block, decode_can_send,
-                                decode_frame, encode_batch_push, encode_can_block,
-                                encode_frame, encode_single_push)
+                                decode_frame, decode_joint_cmd, encode_batch_push,
+                                encode_can_block, encode_frame, encode_single_push)
 
 
 def test_frame_envelope():
@@ -57,6 +58,18 @@ def test_decode_can_block():
     blk = encode_can_block(0x242, False, 99, bytes([0x92, 0, 0, 0, 0, 0, 0, 0]))
     cid, extd, ts, data = decode_can_block(blk)
     assert (cid, extd, ts) == (0x242, False, 99) and data[0] == 0x92
+
+
+def test_decode_joint_cmd():
+    p = json.dumps({"motor_id": 2, "kind": 1, "deg": 12.5, "spd_dps": 20}).encode()
+    assert decode_joint_cmd(p) == {"motor_id": 2, "kind": 1, "deg": 12.5, "spd_dps": 20.0}
+
+
+def test_decode_joint_cmd_rejects_bad():
+    assert decode_joint_cmd(b"{}") is None
+    assert decode_joint_cmd(b'{"motor_id":99,"kind":1}') is None
+    assert decode_joint_cmd(b'{"motor_id":1,"kind":9}') is None
+    assert decode_joint_cmd(b'{"motor_id":1,"kind":1,"deg":"NaN"}') is None
 
 
 def test_negotiate_command_payload():
