@@ -144,7 +144,7 @@
     /* 配置文件：本界面只做配置，执行交给 Jetson 侧独立程序 */
     var card0 = U.el("div", "inp-card");
     card0.appendChild(U.el("div", "inp-cardtitle", "配置文件"));
-    card0.appendChild(U.el("div", "inp-note", "本面板只负责配置。连上 Jetson 后映射会自动同步过去，不用手动拷；导出 JSON 只作离线备份或换机用。手柄接收器插在 Jetson 上时，由 Jetson 侧独立程序直接读手柄控臂，不依赖这个界面。"));
+    card0.appendChild(U.el("div", "inp-note", "只做配置；连上 Jetson 后自动同步。导出 JSON 仅作备份或换机；手柄执行不依赖本界面。"));
     var expBtn = U.el("button", "ghost", "导出映射 JSON");
     expBtn.onclick = function () { IN.exportMap(); };
     var impBtn = U.el("button", "ghost", "导入映射 JSON");
@@ -179,36 +179,33 @@
       card1.appendChild(r);
       return i;
     }
-    numRow("步长", ci.jog.stepDeg, "0.1", function (v) { ci.jog.stepDeg = Math.max(0.01, v); store.save(); }, "°");
-    numRow("连发频率", ci.jog.rateHz, "1", function (v) { ci.jog.rateHz = Math.max(1, v); store.save(); }, "Hz");
     numRow("加速倍率", ci.jog.fastMul, "0.5", function (v) { ci.jog.fastMul = Math.max(1, v); store.save(); }, "×");
     /* 摇杆死区：滑杆实时生效，越大越不灵敏 */
     var dzRow = U.el("div", "row");
     dzRow.appendChild(U.el("label", null, "摇杆死区"));
     var dzIn = U.el("input", "inp-range"); dzIn.type = "range"; dzIn.min = "0.05"; dzIn.max = "0.60"; dzIn.step = "0.01";
-    var dzVal = (ci.gamepad && ci.gamepad.deadzone) || 0.28;
+    var dzVal = (ci.gamepad && ci.gamepad.deadzone) || 0.35;
     dzIn.value = dzVal;
     var dzOut = U.el("span", "inp-unit", Number(dzVal).toFixed(2));
     dzIn.oninput = function () {
       ci.gamepad = ci.gamepad || {};
-      ci.gamepad.deadzone = Math.max(0.05, Math.min(0.6, parseFloat(dzIn.value) || 0.28));
+      ci.gamepad.deadzone = Math.max(0.05, Math.min(0.6, parseFloat(dzIn.value) || 0.35));
       dzOut.textContent = ci.gamepad.deadzone.toFixed(2);
       store.save();
       if (IN.syncSchedule) IN.syncSchedule();
     };
     dzRow.appendChild(dzIn); dzRow.appendChild(dzOut);
     card1.appendChild(dzRow);
-    card1.appendChild(U.el("div", "inp-note", "死区越大越不灵敏：摇杆推过死区才算按下，回到死区的六成才算松开。"));
+    card1.appendChild(U.el("div", "inp-note", "死区越大越不灵敏：推过死区才算按下，退回死区的六成才算松开。Jetson 手柄同样生效，改完约 1 秒同步到板上；切换电机另有 180ms 冷却。"));
     right.appendChild(card1);
 
     /* 手柄测试 */
-    var card2 = U.el("div", "inp-card");
+    var card2 = U.el("div", "inp-card wide");
     card2.appendChild(U.el("div", "inp-cardtitle", "手柄测试"));
     var padLine = U.el("div", "inp-line"); padLine.setAttribute("data-input-live", "pad"); card2.appendChild(padLine);
     var axLine = U.el("div", "inp-line mono"); axLine.setAttribute("data-input-live", "axes"); card2.appendChild(axLine);
-    card2.appendChild(U.el("div", "inp-note", "按钮对照：A=下方键 / B=右侧键 / X=左侧键 / Y=上方键；LB、RB=左右肩键；LT、RT=左右扳机；Start=菜单键 / Back=视图键；LS、RS=左右摇杆按下。"));
-    card2.appendChild(U.el("div", "inp-note", "接收器插 Jetson 时是标准 HID（/dev/input/js0），这张表与平台无关。"));
-    card2.appendChild(U.el("div", "inp-note", "接收器插 Jetson 时，本页也能收到原始按键/轴并做按键绑定；测试读数来自 Jetson 推送，执行仍由 gamepad_node 独立完成。"));
+    card2.appendChild(U.el("div", "inp-note", "A=下方键 / B=右侧键 / X=左侧键 / Y=上方键；LB、RB=肩键；LT、RT=扳机；Start=菜单 / Back=视图；LS、RS=摇杆按下。"));
+    card2.appendChild(U.el("div", "inp-note", "接收器插 Jetson 时，这里也能绑定；读数来自 Jetson 推送，执行由 gamepad_node 独立完成。"));
     right.appendChild(card2);
 
     /* 按钮 */

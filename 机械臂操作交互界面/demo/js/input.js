@@ -96,11 +96,12 @@
 
   function ensureDeadzone() {
     var c = cfg();
-    if (c.deadzoneVersion === 2) return;
+    if (c.deadzoneVersion === 3) return;
     c.gamepad = c.gamepad || {};
-    /* 老配置里默认死区是 0.15，手感太灵敏：只迁移一次到 0.28，用户之后自己调的值不动 */
-    if (c.gamepad.deadzone == null || Math.abs(Number(c.gamepad.deadzone) - 0.15) < 1e-6) c.gamepad.deadzone = 0.28;
-    c.deadzoneVersion = 2;
+    var v = Number(c.gamepad.deadzone);
+    /* 默认 0.15→0.28 仍偏灵敏，再迁一次到 0.35；用户手动调过的值（如 0.45/0.50）保留 */
+    if (!isFinite(v) || Math.abs(v - 0.15) < 1e-6 || Math.abs(v - 0.28) < 1e-6) c.gamepad.deadzone = 0.35;
+    c.deadzoneVersion = 3;
     store.save();
   }
 
@@ -376,7 +377,14 @@
     actionsForInput(dev, value).forEach(function (a) { pressAction(a, dev); });
   }
 
+  var lastSwitchAt = 0;
   function fireEdge(a) {
+    // 遥控够用即可：切换电机加 180ms 冷却，键盘长按/手柄抖杆都不会连续跳台
+    if (a === "nextMotor" || a === "prevMotor") {
+      var now = performance.now();
+      if (now - lastSwitchAt < 180) return;
+      lastSwitchAt = now;
+    }
     if (a === "estopToggle") {
       var on = !mock.estop;
       mock.setEstop(on);
