@@ -4,6 +4,7 @@
   帧封装: [2B 总长 BE = 1+len(payload)] [1B 类型] [载荷]; 长度上限 4096
   类型:   0x01 CMD_REQ(PC→设备) / 0x02 CMD_RESP / 0x03 CAN_PUSH 单帧(未协商)
           0x04 CAN_SEND(PC→设备) / 0x05 CAN_BATCH 批帧推送(协商后)
+          0x06 TELEMETRY(设备→PC JSON) / 0x07 JOINT_CMD(PC→设备 JSON, 语义关节指令)
   CAN 帧载荷(0x03/0x05 内帧块): [4B can_id BE][1B extd][4B timestamp_ms BE][1B dlc][data]
   0x04 发送载荷: [4B can_id BE][1B extd][data](dlc 隐式=len(data))
   批帧 0x05 载荷: [2B 帧数 BE][N × 帧块]
@@ -13,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import math
 import struct
 
 # 帧类型
@@ -22,6 +24,7 @@ FRAME_CAN_PUSH = 0x03
 FRAME_CAN_SEND = 0x04
 FRAME_CAN_BATCH = 0x05
 FRAME_TELEMETRY = 0x06   # 遥测推送(JSON, 订阅后才有; 旧客户端不会收到)
+FRAME_JOINT_CMD = 0x07   # 语义关节指令(JSON) → /arm/joint_cmd, 由 controller 做限幅/安全链
 
 # 命令码
 CMD_ENABLE_BATCH = 0x0A13
@@ -32,6 +35,32 @@ CMD_QUERY_RTC = 0x0A11
 CMD_TELEMETRY = 0x0A20    # 订阅遥测(READ-ONLY): 之后该连接只收 0x06, 不参与 CAN 发送
 
 MAX_FRAME = 4096
+JOINT_KINDS = (1, 2, 3, 4, 5)   # 与 arm_interfaces/JointCmd.msg 一致
+
+
+def decode_joint_cmd(payload: bytes) -> dict | None:
+    """0x07 载荷 → {motor_id, kind, deg, spd_dps}；字段非法返回 None。
+
+    只做协议层校验，不在这里判断限位/在线/急停——那是 controller 的安全链。
+    """
+    try:
+        obj = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    try:
+        motor_id = int(obj.get("motor_id", 0))
+        kind = int(obj.get("kind", 0))
+        deg = float(obj.get("deg", 0.0))
+        spd = float(obj.get("spd_dps", 0.0))
+    except (TypeError, ValueError):
+        return None
+    if not (1 <= motor_id <= 32) or kind not in JOINT_KINDS:
+        return None
+    if not math.isfinite(deg) or not math.isfinite(spd):
+        return None
+    return {"motor_id": motor_id, "kind": kind, "deg": deg, "spd_dps": spd}
 
 
 # ---------- 解码(收) ----------

@@ -28,6 +28,8 @@ def _stack(context):
     schedule = LaunchConfiguration("schedule").perform(context)
     same_gap = LaunchConfiguration("same_motor_gap_ms").perform(context)
     poll_order = LaunchConfiguration("poll_order").perform(context)
+    read_only = LaunchConfiguration("read_only").perform(context)
+    allow_joint = LaunchConfiguration("allow_joint_cmd").perform(context)
     backend = LaunchConfiguration("backend").perform(context)
     chardev = LaunchConfiguration("chardev_dev").perform(context)
     actions = [ExecuteProcess(cmd=["can_bridge", "--ros-args",
@@ -36,16 +38,18 @@ def _stack(context):
                               name="can_bridge", output="screen")]
     if tele:
         actions += [
-            LogInfo(msg="遥测模式: can_bridge + arm_controller + tcp_gateway(只读, "
-                     "丢弃一切 CAN 发送) —— Windows 界面可连, 只能看不能动"),
-            ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", "read_only:=true",
+            LogInfo(msg="遥测模式: can_bridge + arm_controller + tcp_gateway"
+                     + ("(只读, 丢弃一切 CAN 发送)" if read_only == "true"
+                        else "(语义控制已开, controller 负责限幅/安全链)")),
+            ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", f"read_only:={read_only}",
                                "-p", f"poll_interval_ms:={poll_ms}",
                                "-p", f"frame_gap_min_ms:={gap_ms}",
                                "-p", f"schedule:={schedule}",
                                "-p", f"same_motor_gap_ms:={same_gap}",
                                "-p", f"poll_order:={poll_order}"],
                            name="arm_controller", output="screen"),
-            ExecuteProcess(cmd=["tcp_gateway", "--ros-args", "-p", "allow_can_send:=false"],
+            ExecuteProcess(cmd=["tcp_gateway", "--ros-args", "-p", "allow_can_send:=false",
+                               "-p", f"allow_joint_cmd:={allow_joint}"],
                            name="tcp_gateway", output="screen"),
         ]
     elif ctrl:
@@ -83,6 +87,10 @@ def generate_launch_description():
                               description="interleaved 下同一台电机的命令间隔(ms); 实测 1.5 零丢、1.0 偶发丢, 2.0 保守"),
         DeclareLaunchArgument("poll_order", default_value="",
                               description="轮询顺序, 逗号分隔电机 ID; 空=按档案顺序, 未列出的电机追加到末尾"),
+        DeclareLaunchArgument("read_only", default_value="true",
+                              description="true=只发查询, 不发 0x81, 拒绝 JointCmd; false=允许语义控制"),
+        DeclareLaunchArgument("allow_joint_cmd", default_value="false",
+                              description="true=tcp_gateway 接受 0x07 语义关节指令并转 /arm/joint_cmd"),
         DeclareLaunchArgument("backend", default_value="chardev",
                               description="can_bridge 后端: chardev(PCAN字符设备, 当前默认) 或 socketcan(netdev)"),
         DeclareLaunchArgument("chardev_dev", default_value="/dev/pcanusb32",

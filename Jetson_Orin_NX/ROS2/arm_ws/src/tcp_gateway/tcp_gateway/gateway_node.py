@@ -3,6 +3,7 @@
 仿 ESP32 v2.1.3 TCP 协议(帧协议细节见 frames.py, 客户端 = 界面 wifi_can_client.py 原样可用):
   - 监听 8888(TCP), 兼容帧封装/批帧协商(0x0A13→回 BATCH)/命令响应
   - 0x04 CAN_SEND → 发布 /arm/can/tx(can_bridge 发上总线)
+  - 0x07 JOINT_CMD → 发布 /arm/joint_cmd(controller 做限幅/在线/急停安全链; 默认关闭)
   - 订阅 /arm/can/rx → 按客户端协商状态推 0x03 单帧 / 0x05 批帧
   - timestamp_ms = 进程单调时钟(ESP32 开机计时语义的替代)
   - 单主纪律(v1): 界面是总线主(它自己轮询/安全链), controller 不启动或 poll_enable:=false
@@ -18,13 +19,13 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 
-from arm_interfaces.msg import ArmStatus, CanFrame, MotorState
+from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState
 
 from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RTC,
                      CMD_SET_CAN_RATE, CMD_TELEMETRY, FRAME_CAN_PUSH, FRAME_CAN_SEND,
-                     FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_TELEMETRY, decode_can_send,
-                     decode_frame, encode_batch_push, encode_frame, encode_single_push,
-                     encode_telemetry)
+                     FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_JOINT_CMD, FRAME_TELEMETRY,
+                     decode_can_send, decode_frame, decode_joint_cmd, encode_batch_push,
+                     encode_frame, encode_single_push, encode_telemetry)
 
 Q = lambda: QoSProfile(depth=100, history=HistoryPolicy.KEEP_LAST,
                        reliability=ReliabilityPolicy.RELIABLE)
@@ -50,7 +51,11 @@ class GatewayNode(Node):
         # 只读遥测模式: false 时丢弃一切 0x04 CAN 发送(连"误发"也不上总线)
         self.declare_parameter("allow_can_send", True)
         self._allow_can_send = bool(self.get_parameter("allow_can_send").value)
+        # 语义关节指令: 默认关闭; 打开后 0x07 JSON 才转 /arm/joint_cmd, 由 controller 统一做安全链
+        self.declare_parameter("allow_joint_cmd", False)
+        self._allow_joint_cmd = bool(self.get_parameter("allow_joint_cmd").value)
         self.pub_tx = self.create_publisher(CanFrame, "/arm/can/tx", Q())
+        self.pub_joint = self.create_publisher(JointCmd, "/arm/joint_cmd", Q())
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
         # 遥测: 处理好的电机状态/臂状态(订阅后才推, 只读, 不参与 CAN 发送)
         self.sub_state = self.create_subscription(MotorState, "/arm/motor_states", self._on_motor_state, Q())
@@ -181,6 +186,23 @@ class GatewayNode(Node):
                     for i, b in enumerate(data):
                         msg.data[i] = b
                     self.pub_tx.publish(msg)
+                elif ftype == FRAME_JOINT_CMD:
+                    if not self._allow_joint_cmd:
+                        self.get_logger().warn("未开启语义关节指令: 已丢弃一条 0x07(allow_joint_cmd=false)")
+                        continue
+                    cmd = decode_joint_cmd(payload)
+                    if cmd is None:
+                        self.get_logger().warn("0x07 载荷非法: 已丢弃")
+                        continue
+                    msg = JointCmd()
+                    msg.header.stamp = self.get_clock().now().to_msg()
+                    msg.motor_id = int(cmd["motor_id"])
+                    msg.kind = int(cmd["kind"])
+                    msg.deg = float(cmd["deg"])
+                    msg.spd_dps = float(cmd["spd_dps"])
+                    self.pub_joint.publish(msg)
+                    self.get_logger().info(
+                        f"JointCmd #{msg.motor_id} kind={msg.kind} deg={msg.deg:.2f} spd={msg.spd_dps:.1f}")
                 elif ftype == FRAME_CMD_REQ:
                     self._handle_cmd(conn, payload)
                 else:

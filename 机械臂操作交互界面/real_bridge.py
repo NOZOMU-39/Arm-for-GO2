@@ -1,20 +1,23 @@
-"""real_bridge.py —— 只读遥测桥（P6.1）：Jetson TCP 8888 → 浏览器 SSE
+"""real_bridge.py —— 遥测桥 + 可选语义指令桥（P6.2）：Jetson TCP 8888 ↔ 浏览器 SSE/HTTP
 
 为什么需要它：
-  demo 是纯 HTML/JS，浏览器不能开原始 TCP；这个桥是唯一一条到 Jetson 的 TCP 连接，
-  把 0x06 遥测帧转成 SSE 事件流，界面用 EventSource 订阅。
+  demo 是纯 HTML/JS，浏览器不能开原始 TCP；这个桥把 Jetson 的 0x06 遥测转成 SSE，
+  并在显式开启后，把浏览器的 POST /cmd 转成 0x07 语义关节指令（JSON）。
 
-只读红线（2026-11-10 用户要求）：
-  - 本桥只发送「订阅遥测」命令，从不发送 CAN 帧、从不发运动指令；
-  - Jetson 侧遥测模式同时以 allow_can_send=false 启动网关，误发也会被丢。
+安全边界：
+  - 默认**只读**：不加 --allow-commands 时，/cmd 一律 403；
+  - 开启后也只发语义指令，不发原始 CAN 帧；Jetson 侧 tcp_gateway 的 allow_can_send 仍为 false；
+  - 指令最终由 arm_controller 的限幅/在线/急停安全链裁决，控制器拒绝时不落总线；
+  - 桥只绑 127.0.0.1；本机任何页面都能访问，调试完请关掉 --allow-commands。
 
 用法：
-  python real_bridge.py                      # 连 192.168.31.114:8888，听 127.0.0.1:8899
+  python real_bridge.py                      # 只读：连 192.168.31.114:8888，听 127.0.0.1:8899
+  python real_bridge.py --allow-commands     # 允许 POST /cmd（调试/实装时显式开）
   python real_bridge.py --jetson 192.168.31.114:8888 --listen 127.0.0.1:8899
 
 浏览器端：
-  EventSource("http://127.0.0.1:8899/events")
-  事件 data 为 JSON：{"type":"motor"|"status"|"hello"|"link", ...}
+  EventSource("http://127.0.0.1:8899/events")  # 遥测
+  POST http://127.0.0.1:8899/cmd              # {"motor_id":1,"kind":1,"deg":10,"spd_dps":20}
 
 依赖：仅标准库（http.server / socket / queue / threading）。
 """
@@ -30,6 +33,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FRAME_TELEMETRY = 0x06
+FRAME_JOINT_CMD = 0x07
 FRAME_CMD_REQ = 0x01
 CMD_TELEMETRY = 0x0A20
 MAX_FRAME = 4096
@@ -63,9 +67,10 @@ def decode_telemetry(payload: bytes) -> dict | None:
 class Hub:
     """持有上游连接的最新快照，并向所有 SSE 订阅者分发给定长队列。"""
 
-    def __init__(self, jetson: str, port: int):
+    def __init__(self, jetson: str, port: int, allow_commands: bool = False):
         self.jetson = jetson
         self.port = port
+        self.allow_commands = bool(allow_commands)
         self._lock = threading.Lock()
         self._clients: set[queue.Queue] = set()
         self.link_up = False
@@ -148,6 +153,16 @@ class Hub:
                 self.status = obj
             self._broadcast(obj)
 
+    def send_joint_cmd(self, obj: dict) -> None:
+        """发一条语义关节指令(0x07 JSON)；短连接，不干扰遥测 SSE 的长连接。"""
+        if not self.allow_commands:
+            raise PermissionError("real_bridge 未开启 --allow-commands")
+        payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = bytes([FRAME_JOINT_CMD]) + payload
+        with socket.create_connection((self.jetson, self.port), timeout=3) as s:
+            s.sendall(struct.pack(">H", len(body)) + body)
+            s.shutdown(socket.SHUT_WR)
+
     def snapshot_events(self) -> list[dict]:
         with self._lock:
             motors = list(self.motors.values())
@@ -168,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _cors(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
     def do_OPTIONS(self) -> None:  # noqa: N802
@@ -184,6 +199,7 @@ class Handler(BaseHTTPRequestHandler):
                 "jetson": f"{self.hub.jetson}:{self.hub.port}",
                 "link_up": self.hub.link_up,
                 "motors": len(self.hub.motors),
+                "allow_commands": self.hub.allow_commands,
                 "rx": self.hub.rx_count,
                 "last_rx_age_s": (round(time.time() - self.hub.last_rx_t, 3)
                                   if self.hub.last_rx_t else None),
@@ -202,6 +218,41 @@ class Handler(BaseHTTPRequestHandler):
         self._cors()
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.path.split("?")[0] != "/cmd":
+            self.send_response(404)
+            self._cors()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            obj = json.loads(self.rfile.read(n).decode("utf-8"))
+            if not isinstance(obj, dict):
+                raise ValueError("body must be object")
+            mid = int(obj.get("motor_id", 0))
+            kind = int(obj.get("kind", 0))
+            if not (1 <= mid <= 32) or kind not in (1, 2, 3, 4, 5):
+                raise ValueError("motor_id/kind 非法")
+            cmd = {"motor_id": mid, "kind": kind,
+                   "deg": float(obj.get("deg", 0.0)),
+                   "spd_dps": float(obj.get("spd_dps", 0.0))}
+            self.hub.send_joint_cmd(cmd)
+            body = json.dumps({"ok": True}, ensure_ascii=False).encode()
+            code = 200
+        except PermissionError as exc:
+            body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+            code = 403
+        except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
+            body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+            code = 400
+        self.send_response(code)
+        self._cors()
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _sse(self) -> None:
         self.send_response(200)
@@ -242,15 +293,18 @@ def main() -> None:
                     help="Jetson tcp_gateway 地址 (默认 192.168.31.114:8888)")
     ap.add_argument("--listen", default="127.0.0.1:8899",
                     help="本机 HTTP 监听地址 (默认 127.0.0.1:8899，只绑本机)")
+    ap.add_argument("--allow-commands", action="store_true",
+                    help="允许 POST /cmd 发送语义关节指令；不加则整桥只读")
     args = ap.parse_args()
     host, _, port_s = args.jetson.partition(":")
     lhost, _, lport_s = args.listen.partition(":")
-    hub = Hub(host, int(port_s or 8888))
+    hub = Hub(host, int(port_s or 8888), allow_commands=args.allow_commands)
     Handler.hub = hub
     threading.Thread(target=hub.run_forever, daemon=True).start()
     srv = ThreadingHTTPServer((lhost, int(lport_s or 8899)), Handler)
     srv.daemon_threads = True
-    print(f"[bridge] SSE 监听 http://{lhost}:{lport_s}/events  (只读)", flush=True)
+    mode = "可发语义指令" if args.allow_commands else "只读"
+    print(f"[bridge] SSE 监听 http://{lhost}:{lport_s}/events  ({mode})", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

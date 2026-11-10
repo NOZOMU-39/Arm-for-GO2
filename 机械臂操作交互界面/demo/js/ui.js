@@ -167,7 +167,7 @@
       bus.emit("conn-changed", { connected: true, host: cfg.transport.host || "" });
       if ((cfg.mode || "mock") === "real") {
         if (!APP.real.start()) { UI.connected = false; return; }
-        log.info("真机模式只读：不向电机发任何运动指令；曲线与状态来自 Jetson 推送");
+        log.info("真机模式：曲线与状态来自 Jetson 推送；运动指令是否可用取决于 real_bridge 是否 --allow-commands");
       } else {
         log.ok("虚拟模式：已连接模拟总线（" + mock.motors.length + " 台电机）");
       }
