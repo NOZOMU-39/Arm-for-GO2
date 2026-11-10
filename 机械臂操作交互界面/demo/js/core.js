@@ -849,17 +849,19 @@ window.APP = window.APP || {};
   };
 
   /* ---------- 按住点动：真机用相对增量，松开立即 stop-hold ---------- */
-  var JOG = { timer: null, id: 0, dir: 0, stepDeg: 0.5, rateHz: 10 };
+  var JOG = { timer: null, id: 0, dir: 0, leadDeg: 5, speedDps: 5, rateHz: 10 };
 
   function jogTick() {
     if (!JOG.id || !JOG.dir) return;
     var m = mock.find(JOG.id);
     if (!m) { jogStop(JOG.id); return; }
-    if (APP.real && APP.real.active) {
-      sendRealCmd(JOG.id, 2, JOG.dir * JOG.stepDeg, 0);   // kind=2 相对增量
-    } else {
-      mock.moveBy(JOG.id, JOG.dir * JOG.stepDeg);
-    }
+    // 目标始终放在当前角前方 5°，10 Hz 刷新；不是每次只走 0.5°，
+    // 否则电机会在每个小目标上走完一停一顿（2026-11-11 真机反馈）。
+    var tgt = m.angle() + JOG.dir * JOG.leadDeg;
+    if (m.limMinDeg != null && tgt < m.limMinDeg) tgt = m.limMinDeg;
+    if (m.limMaxDeg != null && tgt > m.limMaxDeg) tgt = m.limMaxDeg;
+    if (APP.real && APP.real.active) sendRealCmd(JOG.id, 1, tgt, JOG.speedDps);
+    else mock.moveTo(JOG.id, tgt);
   }
 
   function jogStart(id, dir) {
