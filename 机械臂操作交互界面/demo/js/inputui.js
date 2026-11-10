@@ -208,6 +208,7 @@
     var axLine = U.el("div", "inp-line mono"); axLine.setAttribute("data-input-live", "axes"); card2.appendChild(axLine);
     card2.appendChild(U.el("div", "inp-note", "按钮对照：A=下方键 / B=右侧键 / X=左侧键 / Y=上方键；LB、RB=左右肩键；LT、RT=左右扳机；Start=菜单键 / Back=视图键；LS、RS=左右摇杆按下。"));
     card2.appendChild(U.el("div", "inp-note", "接收器插 Jetson 时是标准 HID（/dev/input/js0），这张表与平台无关。"));
+    card2.appendChild(U.el("div", "inp-note", "注意：手柄插在 Jetson 上时，本页的「手柄测试」不会亮——浏览器只看 Windows 手柄；执行由 Jetson 侧 gamepad_node 独立完成。"));
     right.appendChild(card2);
 
     /* 实时 */
