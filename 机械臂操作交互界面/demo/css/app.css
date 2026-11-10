@@ -273,3 +273,30 @@ body.col-chart #chartPanel{overflow:hidden}
 .parthead{margin:10px 0 4px;font-size:12px;color:#9fb3c8}
 .partcard{border:1px solid #243444;border-radius:6px;padding:6px 8px 8px;margin-bottom:6px;background:#0e151d}
 .parttitle{font-size:12px;color:#8fa6bb;margin-bottom:4px}
+
+/* 输入映射：游戏键鼠/手柄设置样式 */
+.inp-tabs{display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap}
+.inp-chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#9fb3c8;border:1px solid #243444;border-radius:20px;padding:3px 10px;cursor:pointer;background:#0f1720}
+.inp-chip.on{color:#dff1ff;border-color:#2f6f9a;background:#132434}
+.inp-chip input{margin:0;width:12px;height:12px}
+.inp-cols{display:grid;grid-template-columns:minmax(0,1fr) 230px;gap:10px;align-items:start}
+.inp-grid{display:flex;flex-direction:column;gap:2px}
+.inp-hrow,.inp-row{display:grid;grid-template-columns:minmax(0,1fr) 88px 88px 88px;gap:5px;align-items:center}
+.inp-hrow{font-size:11px;color:#7f95aa;padding:0 2px 4px;border-bottom:1px solid #1d2a37}
+.inp-hcell{text-align:center}
+.inp-group{margin:8px 0 2px;font-size:11px;color:#7f95aa;letter-spacing:.5px}
+.inp-act{font-size:12px;color:#cfe3f5;padding:2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kcap{background:#1b2530;border:1px solid #2c3d50;border-bottom-width:2px;border-radius:5px;padding:3px 4px;font-size:11px;color:#dbe9f6;cursor:pointer;text-align:center;min-height:22px;transition:background .12s}
+.kcap:hover{background:#22303f}
+.kcap.empty{color:#6c8095;font-style:italic}
+.kcap.wait{border-color:#e2b23c;background:#3a2f14;color:#ffd76a}
+.inp-card{border:1px solid #243444;border-radius:6px;padding:8px;margin-bottom:8px;background:#0e151d}
+.inp-cardtitle{font-size:12px;color:#9fb3c8;margin-bottom:6px}
+.inp-line{font-size:12px;color:#cfe3f5;margin:2px 0;word-break:break-all}
+.inp-line.mono{font-family:Consolas,monospace;font-size:11px;color:#a9c3d9}
+.inp-line.wait{color:#ffd76a;font-size:11px}
+.inp-note{font-size:11px;color:#7f95aa;margin-top:4px;line-height:1.4}
+.inp-unit{font-size:11px;color:#7f95aa;margin-left:4px}
+.inp-warn{color:#ffb648;font-size:11px;margin-top:6px}
+.inp-warnline{color:#e08a8a;font-size:11px;line-height:1.4}
+.inp-btns{margin-top:2px}

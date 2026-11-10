@@ -1,0 +1,381 @@
+﻿/* input.js — 输入映射与点动（键盘 / 鼠标 / 手柄）
+ * 参照游戏里的键鼠与手柄设置：一张动作表，每个动作绑一个键、一个手柄按钮或一根轴的方向；
+ * 运行时按住连续点动（频率取 inputs.jog.rateHz），急停保持中一律拦截。
+ * 映射存配置 inputs.map，与平台无关；手柄插 Jetson 时吃同一张表。
+ */
+(function (APP) {
+  "use strict";
+  var store = APP.store, mock = APP.mock, log = APP.log, bus = APP.bus;
+
+  var KEY_LABEL = {
+    Space: "空格", ShiftLeft: "左Shift", ShiftRight: "右Shift", ControlLeft: "左Ctrl", ControlRight: "右Ctrl",
+    AltLeft: "左Alt", AltRight: "右Alt", ArrowUp: "上", ArrowDown: "下", ArrowLeft: "左", ArrowRight: "右",
+    Enter: "回车", Escape: "Esc", Tab: "Tab", Backspace: "退格", CapsLock: "Caps",
+    Minus: "减号", Equal: "等号", BracketLeft: "左方括号", BracketRight: "右方括号", Semicolon: "分号", Quote: "引号",
+    Comma: "逗号", Period: "句号", Slash: "斜杠", Backquote: "反引号"
+  };
+  var PAD_BTN = ["A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start", "LS", "RS", "十字上", "十字下", "十字左", "十字右", "Home"];
+  var PAD_AXIS = ["LX", "LY", "RX", "RY", "LT", "RT"];
+
+  var pressedKeys = {};
+  var pressedMouse = {};
+  var capturing = null;
+  var padState = { connected: false, id: "", buttons: [], axes: [] };
+  var activeSet = {};
+  var edgeSeen = {};
+  var jogAcc = {};
+  var jogLogged = {};
+  var rafId = null;
+  var lastT = 0;
+
+  function cfg() { return store.cfg.inputs; }
+  function motors() { return mock.motors.slice(); }
+
+  /* ---------- 动作表 ---------- */
+  function actions() {
+    var list = [];
+    motors().forEach(function (m) {
+      list.push({ id: "jog:" + m.id + ":+", label: "#" + m.id + " " + m.name + " 正转", group: "关节点动", motorId: m.id, dir: 1 });
+      list.push({ id: "jog:" + m.id + ":-", label: "#" + m.id + " " + m.name + " 反转", group: "关节点动", motorId: m.id, dir: -1 });
+    });
+    list.push({ id: "fast", label: "加速（按住）", group: "速度" });
+    list.push({ id: "estop", label: "急停（保持）", group: "安全" });
+    list.push({ id: "estopReset", label: "解除急停", group: "安全" });
+    list.push({ id: "stopAll", label: "全部停止", group: "安全" });
+    list.push({ id: "nextMotor", label: "选中下一台电机", group: "选择" });
+    list.push({ id: "prevMotor", label: "选中上一台电机", group: "选择" });
+    return list;
+  }
+  function actionById(id) { return actions().filter(function (a) { return a.id === id; })[0]; }
+
+  /* ---------- 默认映射 ---------- */
+  function defaultMap() {
+    var kb = { estop: "Space", estopReset: "KeyX", stopAll: "KeyC", fast: "ShiftLeft", nextMotor: "KeyN", prevMotor: "KeyB" };
+    var ms = motors();
+    var km = ["KeyE", "KeyW", "KeyR", "KeyT"];
+    var kn = ["KeyQ", "KeyS", "KeyF", "KeyG"];
+    ms.forEach(function (m, i) {
+      kb["jog:" + m.id + ":+"] = km[i] || ("Digit" + (i + 1));
+      kb["jog:" + m.id + ":-"] = kn[i] || ("F" + (i + 1));
+    });
+    var gp = { estop: { type: "button", index: 9, dir: 1 }, estopReset: { type: "button", index: 8, dir: 1 } };
+    var bt1 = [0, 2, 5, 7], bt2 = [1, 3, 4, 6];
+    ms.forEach(function (m, i) {
+      if (i < 3) {
+        gp["jog:" + m.id + ":+"] = { type: "button", index: bt1[i], dir: 1 };
+        gp["jog:" + m.id + ":-"] = { type: "button", index: bt2[i], dir: 1 };
+      } else {
+        gp["jog:" + m.id + ":+"] = { type: "axis", index: 5, dir: 1 };
+        gp["jog:" + m.id + ":-"] = { type: "axis", index: 2, dir: -1 };
+      }
+    });
+    return { keyboard: kb, gamepad: gp, mouse: {} };
+  }
+
+  function ensureMap() {
+    var c = cfg();
+    if (!c.map || !c.map.keyboard || !c.map.gamepad || !c.map.mouse) { c.map = defaultMap(); store.save(); }
+    return c.map;
+  }
+  if (APP.store && APP.store.cfg) ensureMap();   /* 脚本先于 store 装载时先跳过，init 时还会补 */
+
+  /* ---------- 标签 ---------- */
+  function keyLabel(code) {
+    if (!code) return "未绑定";
+    if (KEY_LABEL[code]) return KEY_LABEL[code];
+    if (code.indexOf("Key") === 0) return code.slice(3);
+    if (code.indexOf("Digit") === 0) return code.slice(5);
+    if (/^F[0-9]+$/.test(code)) return code;
+    return code;
+  }
+  function padBtnName(i) { return "手柄 " + (PAD_BTN[i] || ("按钮" + i)); }
+  function padAxisName(i) { return "手柄 " + (PAD_AXIS[i] || ("轴" + i)); }
+  function padLabel(b) {
+    if (!b) return "未绑定";
+    if (b.type === "button") return padBtnName(b.index);
+    return padAxisName(b.index) + (b.dir < 0 ? " 负向" : " 正向");
+  }
+  function mouseLabel(b) { return b == null ? "未绑定" : ("鼠标 " + ({ 1: "中键", 3: "侧键 1", 4: "侧键 2" }[b] || ("按钮" + b))); }
+  function bindingText(actionId) {
+    var m = ensureMap(), out = [];
+    if (m.keyboard[actionId]) out.push({ dev: "keyboard", text: keyLabel(m.keyboard[actionId]) });
+    if (m.gamepad[actionId]) out.push({ dev: "gamepad", text: padLabel(m.gamepad[actionId]) });
+    if (m.mouse[actionId] != null) out.push({ dev: "mouse", text: mouseLabel(m.mouse[actionId]) });
+    return out;
+  }
+
+  /* ---------- 绑定 / 解绑 ---------- */
+  function bind(actionId, device, value) {
+    var m = ensureMap();
+    if (device === "keyboard") m.keyboard[actionId] = value;
+    else if (device === "gamepad") m.gamepad[actionId] = value;
+    else if (device === "mouse") m.mouse[actionId] = value;
+    store.save();
+    bus.emit("input-changed", { actionId: actionId, device: device });
+    var a = actionById(actionId);
+    log.ok("已绑定：" + (a ? a.label : actionId) + "  ←  " + (device === "keyboard" ? keyLabel(value) : device === "gamepad" ? padLabel(value) : mouseLabel(value)));
+  }
+  function unbind(actionId, device) {
+    var m = ensureMap();
+    if (device === "keyboard") delete m.keyboard[actionId];
+    else if (device === "gamepad") delete m.gamepad[actionId];
+    else if (device === "mouse") delete m.mouse[actionId];
+    store.save();
+    bus.emit("input-changed", { actionId: actionId, device: device });
+    var a = actionById(actionId);
+    log.info("已解绑：" + (a ? a.label : actionId));
+  }
+  function clearAll() {
+    var c = cfg();
+    c.map = defaultMap();
+    store.save();
+    bus.emit("input-changed", { reset: true });
+    log.warn("输入映射已恢复默认");
+  }
+
+  /* ---------- 捕获 ---------- */
+  function startCapture(actionId, device) {
+    capturing = { actionId: actionId, device: device };
+    bus.emit("input-capture", capturing);
+    var tip = device === "keyboard" ? "按键（Esc 取消）" : device === "gamepad" ? "手柄按钮，或推一下摇杆" : "鼠标中键 / 侧键";
+    log.info("请按下要绑定的" + tip);
+  }
+  function cancelCapture() {
+    if (!capturing) return;
+    capturing = null;
+    bus.emit("input-capture", null);
+  }
+
+  /* ---------- 键盘 ---------- */
+  function isTyping(e) {
+    var t = e.target;
+    if (!t) return false;
+    var tag = (t.tagName || "").toLowerCase();
+    return tag === "input" || tag === "textarea" || tag === "select" || t.isContentEditable;
+  }
+  window.addEventListener("keydown", function (e) {
+    if (capturing && capturing.device === "keyboard") {
+      e.preventDefault();
+      if (e.code === "Escape") { cancelCapture(); return; }
+      bind(capturing.actionId, "keyboard", e.code);
+      cancelCapture();
+      return;
+    }
+    if (isTyping(e)) return;
+    pressedKeys[e.code] = true;
+    if (e.code === "Space") e.preventDefault();
+  }, true);
+  window.addEventListener("keyup", function (e) { delete pressedKeys[e.code]; }, true);
+  window.addEventListener("blur", function () { pressedKeys = {}; pressedMouse = {}; });
+
+  /* ---------- 鼠标（只收中键/侧键，左右键留给三维操作） ---------- */
+  window.addEventListener("mousedown", function (e) {
+    if (capturing && capturing.device === "mouse") {
+      if (e.button === 0 || e.button === 2) { log.warn("左键/右键留给三维操作，请用中键或侧键"); return; }
+      e.preventDefault();
+      bind(capturing.actionId, "mouse", e.button);
+      cancelCapture();
+      return;
+    }
+    if (e.button === 1 || e.button === 3 || e.button === 4) pressedMouse[e.button] = true;
+  }, true);
+  window.addEventListener("mouseup", function (e) { delete pressedMouse[e.button]; }, true);
+
+  /* ---------- 手柄 ---------- */
+  function pollPad() {
+    var pads = (navigator.getGamepads && navigator.getGamepads()) || [];
+    var pad = null;
+    for (var i = 0; i < pads.length; i++) { if (pads[i] && pads[i].connected) { pad = pads[i]; break; } }
+    if (!pad) {
+      if (padState.connected) { padState.connected = false; padState.id = ""; padState.buttons = []; padState.axes = []; log.warn("手柄已断开"); }
+      return null;
+    }
+    if (!padState.connected) { padState.connected = true; padState.id = pad.id || "标准手柄"; log.ok("手柄已连接：" + padState.id); }
+    padState.buttons = pad.buttons.map(function (b) { return b ? b.value : 0; });
+    padState.axes = pad.axes.slice();
+    if (capturing && capturing.device === "gamepad") {
+      for (var bi = 0; bi < pad.buttons.length; bi++) {
+        if (pad.buttons[bi] && pad.buttons[bi].pressed) {
+          bind(capturing.actionId, "gamepad", { type: "button", index: bi, dir: 1 });
+          cancelCapture();
+          return pad;
+        }
+      }
+      var dz = Math.max(0.2, Number(cfg().gamepad.deadzone) || 0.15);
+      for (var ai = 0; ai < pad.axes.length; ai++) {
+        var v = pad.axes[ai];
+        if (Math.abs(v) > Math.max(0.6, dz + 0.3)) {
+          bind(capturing.actionId, "gamepad", { type: "axis", index: ai, dir: v > 0 ? 1 : -1 });
+          cancelCapture();
+          return pad;
+        }
+      }
+    }
+    return pad;
+  }
+
+  /* ---------- 动作判定 ---------- */
+  function sourceActive(device, binding, pad) {
+    if (binding == null) return false;
+    if (device === "keyboard") return !!pressedKeys[binding];
+    if (device === "mouse") return !!pressedMouse[binding];
+    if (device === "gamepad") {
+      if (!pad) return false;
+      if (binding.type === "button") return !!(pad.buttons[binding.index] && pad.buttons[binding.index].pressed);
+      var v = pad.axes[binding.index] || 0;
+      var dz = Number(cfg().gamepad.deadzone) || 0.15;
+      return binding.dir < 0 ? (v < -dz) : (v > dz);
+    }
+    return false;
+  }
+  function computeActive(pad) {
+    var m = ensureMap(), out = {};
+    Object.keys(m.keyboard).forEach(function (a) { if (sourceActive("keyboard", m.keyboard[a], pad)) out[a] = true; });
+    Object.keys(m.gamepad).forEach(function (a) { if (sourceActive("gamepad", m.gamepad[a], pad)) out[a] = true; });
+    Object.keys(m.mouse).forEach(function (a) { if (sourceActive("mouse", m.mouse[a], pad)) out[a] = true; });
+    return out;
+  }
+  function cycleMotor(dir) {
+    var ms = motors(); if (!ms.length) return;
+    var ids = ms.map(function (m) { return m.id; });
+    var cur = (typeof APP.ui.sel === "number") ? ids.indexOf(APP.ui.sel) : -1;
+    var idx = (cur + dir + ms.length) % ms.length;
+    APP.ui.sel = ms[idx].id; APP.ui.selKind = null; APP.ui.selNode = null; APP.ui.tab = "状态";
+    APP.ui.renderSidebar(); APP.ui.renderContext();
+    log.info("输入映射选中电机：#" + ms[idx].id + " " + ms[idx].name);
+  }
+  function fireEdge(a) {
+    if (a === "estop" && !mock.estop) mock.setEstop(true);
+    else if (a === "estopReset" && mock.estop) mock.setEstop(false);
+    else if (a === "stopAll") {
+      mock.motors.forEach(function (m) { mock.stop(m.id); });
+      log.warn("全部停止（输入映射触发）");
+    }
+    else if (a === "nextMotor") cycleMotor(1);
+    else if (a === "prevMotor") cycleMotor(-1);
+  }
+
+  /* ---------- 点动循环 ---------- */
+  function tick(t) {
+    rafId = requestAnimationFrame(tick);
+    if (!lastT) lastT = t;
+    var dt = Math.min(0.2, (t - lastT) / 1000);
+    lastT = t;
+    var pad = pollPad();
+    var act = computeActive(pad);
+    var edges = ["estop", "estopReset", "stopAll", "nextMotor", "prevMotor"];
+    edges.forEach(function (a) {
+      if (act[a] && !edgeSeen[a]) { edgeSeen[a] = true; fireEdge(a); }
+      if (!act[a] && edgeSeen[a]) delete edgeSeen[a];
+    });
+    activeSet = act;
+    applyJog(act, dt);
+  }
+
+  function applyJog(act, dt) {
+    var c = cfg();
+    var jog = c.jog || {};
+    var rate = Math.max(1, Number(jog.rateHz) || 30);
+    var step = Math.max(0.01, Number(jog.stepDeg) || 1);
+    var mul = act.fast ? Math.max(1, Number(jog.fastMul) || 5) : 1;
+    var per = dt * rate;
+    Object.keys(act).forEach(function (a) {
+      if (a.indexOf("jog:") !== 0) return;
+      var parts = a.split(":");
+      var mid = Number(parts[1]);
+      var dir = parts[2] === "+" ? 1 : -1;
+      jogAcc[a] = (jogAcc[a] || 0) + per;
+      var n = Math.floor(jogAcc[a]);
+      if (n <= 0) return;
+      jogAcc[a] -= n;
+      var res = mock.jogBy(mid, dir * step * mul * n);
+      var key = "move" + mid;
+      if (res === "estop") {
+        if (!jogLogged.estop) { log.error("急停保持中：点动被拦截（先解除急停）"); jogLogged.estop = true; }
+      } else if (res === "limit") {
+        if (!jogLogged["lim" + mid]) { log.warn("电机 #" + mid + " 已到软限位，点动停止"); jogLogged["lim" + mid] = true; }
+      } else if (res === "offline") {
+        if (!jogLogged["off" + mid]) { log.error("电机 #" + mid + " 离线，点动无效"); jogLogged["off" + mid] = true; }
+      } else if (!jogLogged[key]) {
+        log.info("点动中：#" + mid + " " + (dir > 0 ? "正转" : "反转") + "，每步 " + (step * mul).toFixed(2) + "°，" + rate + " Hz");
+        jogLogged[key] = true;
+      }
+    });
+    if (!Object.keys(act).some(function (a) { return a.indexOf("jog:") === 0; })) jogLogged = {};
+  }
+
+  /* ---------- 实时状态刷新（面板在就更新） ---------- */
+  function syncLive() {
+    var nodes = document.querySelectorAll("[data-input-live]");
+    if (!nodes.length) return;
+    Array.prototype.forEach.call(nodes, function (n) {
+      var k = n.getAttribute("data-input-live");
+      if (k === "pad") n.textContent = padState.connected ? ("已连接 · " + (padState.id || "手柄")) : "未连接（插上后自动识别）";
+      else if (k === "axes") {
+        var a = padState.axes || [];
+        n.textContent = ["LX", "LY", "RX", "RY", "LT", "RT"].map(function (nm, i) {
+          return nm + " " + (a[i] == null ? 0 : a[i]).toFixed(2);
+        }).join("   ");
+      } else if (k === "active") {
+        var ids = Object.keys(activeSet);
+        n.textContent = ids.length ? ids.map(function (id) { var a2 = actionById(id); return a2 ? a2.label : id; }).join("  +  ") : "（无）";
+      } else if (k === "capture") {
+        var a3 = capturing ? actionById(capturing.actionId) : null;
+        n.textContent = capturing ? ("正在等输入：" + (a3 ? a3.label : capturing.actionId) + "，Esc 取消") : "";
+      }
+    });
+  }
+
+  var IN = APP.input = {
+    actions: actions,
+    actionById: actionById,
+    bindingText: bindingText,
+    bind: bind,
+    unbind: unbind,
+    clearAll: clearAll,
+    defaultMap: defaultMap,
+    ensureMap: ensureMap,
+    startCapture: startCapture,
+    cancelCapture: cancelCapture,
+    captureInfo: function () { return capturing; },
+    keyLabel: keyLabel,
+    padLabel: padLabel,
+    mouseLabel: mouseLabel,
+    padState: function () { return padState; },
+    active: function () { return activeSet; },
+    state: function () { return { pad: padState, active: Object.keys(activeSet), capture: capturing, map: ensureMap(), jog: cfg().jog }; },
+    testHold: function (ids, seconds) {
+      var act = {};
+      (ids || []).forEach(function (id) { act[id] = true; });
+      applyJog(act, Math.max(0, Number(seconds) || 0));
+      return true;
+    },
+    computeActive: function () { return computeActive(pollPad()); },
+    testPress: function (actionId, on) {
+      if (on) activeSet[actionId] = true; else delete activeSet[actionId];
+      return Object.keys(activeSet);
+    },
+    init: function () {
+      ensureMap();
+      if (!rafId) { lastT = 0; rafId = requestAnimationFrame(tick); }
+      if (!IN._liveTimer) IN._liveTimer = setInterval(syncLive, 250);
+    }
+  };
+
+  /* 核心层点动：按增量改目标角，不逐帧刷日志 */
+  if (mock && !mock.jogBy) {
+    mock.jogBy = function (id, deg) {
+      var m = this.find(id);
+      if (!m) return "missing";
+      if (this.estop) return "estop";
+      if (!m.online) return "offline";
+      var cur = (m.targetOut == null) ? m.angle() : m.targetOut;
+      var tgt = cur + deg;
+      if (m.limMinDeg != null && tgt < m.limMinDeg) tgt = m.limMinDeg;
+      if (m.limMaxDeg != null && tgt > m.limMaxDeg) tgt = m.limMaxDeg;
+      if (!m.inLimit(tgt)) return "limit";
+      m.targetOut = tgt;
+      return "ok";
+    };
+  }
+})(window.APP);

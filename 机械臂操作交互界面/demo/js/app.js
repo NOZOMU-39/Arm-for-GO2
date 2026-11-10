@@ -11,6 +11,7 @@
     var cfg = APP.ready();
     if (APP.scene && APP.scene.init) { APP.scene.init(); APP.store.save(); }
     APP.ui.init();
+    if (APP.input && APP.input.init) APP.input.init();
     if (APP.view3d && APP.view3d.init) APP.view3d.init();
     log.info("界面启动：DEMO 版（虚拟数据）· 电机 " + APP.mock.motors.length + " 台 · IMU " + (cfg.imus || []).length + " 台");
     log.info("设计边界：界面只经一条 TCP 与 Jetson 控制/显示；电机 CAN 与 IMU 串口在 Jetson 上全速运行，互不抢占。急停保持中会拦截一切运动指令。");
