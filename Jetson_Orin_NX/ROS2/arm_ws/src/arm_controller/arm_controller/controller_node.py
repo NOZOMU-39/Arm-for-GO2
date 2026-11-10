@@ -27,6 +27,8 @@ from std_msgs.msg import String
 from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState, RegistryEntry
 from arm_interfaces.srv import (GetRegistry, RemoveRegistryEntry, SafetyReset,
                                 Scan, SetLimits, SetRegistry, SetZero)
+from arm_protocol import angles as arm_angles
+from arm_protocol import build as arm_build
 from arm_protocol import parse as arm_parse
 
 from .commands import plan_command
@@ -293,10 +295,42 @@ class ArmControllerNode(Node):
         v = self.views.get(int(msg.motor_id))
         cur_angle = v.last_angle if v and isinstance(v.last_angle, (int, float)) else None
         cur_spd = v.last_spd if v and isinstance(v.last_spd, (int, float)) else None
-        if self.supervisor.mode == MODE_LOCKED and kind in (1, 2, 5):
+        if self.supervisor.mode == MODE_LOCKED and kind in (1, 2, 5, 6):
             why = "整臂 LOCKED，运动指令不放行"
             self.get_logger().error(f"JointCmd 拒绝: {why}, #{m['name']}")
             self._cmd_result(seq, mid, kind, False, why)
+            return
+        if kind == 6:
+            # 连续速度点动：与旧界面 0xA2 同语义；刷新只维持速度，松手由 kind=3 发 0x81。
+            if cur_angle is None or not math.isfinite(float(cur_angle)):
+                why = "角度未知，不能进入速度模式"
+                self.get_logger().warn(f"JointCmd 拒绝 #{m['name']}: {why}")
+                self._cmd_result(seq, mid, kind, False, why)
+                return
+            lim = m.get("limMaxSpd")
+            lim = float(lim) if isinstance(lim, (int, float)) and math.isfinite(float(lim)) and lim > 0 else 30.0
+            spd = max(-lim, min(lim, float(msg.spd_dps)))
+            if abs(spd) < 1e-6:
+                why = "速度 0，应使用 STOP_HOLD(kind=3)"
+                self.get_logger().warn(f"JointCmd 拒绝 #{m['name']}: {why}")
+                self._cmd_result(seq, mid, kind, False, why)
+                return
+            lo, hi, margin = m.get("limMinDeg"), m.get("limMaxDeg"), 1.0
+            if spd > 0 and isinstance(hi, (int, float)) and math.isfinite(float(hi)) and float(cur_angle) >= float(hi) - margin:
+                why = f"已到上限 {hi}°，正向点动拦截"
+                self.get_logger().warn(f"JointCmd 拒绝 #{m['name']}: {why}")
+                self._cmd_result(seq, mid, kind, False, why)
+                return
+            if spd < 0 and isinstance(lo, (int, float)) and math.isfinite(float(lo)) and float(cur_angle) <= float(lo) + margin:
+                why = f"已到下限 {lo}°，反向点动拦截"
+                self.get_logger().warn(f"JointCmd 拒绝 #{m['name']}: {why}")
+                self._cmd_result(seq, mid, kind, False, why)
+                return
+            rot = arm_angles.out2rot(spd, m)
+            frame = arm_build.BUILD_V3["SPEED"](rot) if m["proto"] == "V3" else arm_build.BUILD_V44["SPEED"](50, rot)
+            self._send(mid, frame)
+            self.get_logger().info(f"JOG #{m['name']} {spd:+.2f}°/s")
+            self._cmd_result(seq, mid, kind, True, f"jog {spd:+.2f}°/s")
             return
         v3_ready = self.tracks.of(int(msg.motor_id)).lastEnc is not None if m["proto"] == "V3" else True
         ok, why, frame = plan_command(m, v.alarm if v else None, int(msg.kind),

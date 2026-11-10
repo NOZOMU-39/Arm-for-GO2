@@ -7,6 +7,7 @@
 #   3=STOP_HOLD 停止保持（0x81，松手即停；deg/spd 忽略）
 #   4=DISABLE   失能（0x80；deg/spd 忽略）
 #   5=HOME      回默认位置（用注册表 default_pos_deg；deg/spd 忽略）
+#   6=JOG_SPEED 连续速度（spd_dps 带符号，deg 忽略；0x81 停；与旧界面 0xA2 同语义）
 # 速度/力矩模式后续按需扩 kind（枚举可扩展）。
 
 std_msgs/Header header
