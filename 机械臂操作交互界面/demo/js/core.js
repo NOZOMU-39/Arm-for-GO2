@@ -861,16 +861,19 @@ window.APP = window.APP || {};
     else mock.moveBy(JOG.id, JOG.dir * 0.5);
   }
 
-  function jogStart(id, dir) {
+  function jogStart(id, dir, speedDps) {
     var m = mock.find(id); if (!m) return false;
     if (mock.estop) { log.error("急停保持中：已拒绝点动（先解除急停）"); return false; }
     if (!m.online) { log.error(m.name + " 离线，点动未发送"); return false; }
+    var sp = Number(speedDps);
+    if (!isFinite(sp) || sp <= 0) sp = 5;
+    JOG.speedDps = Math.max(0.5, Math.min(20, sp));
     if (JOG.timer) jogStop(JOG.id);
     JOG.stopToken++;                  // 取消上一轮尚未发完的停止重发
     JOG.id = Number(id); JOG.dir = dir > 0 ? 1 : -1;
     jogTick();
     JOG.timer = setInterval(jogTick, Math.round(1000 / JOG.rateHz));
-    log.info("按住点动：" + m.name + " " + (JOG.dir > 0 ? "正向" : "反向") + "，松开即停");
+    log.info("按住点动：" + m.name + " " + (JOG.dir > 0 ? "正向" : "反向") + "，速度 " + JOG.speedDps.toFixed(1) + "°/s，松开即停");
     return true;
   }
 

@@ -1,4 +1,4 @@
-﻿/* input.js — 输入映射与点动（键盘 / 鼠标 / 手柄）
+/* input.js — 输入映射与点动（键盘 / 鼠标 / 手柄）
  * 参照游戏里的键鼠与手柄设置：一张动作表，每个动作绑一个键、一个手柄按钮或一根轴的方向；
  * 运行时按住连续点动（频率取 inputs.jog.rateHz），急停保持中一律拦截。
  * 映射存配置 inputs.map，与平台无关；手柄插 Jetson 时吃同一张表。
@@ -27,6 +27,7 @@
   var lastPress = {};
   var jogAcc = {};
   var jogLogged = {};
+  var jogReal = { id: null, dir: 0 };   // 真机点动只发 start/stop，不逐帧发位置
   var rafId = null;
   var lastT = 0;
 
@@ -386,6 +387,23 @@
     var step = Math.max(0.01, Number(jog.stepDeg) || 1);
     var mul = act.fast ? Math.max(1, Number(jog.fastMul) || 5) : 1;
     var per = dt * rate;
+    var jogKeys = Object.keys(act).filter(function (a) { return a.indexOf("jog:") === 0; });
+    if (APP.real && APP.real.active) {
+      // 真机：按住/松开只切换一次速度命令，由 core 的 jogStart/jogStop
+      // 每 100 ms 刷新 0xA2 并在松手时重发 stop-hold。
+      var mid = currentMotorId();
+      var dir = 0;
+      if (jogKeys.length && mid != null) dir = jogKeys[0] === "jog:+" ? 1 : -1;
+      if (dir && (jogReal.id !== mid || jogReal.dir !== dir)) {
+        if (jogReal.id != null) APP.jogStop(jogReal.id);
+        if (APP.jogStart(mid, dir, 5 * mul)) { jogReal.id = mid; jogReal.dir = dir; }
+        else { jogReal.id = mid; jogReal.dir = dir; }   // 启动失败也别每帧重试刷日志
+      } else if (!dir && jogReal.id != null) {
+        APP.jogStop(jogReal.id);
+        jogReal.id = null; jogReal.dir = 0;
+      }
+      return;
+    }
     Object.keys(act).forEach(function (a) {
       if (a.indexOf("jog:") !== 0) return;
       var mid = currentMotorId();
