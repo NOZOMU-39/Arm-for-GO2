@@ -18,12 +18,13 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 
-from arm_interfaces.msg import CanFrame
+from arm_interfaces.msg import ArmStatus, CanFrame, MotorState
 
 from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RTC,
-                     CMD_SET_CAN_RATE, FRAME_CAN_PUSH, FRAME_CAN_SEND, FRAME_CMD_RESP,
-                     FRAME_CMD_REQ, decode_can_send, decode_frame, encode_batch_push,
-                     encode_frame, encode_single_push)
+                     CMD_SET_CAN_RATE, CMD_TELEMETRY, FRAME_CAN_PUSH, FRAME_CAN_SEND,
+                     FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_TELEMETRY, decode_can_send,
+                     decode_frame, encode_batch_push, encode_frame, encode_single_push,
+                     encode_telemetry)
 
 Q = lambda: QoSProfile(depth=100, history=HistoryPolicy.KEEP_LAST,
                        reliability=ReliabilityPolicy.RELIABLE)
@@ -36,17 +37,32 @@ def _ts_ms() -> int:
     return int((time.monotonic() - _T0) * 1000) & 0xFFFFFFFF
 
 
+def _num(x: float):
+    """NaN/inf → None: JSON 标准不允许 NaN, 前端 JSON.parse 会整帧失败。"""
+    x = float(x)
+    return x if x == x and abs(x) != float("inf") else None
+
+
 class GatewayNode(Node):
     def __init__(self):
         super().__init__("tcp_gateway")
         self.declare_parameter("listen_port", LISTEN_PORT)
+        # 只读遥测模式: false 时丢弃一切 0x04 CAN 发送(连"误发"也不上总线)
+        self.declare_parameter("allow_can_send", True)
+        self._allow_can_send = bool(self.get_parameter("allow_can_send").value)
         self.pub_tx = self.create_publisher(CanFrame, "/arm/can/tx", Q())
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
+        # 遥测: 处理好的电机状态/臂状态(订阅后才推, 只读, 不参与 CAN 发送)
+        self.sub_state = self.create_subscription(MotorState, "/arm/motor_states", self._on_motor_state, Q())
+        self.sub_arm = self.create_subscription(ArmStatus, "/arm/status", self._on_arm_status, Q())
         self._rx_frames: list[tuple[int, bool, int, bytes]] = []
         self._rx_lock = threading.Lock()
         self._tcp_clients: set[socket.socket] = set()
         # ⚠️ socket 是 C 扩展类型不可动态加属性(conn._batch 曾 AttributeError)——批帧标志按 fileno 存表
         self._batch_flags: dict[int, bool] = {}
+        self._telemetry_flags: dict[int, bool] = {}
+        self._last_motor: dict[int, MotorState] = {}
+        self._last_arm: ArmStatus | None = None
         self._stop = threading.Event()
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -57,6 +73,48 @@ class GatewayNode(Node):
         threading.Thread(target=self._accept_loop, daemon=True).start()
         self.get_logger().info(f"TCP 监听 0.0.0.0:{port} (ESP32 v2.1.3 协议兼容, 界面连 Jetson IP 即可)")
         self.create_timer(0.05, self._flush_rx)     # 20Hz 批帧推送窗
+
+    # ---------------- 遥测(只读) ----------------
+    def _on_motor_state(self, msg: MotorState):
+        """单台状态到达即推(不攒批), 让界面拿到的是 Jetson 的实时样本。"""
+        self._last_motor[int(msg.motor_id)] = msg
+        stamp = msg.header.stamp
+        obj = {"type": "motor", "t": stamp.sec * 1_000_000_000 + stamp.nanosec,
+               "id": int(msg.motor_id), "online": bool(msg.online),
+               "deg": _num(msg.deg), "vel": _num(msg.vel_dps), "cur": _num(msg.current_a),
+               "src": int(msg.angle_src), "err": int(msg.error)}
+        self._broadcast_telemetry(obj)
+
+    def _on_arm_status(self, msg: ArmStatus):
+        self._last_arm = msg
+        stamp = msg.header.stamp
+        self._broadcast_telemetry({
+            "type": "status", "t": stamp.sec * 1_000_000_000 + stamp.nanosec,
+            "mode": int(msg.mode), "lock_reason": int(msg.lock_reason),
+            "online_ids": [int(x) for x in msg.online_ids],
+            "tx": int(msg.tx_frames), "rx": int(msg.rx_frames),
+            "alarm": str(msg.last_alarm)})
+
+    def _broadcast_telemetry(self, obj: dict):
+        if not any(self._telemetry_flags.values()):
+            return
+        data = encode_telemetry(obj)
+        for c in list(self._tcp_clients):
+            if not self._telemetry_flags.get(c.fileno()):
+                continue
+            try:
+                c.sendall(data)
+            except OSError:
+                self._drop_client(c)
+
+    def _drop_client(self, c: socket.socket):
+        self._tcp_clients.discard(c)
+        self._batch_flags.pop(c.fileno(), None)
+        self._telemetry_flags.pop(c.fileno(), None)
+        try:
+            c.close()
+        except OSError:
+            pass
 
     # ---------------- rx → 客户端推送 ----------------
     def _on_rx(self, msg: CanFrame):
@@ -110,6 +168,9 @@ class GatewayNode(Node):
                     break                     # 断开/帧损坏
                 ftype, payload = got
                 if ftype == FRAME_CAN_SEND:    # CAN 发送帧 → 总线
+                    if not self._allow_can_send:
+                        self.get_logger().warn("只读模式: 已丢弃一条 CAN 发送请求(allow_can_send=false)")
+                        continue
                     r = decode_can_send(payload)
                     if r is None:
                         continue
@@ -127,8 +188,7 @@ class GatewayNode(Node):
         except OSError:
             pass
         finally:
-            self._tcp_clients.discard(conn)
-            self._batch_flags.pop(conn.fileno(), None)
+            self._drop_client(conn)
             try:
                 conn.close()
             except OSError:
@@ -153,6 +213,21 @@ class GatewayNode(Node):
             conn.sendall(encode_frame(FRAME_CMD_RESP, b"OK"))
         elif cmd == CMD_QUERY_CAN:             # 查缓冲: 实时推送模式下无缓冲, 回空批
             conn.sendall(encode_frame(FRAME_CMD_RESP, b""))
+        elif cmd == CMD_TELEMETRY:             # 订阅遥测: 只读通道, 不发 CAN
+            self._telemetry_flags[conn.fileno()] = True
+            conn.sendall(encode_frame(FRAME_CMD_RESP, b"TELEMETRY"))
+            conn.sendall(encode_telemetry({"type": "hello", "ver": 1,
+                                           "state_hz": 10.0, "source": "jetson"}))
+            for mid in sorted(self._last_motor):
+                m = self._last_motor[mid]
+                st = m.header.stamp
+                conn.sendall(encode_telemetry({
+                    "type": "motor", "t": st.sec * 1_000_000_000 + st.nanosec,
+                    "id": int(m.motor_id), "online": bool(m.online),
+                    "deg": _num(m.deg), "vel": _num(m.vel_dps),
+                    "cur": _num(m.current_a), "src": int(m.angle_src),
+                    "err": int(m.error)}))
+            self.get_logger().info(f"遥测订阅已建立: {conn.getpeername()[0]}")
         else:
             self.get_logger().warn(f"未知命令 0x{cmd:04X}")
 

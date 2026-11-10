@@ -13,24 +13,42 @@
    install/*/bin/(launch Node 默认找 libexec 目录会报不存在); 命令名在 source 后的 PATH 可直跑。
 """
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, LogInfo
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 
 
+def _stack(context):
+    ctrl = LaunchConfiguration("controller").perform(context) == "true"
+    tele = LaunchConfiguration("telemetry").perform(context) == "true"
+    actions = [ExecuteProcess(cmd=["can_bridge"], name="can_bridge", output="screen")]
+    if tele:
+        actions += [
+            LogInfo(msg="遥测模式: can_bridge + arm_controller + tcp_gateway(只读, "
+                     "丢弃一切 CAN 发送) —— Windows 界面可连, 只能看不能动"),
+            ExecuteProcess(cmd=["controller_node"], name="arm_controller", output="screen"),
+            ExecuteProcess(cmd=["tcp_gateway", "--ros-args", "-p", "allow_can_send:=false"],
+                           name="tcp_gateway", output="screen"),
+        ]
+    elif ctrl:
+        actions += [
+            LogInfo(msg="自主任模式: can_bridge + arm_controller —— Windows 界面请勿连接(单主)"),
+            ExecuteProcess(cmd=["controller_node"], name="arm_controller", output="screen"),
+        ]
+    else:
+        actions += [
+            LogInfo(msg="界面主模式: can_bridge + tcp_gateway —— Windows 界面连 Jetson IP 即可"),
+            ExecuteProcess(cmd=["tcp_gateway"], name="tcp_gateway", output="screen"),
+        ]
+    return actions
+
+
 def generate_launch_description():
-    ctrl = LaunchConfiguration("controller")
     return LaunchDescription([
         DeclareLaunchArgument("controller", default_value="false",
                               description="true=自主任模式(起 arm_controller, 网关停, 界面勿连); "
                                           "false=界面主模式(v1, 起网关供界面接入)"),
-        LogInfo(condition=UnlessCondition(ctrl),
-                msg="界面主模式: can_bridge + tcp_gateway —— Windows 界面连 Jetson IP 即可"),
-        LogInfo(condition=IfCondition(ctrl),
-                msg="自主任模式: can_bridge + arm_controller —— Windows 界面请勿连接(单主)"),
-        ExecuteProcess(cmd=["can_bridge"], name="can_bridge", output="screen"),
-        ExecuteProcess(cmd=["tcp_gateway"], name="tcp_gateway", output="screen",
-                       condition=UnlessCondition(ctrl)),
-        ExecuteProcess(cmd=["controller_node"], name="arm_controller", output="screen",
-                       condition=IfCondition(ctrl)),
+        DeclareLaunchArgument("telemetry", default_value="false",
+                              description="true=遥测模式: 控制器轮询 + 网关只读转发, 界面只能看不能动"),
+        OpaqueFunction(function=_stack),
     ])

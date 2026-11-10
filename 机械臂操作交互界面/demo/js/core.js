@@ -76,7 +76,8 @@ window.APP = window.APP || {};
       motorPollMs: 500,        /* 轮询周期：0 ms 不轮询，最小由总线预算给出 */
       imuDeviceHz: 1000,       /* 板上设备速率（只读展示：IMU 独立通道全速） */
       imuDisplayHz: 20,        /* 前端显示降频 */
-      uiPushHz: 20,            /* 界面←Jetson 遥测推送频率 */
+      uiPushHz: 20,            /* 界面刷新频率（只影响画图, 不影响样本率） */
+      realBridgeUrl: "http://127.0.0.1:8899",  /* 只读遥测桥(real_bridge.py)的 SSE 地址 */
       busBudgetFps: 200        /* 有线 CAN 实测总命令率上限（超出告警） */
     },
     motors: [
@@ -246,6 +247,8 @@ window.APP = window.APP || {};
   };
 
   /* ---------- 电机模型（含 V3/V4 角度换算，移植自现有界面口径）---------- */
+  var REAL = { active: false, es: null, status: null, link: false, bridge: "" };
+
   function Motor(cfg) {
     Object.assign(this, cfg);
     this.raw = this.initialRaw();
@@ -273,7 +276,11 @@ window.APP = window.APP || {};
     if (this.proto === "V3") return (raw - (this.E0 == null ? 0 : this.E0)) / this.gear * this.dir;
     return raw / this.gear * this.dir + (this.E4 || 0);
   };
-  Motor.prototype.angle = function () { return this.rot2out(this.raw); };
+  Motor.prototype.angle = function () {
+    /* 真机模式: 角度以 Jetson 推送的显示角为准(已含零点/方向换算), 不再由 raw 反算 */
+    if (this.realDeg != null) return this.realDeg;
+    return this.rot2out(this.raw);
+  };
   Motor.prototype.limitState = function () {
     var a = this.angle();
     if (this.limMinDeg != null && a < this.limMinDeg - 1e-6) return "min";
@@ -358,6 +365,7 @@ window.APP = window.APP || {};
     },
     tick: function (ms) {
       var self = this;
+      if (REAL.active) return;      /* 真机模式: 数值来自 Jetson 推送, 虚拟模型不再驱动 */
       var now = Date.now();
       this.motors.forEach(function (m) {
         if (!m.online) return;
@@ -737,13 +745,73 @@ window.APP = window.APP || {};
     }
   };
 
-  /* ---------- 真机总线占位（P6 接 Jetson TCP）---------- */
+  /* ---------- 真机遥测（P6.1，只读）----------
+     浏览器不能开原始 TCP：由本机 real_bridge.py 把 Jetson 的 0x06 遥测帧转成 SSE，
+     这里只订阅、只显示；本对象没有任何发命令的路径。
+     事件: {type:"motor",id,t,online,deg,vel,cur,src,err} / {type:"status",mode,...} / {type:"link",up} */
+  function realUrl() {
+    var u = (APP.store.cfg.rates && APP.store.cfg.rates.realBridgeUrl) || "http://127.0.0.1:8899";
+    return u.replace(/\/$/, "");
+  }
+
   APP.real = {
+    get active() { return REAL.active; },
+    get status() { return REAL.status; },
+    get link() { return REAL.link; },
     start: function () {
-      log.warn("真机模式尚未接通：P6 阶段实现「Jetson 遥测推送 + 命令应答」。当前请用虚拟数据。");
-      return false;
+      if (REAL.active) return true;
+      if (typeof EventSource === "undefined") {
+        log.warn("当前环境不支持 EventSource，无法订阅真机遥测");
+        return false;
+      }
+      REAL.active = true;
+      REAL.bridge = realUrl();
+      log.info("真机模式：订阅 " + REAL.bridge + "/events（只读，不含任何运动指令）");
+      this._connect();
+      return true;
     },
-    stop: function () {}
+    stop: function () {
+      REAL.active = false;
+      REAL.link = false;
+      if (REAL.es) { try { REAL.es.close(); } catch (e) {} REAL.es = null; }
+      log.warn("已停止订阅真机遥测");
+    },
+    _connect: function () {
+      var self = this;
+      var es = new EventSource(realUrl() + "/events");
+      REAL.es = es;
+      es.onopen = function () { REAL.link = true; log.ok("真机遥测已连接：" + realUrl()); };
+      es.onerror = function () {
+        if (REAL.link) log.warn("真机遥测断开，浏览器会自动重连");
+        REAL.link = false;
+      };
+      es.onmessage = function (ev) {
+        var obj;
+        try { obj = JSON.parse(ev.data); } catch (e) { return; }
+        self._apply(obj);
+      };
+    },
+    _apply: function (obj) {
+      if (obj.type === "motor") {
+        var m = null;
+        for (var i = 0; i < mock.motors.length; i++) if (mock.motors[i].id === obj.id) { m = mock.motors[i]; break; }
+        if (!m) return;
+        m.online = !!obj.online;
+        m.realDeg = (obj.deg == null) ? null : Number(obj.deg);
+        m.realVel = (obj.vel == null) ? null : Number(obj.vel);
+        m.realCur = (obj.cur == null) ? null : Number(obj.cur);
+        m.realErr = obj.err || 0;
+        if (m.realDeg != null) m.raw = m.out2rot(m.realDeg);
+        if (APP.ui && APP.ui.pushRealSample) APP.ui.pushRealSample(obj);
+      } else if (obj.type === "status") {
+        REAL.status = obj;
+      } else if (obj.type === "link") {
+        REAL.link = !!obj.up;
+      } else if (obj.type === "hello") {
+        log.info("遥测源：" + (obj.source || "jetson") + " " + (obj.jetson || ""));
+      }
+      bus.emit("real-telemetry", obj);
+    }
   };
 
   APP.ready = function () {

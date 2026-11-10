@@ -120,6 +120,14 @@
     return lab;
   }
 
+  var MODE_NAME = { 0: "未连接", 1: "手动待机", 2: "标定中", 3: "就绪", 4: "运行中", 5: "软急停", 6: "全局锁" };
+  function realLinkText() {
+    if (!APP.real || !APP.real.active) return "未启用";
+    var s = APP.real.status;
+    var tail = s ? (" · " + (MODE_NAME[s.mode] || ("mode " + s.mode)) + " · 在线 " + ((s.online_ids || []).length) + " 台") : " · 等待数据";
+    return (APP.real.link ? "已连接" : "断开(自动重连)") + tail;
+  }
+
   UI.renderSidebar = function () {
     var cfg = store.cfg, host = U.$("#sidebarBody");
     host.innerHTML = "";
@@ -133,19 +141,36 @@
     sel.onchange = function () { cfg.transport.type = sel.value; store.save(); log.info("连接方式：" + sel.options[sel.selectedIndex].text); };
     var hostIn = U.el("input"); hostIn.placeholder = "IP（留空自动发现）"; hostIn.value = cfg.transport.host || "";
     hostIn.onchange = function () { cfg.transport.host = hostIn.value.trim(); store.save(); };
+    var modeSel = U.el("select");
+    [["mock", "虚拟数据"], ["real", "真机（Jetson 推送）"]].forEach(function (o) {
+      var op = U.el("option", null, o[1]); op.value = o[0];
+      if ((cfg.mode || "mock") === o[0]) op.selected = true;
+      modeSel.appendChild(op);
+    });
+    modeSel.onchange = function () { cfg.mode = modeSel.value; store.save(); log.info("数据模式：" + modeSel.options[modeSel.selectedIndex].text); };
+    var realLink = U.el("div", "v", realLinkText()); realLink.id = "realLink";
     var cbtn = U.el("button", "primary", "连接");
     cbtn.onclick = function () {
       UI.connected = true;
       bus.emit("conn-changed", { connected: true, host: cfg.transport.host || "" });
-      if (cfg.mode === "mock") log.ok("虚拟模式：已连接模拟总线（" + mock.motors.length + " 台电机）");
-      else { APP.real.start(); }
+      if ((cfg.mode || "mock") === "real") {
+        if (!APP.real.start()) { UI.connected = false; return; }
+        log.info("真机模式只读：不向电机发任何运动指令；曲线与状态来自 Jetson 推送");
+      } else {
+        log.ok("虚拟模式：已连接模拟总线（" + mock.motors.length + " 台电机）");
+      }
       log.info("已连接；输入映射会随改动自动同步到 Jetson（端口 " + ((cfg.inputs.sync && cfg.inputs.sync.port) || 8899) + "）");
     };
     var dbtn = U.el("button", "ghost", "断开");
-    dbtn.onclick = function () { UI.connected = false; bus.emit("conn-changed", { connected: false }); log.warn("已断开（虚拟模式无副作用）"); };
+    dbtn.onclick = function () {
+      UI.connected = false;
+      bus.emit("conn-changed", { connected: false });
+      if (APP.real && APP.real.active) { APP.real.stop(); log.warn("已断开真机遥测（未发送任何命令）"); }
+      else log.warn("已断开（虚拟模式无副作用）");
+    };
     var b1 = U.el("div", "btnrow"); b1.appendChild(cbtn); b1.appendChild(dbtn);
     host.appendChild(section("连接", cfg.mode === "mock" ? "虚拟" : "真机", [
-      row("方式", sel), row("地址", hostIn), b1,
+      row("方式", sel), row("地址", hostIn), row("数据", modeSel), row("遥测", realLink), b1,
       hint("界面只经一条 TCP 与 Jetson 控制/显示；电机 CAN 与 IMU 串口在 Jetson 上全速运行。")
     ], true));
 
@@ -1206,7 +1231,7 @@
       set("live_angle", U.fmt(m.angle(), 2) + "°");
       set("live_online", m.online ? "在线" : "离线");
       set("live_raw", U.fmt(m.raw, 2) + "°");
-      set("live_cur", U.fmt(m.current, 2) + " A");
+      set("live_cur", U.fmt(m.realCur != null ? m.realCur : m.current, 2) + " A");
       set("live_temp", U.fmt(m.temp, 1) + " ℃");
       set("live_lim", (m.limMinDeg == null ? "—" : m.limMinDeg) + " ~ " + (m.limMaxDeg == null ? "—" : m.limMaxDeg) + "°");
       set("live_alarm", m.alarm || "无");
@@ -1270,6 +1295,7 @@
 
   function chartPush(item) {
     if (item.paused) return;
+    if (APP.real && APP.real.active) return;   /* 真机: 由 pushRealSample 按样本入图, 不按刷新率重复采样 */
     chartChannels(item).forEach(function (ch) {
       if (!item.sel[ch.id]) return;
       var b = item.buf[ch.id] = item.buf[ch.id] || [];
@@ -1472,6 +1498,21 @@
     setTimeout(chartResizeAll, 30);
   }
 
+  /* 真机样本直入图表: 事件到达就记一个点(不插值、不按界面刷新率重复), 时间轴仍按样本序号 */
+  UI.pushRealSample = function (obj) {
+    var pairs = [["mpos", obj.deg], ["mvel", obj.vel], ["mcur", obj.cur]];
+    charts.forEach(function (item) {
+      pairs.forEach(function (p) {
+        if (item.unit !== p[0]) return;
+        var key = p[0] + ":" + obj.id;
+        if (!item.sel[key]) return;
+        var b = item.buf[key] = item.buf[key] || [];
+        b.push(p[1] == null ? NaN : Number(p[1]));
+        if (b.length > item.max) b.shift();
+      });
+    });
+  };
+
   UI.chart = {
     resize: chartResizeAll,
     push: function () { charts.forEach(chartPush); },
@@ -1554,6 +1595,10 @@
     wireTopbar();
     wireLog();
     window.addEventListener("resize", function () { UI.chart.resize(); });
+    bus.on("real-telemetry", function () {
+      var n = document.getElementById("realLink");
+      if (n) n.textContent = realLinkText();
+    });
     bus.on("ui-tick", function () {
       UI.chart.push(); UI.chart.draw();
       U.$("#frameBadge").textContent = mock.framesPerSec + " 帧/秒";

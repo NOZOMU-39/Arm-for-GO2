@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import json
 import struct
 
 # 帧类型
@@ -20,6 +21,7 @@ FRAME_CMD_RESP = 0x02
 FRAME_CAN_PUSH = 0x03
 FRAME_CAN_SEND = 0x04
 FRAME_CAN_BATCH = 0x05
+FRAME_TELEMETRY = 0x06   # 遥测推送(JSON, 订阅后才有; 旧客户端不会收到)
 
 # 命令码
 CMD_ENABLE_BATCH = 0x0A13
@@ -27,6 +29,7 @@ CMD_QUERY_IP = 0x0A0D
 CMD_QUERY_CAN = 0x0A0F
 CMD_SET_CAN_RATE = 0x0A10
 CMD_QUERY_RTC = 0x0A11
+CMD_TELEMETRY = 0x0A20    # 订阅遥测(READ-ONLY): 之后该连接只收 0x06, 不参与 CAN 发送
 
 MAX_FRAME = 4096
 
@@ -134,6 +137,28 @@ def encode_can_block(can_id: int, extd: bool, ts_ms: int, data: bytes) -> bytes:
 def encode_single_push(can_id: int, extd: bool, ts_ms: int, data: bytes) -> bytes:
     """0x03 单帧推送整帧"""
     return encode_frame(FRAME_CAN_PUSH, encode_can_block(can_id, extd, ts_ms, data))
+
+
+TELEMETRY_VER = 1
+
+
+def encode_telemetry(obj: dict) -> bytes:
+    """0x06 遥测整帧: [1B ver][UTF-8 JSON]。字段与单位见 gateway_node._on_motor_state。"""
+    body = bytes([TELEMETRY_VER]) + json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(body) + 3 > MAX_FRAME:
+        raise ValueError("telemetry payload too large")
+    return encode_frame(FRAME_TELEMETRY, body)
+
+
+def decode_telemetry(payload: bytes) -> dict | None:
+    """0x06 载荷 → dict; 版本不符/非 JSON 返回 None(客户端应忽略未知遥测)。"""
+    if len(payload) < 2 or payload[0] != TELEMETRY_VER:
+        return None
+    try:
+        obj = json.loads(payload[1:].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return obj if isinstance(obj, dict) else None
 
 
 def encode_batch_push(frames: list[tuple[int, bool, int, bytes]]) -> bytes:
