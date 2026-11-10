@@ -166,28 +166,6 @@
     };
     var hostIn = U.el("input"); hostIn.placeholder = "IP（留空自动发现）"; hostIn.value = cfg.transport.host || "";
     hostIn.onchange = function () { cfg.transport.host = hostIn.value.trim(); store.save(); };
-    var modeSel = U.el("select");
-    [["mock", "虚拟数据"], ["real", "真机（Jetson 推送）"]].forEach(function (o) {
-      var op = U.el("option", null, o[1]); op.value = o[0];
-      if ((cfg.mode || "mock") === o[0]) op.selected = true;
-      modeSel.appendChild(op);
-    });
-    modeSel.onchange = function () {
-      var wantReal = modeSel.value === "real";
-      if (wantReal && !APP.real.start()) {
-        modeSel.value = "mock";
-        cfg.mode = "mock"; store.save();
-        log.error("切真机失败：当前浏览器不支持 EventSource");
-        updateTopMode();
-        return;
-      }
-      if (!wantReal && APP.real && APP.real.active) APP.real.stop();
-      cfg.mode = modeSel.value;
-      store.save();
-      if (!wantReal) mock.start(cfg);
-      updateTopMode();
-      log.info("数据模式：" + modeSel.options[modeSel.selectedIndex].text);
-    };
     var cbtn = U.el("button", "primary", "连接");
     cbtn.onclick = function () {
       UI.connected = true;
@@ -210,7 +188,7 @@
     var b1 = U.el("div", "btnrow"); b1.appendChild(cbtn); b1.appendChild(dbtn);
     updateModeHint();
     host.appendChild(section("连接", cfg.mode === "mock" ? "虚拟" : "真机", [
-      row("方式", sel), row("地址", hostIn), row("数据", modeSel), b1,
+      row("方式", sel), row("地址", hostIn), b1,
       modeHint
     ], true));
 
