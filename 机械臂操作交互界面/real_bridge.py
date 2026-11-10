@@ -75,6 +75,10 @@ class Hub:
         self.port = port
         self.allow_commands = bool(allow_commands)
         self._lock = threading.Lock()
+        self._cmd_lock = threading.Lock()   # /cmd 串行化：浏览器并发 POST 不能乱序
+        self._cmd_state_lock = threading.Lock()
+        self._cmd_sock: socket.socket | None = None
+        self._cmd_pending: dict[int, dict] = {}
         self._clients: set[queue.Queue] = set()
         self.link_up = False
         self.motors: dict[int, dict] = {}
@@ -130,6 +134,13 @@ class Hub:
         print(f"[bridge] 已连 Jetson {self.jetson}:{self.port}，等待遥测", flush=True)
         self.link_up = True
         self._broadcast({"type": "link", "up": True})
+        if self.allow_commands:
+            # 预热命令连接：第一条按键命令不再付 TCP 握手/网关接受线程的延迟
+            try:
+                with self._cmd_lock:
+                    self._cmd_connect()
+            except OSError as exc:
+                print(f"[bridge] 命令连接预热失败: {exc}", flush=True)
         while True:
             head = recv_exact(s, 2)
             if head is None:
@@ -162,48 +173,85 @@ class Hub:
                 self.status = obj
             self._broadcast(obj)
 
+    def _cmd_reader(self, sock: socket.socket) -> None:
+        """持久命令连接的后台读线程：只收 0x08 ACK，CAN 推送帧丢弃。"""
+        err = "网关命令连接关闭"
+        try:
+            while True:
+                head = recv_exact(sock, 2)
+                if head is None:
+                    raise OSError(err)
+                total = struct.unpack(">H", head)[0]
+                if total == 0 or total > MAX_FRAME:
+                    raise OSError(f"命令连接帧长异常 {total}")
+                frame = recv_exact(sock, total)
+                if frame is None or not frame:
+                    raise OSError(err)
+                if frame[0] != FRAME_CMD_ACK:
+                    continue                    # 网关也会把 CAN 推送帧发到这条连接，丢弃
+                try:
+                    res = json.loads(frame[1:].decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(res, dict):
+                    continue
+                if res.get("ok") is False:
+                    print(f"[bridge] 网关拒绝命令 seq={res.get('seq')}: {res.get('error')}", flush=True)
+        except (OSError, ValueError) as exc:
+            err = str(exc)
+        finally:
+            with self._cmd_state_lock:
+                # 只有当前连接自己出错时才清空；旧读线程不能把后来新建的连接打掉
+                if self._cmd_sock is sock:
+                    self._cmd_sock = None
+                pending = self._cmd_pending
+                self._cmd_pending = {}
+            for p in pending.values():
+                p["error"] = err
+                p["event"].set()
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def _cmd_connect(self) -> None:
+        if self._cmd_sock is not None:
+            return
+        s = socket.create_connection((self.jetson, self.port), timeout=3)
+        s.settimeout(None)
+        self._cmd_sock = s
+        threading.Thread(target=self._cmd_reader, args=(s,), daemon=True).start()
+
     def send_joint_cmd(self, obj: dict) -> dict:
-        """发一条语义关节指令(0x07 JSON)，等网关 0x08 ACK；短连接，不干扰遥测 SSE。"""
+        """发一条语义关节指令(0x07 JSON)；持久连接，写入即返回，不等 ACK。
+
+        每次命令新建 TCP 连接会有 20~100 ms 的握手/线程调度开销（2026-11-11 实测），
+        按键点动第一下尤其明显；这里改成一条常驻命令连接 + 后台读 ACK。
+        ACK 只用于日志/错误提示；命令是否执行看 /arm/cmd_result。
+        """
         if not self.allow_commands:
             raise PermissionError("real_bridge 未开启 --allow-commands")
         if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
             raise PermissionError("遥测链路超时，拒绝命令")
-        with self._lock:
-            self.cmd_seq = (self.cmd_seq + 1) & 0xFFFFFFFF
-            seq = self.cmd_seq
-        obj = dict(obj)
-        obj["seq"] = seq
-        payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        body = bytes([FRAME_JOINT_CMD]) + payload
-        with socket.create_connection((self.jetson, self.port), timeout=3) as s:
-            s.settimeout(2)
-            s.sendall(struct.pack(">H", len(body)) + body)
-            deadline = time.monotonic() + 2.0
-            # 命令短连接在 _tcp_clients 里也会收到网关的 CAN 推送帧；跳过它们，直到 0x08。
-            for _ in range(32):
-                if time.monotonic() > deadline:
-                    break
-                head = recv_exact(s, 2)
-                if head is None:
-                    raise OSError("网关未返回 ACK")
-                total = struct.unpack(">H", head)[0]
-                if total == 0 or total > MAX_FRAME:
-                    raise OSError(f"ACK 帧长异常 {total}")
-                ack = recv_exact(s, total)
-                if ack is None or not ack:
-                    raise OSError("网关连接提前关闭")
-                if ack[0] != FRAME_CMD_ACK:
-                    continue
-                try:
-                    res = json.loads(ack[1:].decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                    raise OSError("网关 ACK 解析失败") from exc
-                if not isinstance(res, dict):
-                    raise OSError("网关 ACK 不是对象")
-                if int(res.get("seq", -1)) != seq:
-                    raise OSError(f"ACK 序号不匹配: 期望 {seq}, 收到 {res.get('seq')}")
-                return res
-            raise OSError("网关 ACK 超时，且未收到 0x08")
+        with self._cmd_lock:
+            self._cmd_connect()
+            with self._cmd_state_lock:
+                self.cmd_seq = (self.cmd_seq + 1) & 0xFFFFFFFF
+                seq = self.cmd_seq
+            obj = dict(obj)
+            obj["seq"] = seq
+            payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            body = bytes([FRAME_JOINT_CMD]) + payload
+            sock = self._cmd_sock
+            if sock is None:
+                raise OSError("网关命令连接不可用")
+            try:
+                sock.sendall(struct.pack(">H", len(body)) + body)
+            except OSError as exc:
+                with self._cmd_state_lock:
+                    self._cmd_sock = None
+                raise OSError(f"网关命令连接发送失败: {exc}") from exc
+            return {"ok": True, "seq": seq, "motor_id": obj.get("motor_id"), "sent": True}
 
     def snapshot_events(self) -> list[dict]:
         with self._lock:

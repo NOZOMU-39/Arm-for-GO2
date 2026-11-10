@@ -113,6 +113,9 @@ class GatewayNode(Node):
         self._rx_frames: list[tuple[int, bool, int, bytes]] = []
         self._rx_lock = threading.Lock()
         self._tcp_clients: set[socket.socket] = set()
+        # 同一客户端连接会被遥测线程和命令线程同时 sendall；不加锁时帧会交错，
+        # 桥端会看到半帧/错帧，表现为 ACK 变慢、命令偶发丢失（2026-11-11 实测）。
+        self._send_lock = threading.Lock()
         # ⚠️ socket 是 C 扩展类型不可动态加属性(conn._batch 曾 AttributeError)——批帧标志按 fileno 存表
         self._batch_flags: dict[int, bool] = {}
         self._telemetry_flags: dict[int, bool] = {}
@@ -254,6 +257,11 @@ class GatewayNode(Node):
         for obj in self._imu_objects():
             self._broadcast_telemetry(obj)
 
+    def _send(self, conn: socket.socket, data: bytes):
+        """整帧原子发送；遥测线程与命令线程不能交叉写同一 socket。"""
+        with self._send_lock:
+            conn.sendall(data)
+
     def _broadcast_telemetry(self, obj: dict):
         if not any(self._telemetry_flags.values()):
             return
@@ -262,7 +270,7 @@ class GatewayNode(Node):
             if not self._telemetry_flags.get(c.fileno()):
                 continue
             try:
-                c.sendall(data)
+                self._send(c, data)
             except OSError:
                 self._drop_client(c)
 
@@ -289,10 +297,10 @@ class GatewayNode(Node):
         for c in list(self._tcp_clients):
             try:
                 if self._batch_flags.get(c.fileno()):
-                    c.sendall(encode_batch_push(frames))
+                    self._send(c, encode_batch_push(frames))
                 else:
                     for cid, extd, ts, data in frames:
-                        c.sendall(encode_single_push(cid, extd, ts, data))
+                        self._send(c, encode_single_push(cid, extd, ts, data))
             except OSError:
                 self._tcp_clients.discard(c)
                 self._batch_flags.pop(c.fileno(), None)
@@ -375,15 +383,14 @@ class GatewayNode(Node):
                 pass
             self.get_logger().info(f"客户端断开: {addr[0]}")
 
-    @staticmethod
-    def _joint_ack(conn: socket.socket, ok: bool, error: str = "", motor_id: int = 0,
+    def _joint_ack(self, conn: socket.socket, ok: bool, error: str = "", motor_id: int = 0,
                    seq: int = 0) -> None:
         """0x07 的网关级 ACK：只表示“已收/已转 /arm/joint_cmd”，不代表 controller 已执行。"""
         body = json.dumps({"ok": bool(ok), "error": error, "motor_id": int(motor_id),
                            "seq": int(seq)},
                           ensure_ascii=False, separators=(",", ":")).encode()
         try:
-            conn.sendall(encode_frame(FRAME_CMD_ACK, body))
+            self._send(conn, encode_frame(FRAME_CMD_ACK, body))
         except OSError:
             pass
 
@@ -394,33 +401,33 @@ class GatewayNode(Node):
         cmd = (payload[0] << 8) | payload[1]
         if cmd == CMD_ENABLE_BATCH:            # 批帧协商 → 回 BATCH
             self._batch_flags[conn.fileno()] = True
-            conn.sendall(encode_frame(FRAME_CMD_RESP, b"BATCH"))
+            self._send(conn, encode_frame(FRAME_CMD_RESP, b"BATCH"))
             self.get_logger().info("批帧模式已协商")
         elif cmd == CMD_QUERY_IP:              # 查 IP → 回本机地址
             ip = self._local_ip()
-            conn.sendall(encode_frame(FRAME_CMD_RESP, ip.encode()))
+            self._send(conn, encode_frame(FRAME_CMD_RESP, ip.encode()))
         elif cmd == CMD_QUERY_RTC:
-            conn.sendall(encode_frame(FRAME_CMD_RESP, time.strftime("%Y%m%d%H%M%S").encode()))
+            self._send(conn, encode_frame(FRAME_CMD_RESP, time.strftime("%Y%m%d%H%M%S").encode()))
         elif cmd == CMD_SET_CAN_RATE:          # 设波特率: 总线由 can0.service 固定, 回 OK 不真改
-            conn.sendall(encode_frame(FRAME_CMD_RESP, b"OK"))
+            self._send(conn, encode_frame(FRAME_CMD_RESP, b"OK"))
         elif cmd == CMD_QUERY_CAN:             # 查缓冲: 实时推送模式下无缓冲, 回空批
-            conn.sendall(encode_frame(FRAME_CMD_RESP, b""))
+            self._send(conn, encode_frame(FRAME_CMD_RESP, b""))
         elif cmd == CMD_TELEMETRY:             # 订阅遥测: 只读通道, 不发 CAN
             self._telemetry_flags[conn.fileno()] = True
-            conn.sendall(encode_frame(FRAME_CMD_RESP, b"TELEMETRY"))
-            conn.sendall(encode_telemetry({"type": "hello", "ver": 1,
-                                           "state_hz": 10.0, "source": "jetson"}))
+            self._send(conn, encode_frame(FRAME_CMD_RESP, b"TELEMETRY"))
+            self._send(conn, encode_telemetry({"type": "hello", "ver": 1,
+                                               "state_hz": 10.0, "source": "jetson"}))
             for mid in sorted(self._last_motor):
                 m = self._last_motor[mid]
                 st = m.header.stamp
-                conn.sendall(encode_telemetry({
+                self._send(conn, encode_telemetry({
                     "type": "motor", "t": st.sec * 1_000_000_000 + st.nanosec,
                     "id": int(m.motor_id), "online": bool(m.online),
                     "deg": _num(m.deg), "vel": _num(m.vel_dps),
                     "cur": _num(m.current_a), "src": int(m.angle_src),
                     "err": int(m.error)}))
             for obj in self._imu_objects():
-                conn.sendall(encode_telemetry(obj))
+                self._send(conn, encode_telemetry(obj))
             self.get_logger().info(f"遥测订阅已建立: {conn.getpeername()[0]}")
         else:
             self.get_logger().warn(f"未知命令 0x{cmd:04X}")

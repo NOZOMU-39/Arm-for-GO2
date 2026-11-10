@@ -7,12 +7,21 @@
 ## 系统部署件（2026-09-06 安装，源码归档 `Jetson_Orin_NX\deploy\`，勿忘勿乱改）
 
 - **arm-stack.service**（/etc/systemd/system，旧界面主模式，can0/netdev）：can_bridge+tcp_gateway，等 can0 容错（缺失安静等待不崩）。**2026-11-11 起已 `disable`**：chardev 默认下 can0 不存在，它会永远等；运维见 `deploy/README.md`，不要与 `arm-telemetry` 同时开。
-- **只读遥测自启（2026-11-11）**：`arm-telemetry.service` + `imu-daemon.service` + `imu-ros.service` + `jetson-performance.service`，四个都已 enable；Jetson 重启/崩溃后自动拉起。`jetson-performance` 在 `nvpmodel.service` 之后、IMU/臂栈之前把 governor 切 `performance`（nvpmodel 会把 governor 拉回 schedutil）。`arm-telemetry` 等 `/dev/pcanusb32`，执行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`；`imu-daemon` 常驻采集；`imu-ros` 发两路 `data_raw` 200 Hz 与 `status` 5 Hz。源码在 `Jetson_Orin_NX\deploy\`，`install.sh` 已改为安装这四个并 disable 旧 arm-stack。运维：`systemctl status arm-telemetry imu-daemon imu-ros`、`journalctl -u arm-telemetry -n 50`。
+- **只读遥测自启（2026-11-11）**：`arm-telemetry.service` + `imu-daemon.service` + `imu-ros.service` + `jetson-performance.service`，四个都已 enable；Jetson 重启/崩溃后自动拉起。`jetson-performance` 在 `nvpmodel.service` 之后、IMU/臂栈之前把 governor 切 `performance`（nvpmodel 会把 governor 拉回 schedutil）。`arm-telemetry` 等 `/dev/pcanusb32`，执行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`；`imu-daemon` 常驻采集；`imu-ros` 发两路 `data_raw` 200 Hz 与 `status` 5 Hz。源码在 `Jetson_Orin_NX\deploy\`，`install.sh` 安装只读四单元 + `gamepad`/`input-map-sync` 两单元，并 disable 旧 arm-stack。运维：`systemctl status arm-telemetry imu-daemon imu-ros`、`journalctl -u arm-telemetry -n 50`。
 - **遥测模式（2026-11-10，P6.1 只读）**：正常由 `arm-telemetry.service` 自启（见上）；手动调试时才 `systemctl stop arm-telemetry` 后 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true` → can_bridge + arm_controller（总线主）+ tcp_gateway（`allow_can_send=false`，丢弃一切 CAN 发送；controller 以 `read_only:=true` 只发 9A/9C/92 查询帧，不发 0x81、拒绝任何 JointCmd）+ imu_ros_node（2026-11-11 起一并起，IMU 遥测经网关进界面）。界面侧经 Windows 的 `机械臂操作交互界面/real_bridge.py` 订阅 0x06 遥测帧（SSE，127.0.0.1:8899），只读看图；**此时界面绝不能再用旧轮询通道连**（会双主）。测完按旧 can0/netdev 模式可 `systemctl start arm-stack` 还原；**当前 chardev 默认下 arm-stack 等不到 can0，不要用它还原，仍用 `arm-telemetry`**。
 - **arm-ip**（/usr/local/bin）：查 Jetson 当前 IP+栈状态（野外第一步）；界面连哪个 IP 以它为准（DHCP 会变）
 - **arm-net-watch**（用户自启服务）：网络三档策略哨兵——有线优先（NM 默认）/没线连 NOZOMU 热点（autoconnect）/双无桌面提醒。状态文件 /tmp/claude/net_state
 - 网络策略文档与安装脚本：`deploy\README.md` + `deploy\install.sh`（换机/重刷一键恢复）
 - ⚠️ SSH 地址随网络变：实验室 192.168.31.x（有线 DHCP）或 192.168.137.x（热点）——连不上先 `arm-ip`/扫网段
+
+## 键鼠/手柄控制链路（2026-11-11）
+
+- **controller**：`arm_controller/controller_node.py` 的 `/arm/joint_cmd` 订阅挂 `MutuallyExclusiveCallbackGroup`，stop/jog 串行，避免 MultiThreadedExecutor 乱序。
+- **gateway**：`tcp_gateway/gateway_node.py` 的 `_send_lock` + `_send(conn,data)` 原子整帧发送；同一客户端连接会被遥测线程和命令线程同时 `sendall`，不加锁会帧交错（表现为 ACK 慢/命令丢）。
+- **手柄/映射服务**：`gamepad.service`（`/home/nvidia/gamepad/gamepad_node.py`，等 `/dev/input/js0`）与 `input-map-sync.service`（8899，`/home/nvidia/gamepad/input_map_sync/server.py`）已 enable+start；源码在 `Jetson_Orin_NX/tools/gamepad/`、`tools/input_map_sync/`，unit 在 `deploy/`。**`gamepad.service` 不能加 `Wants=arm-telemetry.service`**：手动 motion 栈运行时启动手柄会把只读栈一起拉起，两个 controller/can_bridge 抢 `/dev/pcanusb32`，gateway 抢 8888；现在只保留 `After`。
+- **Windows 桥**：`real_bridge.py` 用常驻命令连接（`_cmd_sock/_cmd_reader/_cmd_connect`），`send_joint_cmd` 写入即返回，不等 ACK；ACK 只用于错误日志，执行结果看 `/arm/cmd_result`。
+- **实测**（2026-11-11，用户批准、手放急停）：#4 手腕 2°/s×0.8 s，-7.81°→-6.33°；键盘 E 300 ms（5°/s）走 1.52°；#1 +1°、#2 反向 -1°（94.12→93.52，error=2 锁存）、#3 +1°，均 queue 0。短连接改常驻后停止命令典型 6–13 ms（原 20–100 ms）。
+- **当前默认**：`arm-telemetry` 只读；实机测试需停它、起手动 motion（`read_only:=false allow_joint_cmd:=true`）并给桥加 `--allow-commands`，测完回只读，检查 8888/pcan 没有双栈。
 
 ## 快速接入
 

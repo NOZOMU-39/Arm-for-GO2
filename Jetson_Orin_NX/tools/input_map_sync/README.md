@@ -4,7 +4,15 @@
 
 ## 怎么启动
 
-在 Jetson 上：
+板上已由 `input-map-sync.service` 常驻（unit 在 `Jetson_Orin_NX/deploy/`）：
+
+```bash
+sudo systemctl status input-map-sync
+sudo systemctl restart input-map-sync
+journalctl -u input-map-sync -n 50
+```
+
+手动调试也可以在 Jetson 上直接跑：
 
 ```
 python3 server.py

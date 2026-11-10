@@ -84,6 +84,7 @@ class JsReader:
         self.axes = {}
         self.buttons = {}
         self.failed = False
+        self._last_warn = 0.0
 
     def open(self):
         try:
@@ -95,7 +96,11 @@ class JsReader:
             return True
         except OSError as exc:
             self.fd = None
-            print("[warn] 打不开 %s: %s" % (DEV, exc), flush=True)
+            self.failed = True
+            now = time.time()
+            if now - self._last_warn > 10.0:
+                self._last_warn = now
+                print("[warn] 打不开 %s: %s（每 10 s 最多提示一次）" % (DEV, exc), flush=True)
             return False
 
     def close(self):
@@ -148,6 +153,7 @@ class GamepadNode(Node):
         self.motor_ids = []
         self.selected = None
         self.selected_auto = True   # 初始选中由最小 ID 决定；用户左/右切过之后不再自动改
+        self._js_next_try = 0.0     # js0 不在时每 2 s 重试，避免 50 Hz 空转刷日志
         self.estop = False
         self.seq = 0
         self.jog_dir = 0
@@ -453,6 +459,10 @@ class GamepadNode(Node):
                 self._publish(self.jog_id, 3)
             self.jog_dir = 0
             self.jog_id = None
+            now = time.monotonic()
+            if now < self._js_next_try:
+                return
+            self._js_next_try = now + 2.0
             self.js.open()
             if self.js.fd is None:
                 return

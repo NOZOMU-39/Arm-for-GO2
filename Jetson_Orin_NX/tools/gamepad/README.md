@@ -17,10 +17,22 @@ ls -l /dev/input/js0          # 应存在；nvidia 用户应对它可读
 
 ## 启动
 
+板上已由 `gamepad.service` 常驻（源码在 `deploy/gamepad.service`，安装到 `/etc/systemd/system/`）：
+
+```bash
+sudo systemctl status gamepad
+sudo systemctl restart gamepad     # 接收器没插时服务会每 2 s 重试，不要反复重启
+journalctl -u gamepad -n 50
+```
+
+手动调试也可以直接跑：
+
 ```bash
 python3 ~/gamepad/gamepad_node.py
 # 调试按键/轴：GAMEPAD_DEBUG=1 python3 ~/gamepad/gamepad_node.py
 ```
+
+`gamepad.service` 只写 `After=arm-telemetry.service`，不要加 `Wants=arm-telemetry.service`：手动 motion 栈运行时启动手柄会把只读栈一起拉起，两个 controller/can_bridge 抢 `/dev/pcanusb32`，gateway 抢 8888。
 
 ## 默认映射（Xbox 360 布局，未同步映射文件时）
 

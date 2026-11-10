@@ -89,8 +89,8 @@ window.APP = window.APP || {};
     rates: {
       motorPollMs: 500,        /* 轮询周期：0 ms 不轮询，最小由总线预算给出 */
       imuDeviceHz: 1000,       /* 板上设备速率（只读展示：IMU 独立通道全速） */
-      imuDisplayHz: 20,        /* 前端显示降频 */
-      uiPushHz: 20,            /* 界面刷新频率（只影响画图, 不影响样本率） */
+      imuDisplayMs: 50,        /* 前端显示间隔（ms，最小 50 = 20 Hz） */
+      uiPushMs: 50,            /* 界面刷新间隔（ms，最小 50 = 20 Hz；只影响画图） */
       realBridgeUrl: "http://127.0.0.1:8899",  /* 只读遥测桥(real_bridge.py)的 SSE 地址 */
       busBudgetFps: 200        /* 有线 CAN 实测总命令率上限（超出告警） */
     },
@@ -188,6 +188,17 @@ window.APP = window.APP || {};
         var base = this.defaults();
         var merged = Object.assign(base, saved);
         merged.rates = Object.assign(this.defaults().rates, saved.rates || {});
+        /* 旧配置用 Hz，这里迁移到 ms；两个间隔最低 50 ms（20 Hz） */
+        if (merged.rates.imuDisplayMs == null) {
+          merged.rates.imuDisplayMs = Math.max(50, Math.round(1000 / Math.max(1, Number(merged.rates.imuDisplayHz) || 20)));
+        }
+        if (merged.rates.uiPushMs == null) {
+          merged.rates.uiPushMs = Math.max(50, Math.round(1000 / Math.max(1, Number(merged.rates.uiPushHz) || 20)));
+        }
+        merged.rates.imuDisplayMs = U.clamp(Number(merged.rates.imuDisplayMs) || 50, 50, 60000);
+        merged.rates.uiPushMs = U.clamp(Number(merged.rates.uiPushMs) || 50, 50, 60000);
+        delete merged.rates.imuDisplayHz;
+        delete merged.rates.uiPushHz;
         merged.robot = Object.assign(this.defaults().robot, saved.robot || {});
         merged.inputs = Object.assign(this.defaults().inputs, saved.inputs || {});
         this.cfg = merged;
@@ -261,7 +272,8 @@ window.APP = window.APP || {};
   };
 
   /* ---------- 电机模型（含 V3/V4 角度换算，移植自现有界面口径）---------- */
-  var REAL = { active: false, es: null, status: null, link: false, bridge: "" };
+  var REAL = { active: false, es: null, status: null, link: false, bridge: "", lastTelemetryMs: 0,
+               cmdQueue: [], cmdBusy: false };
 
   function Motor(cfg) {
     Object.assign(this, cfg);
@@ -365,9 +377,9 @@ window.APP = window.APP || {};
       if (hasPoll) {
         this.timer = setInterval(function () { self.tick(ms); }, ms);
       }
-      var uiMs = 1000 / Math.max(1, Number(cfg.rates.uiPushHz) || 20);
+      var uiMs = Math.max(50, Number(cfg.rates.uiPushMs) || 50);
       this.uiTimer = setInterval(function () { bus.emit("ui-tick"); }, uiMs);
-      log.info("总线节拍：轮询 " + (hasPoll ? ms + " ms/轮" : "关闭") + "（" + this.framesPerSec + " 帧/秒），界面刷新 " + cfg.rates.uiPushHz + " Hz");
+      log.info("总线节拍：轮询 " + (hasPoll ? ms + " ms/轮" : "关闭") + "（" + this.framesPerSec + " 帧/秒），界面刷新间隔 " + uiMs + " ms");
       this.checkBudget(cfg);
     },
     stop: function () {
@@ -783,6 +795,9 @@ window.APP = window.APP || {};
     get status() { return REAL.status; },
     get link() { return REAL.link; },
     get jetson() { return REAL.jetson || ""; },
+    get lastTelemetryMs() { return REAL.lastTelemetryMs; },
+    get cmdBusy() { return REAL.cmdBusy; },
+    get cmdQueueLength() { return REAL.cmdQueue.length; },
     start: function () {
       if (REAL.active) return true;
       if (typeof EventSource === "undefined") {
@@ -791,6 +806,7 @@ window.APP = window.APP || {};
       }
       REAL.active = true;
       REAL.link = false;
+      REAL.lastTelemetryMs = 0;
       REAL.bridge = realUrl();
       /* 真机模式: 第一条 IMU 真数据到达前，界面显示“—”，不把上一轮模拟值当实时值 */
       (mock.imus || []).forEach(function (im) {
@@ -812,13 +828,47 @@ window.APP = window.APP || {};
     sendCommand: function (cmd) {
       if (!REAL.active) return false;
       if (!REAL.link) { log.warn("真机遥测未连接，指令未发送"); return false; }
-      fetch(realUrl() + "/cmd", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(cmd)
-      }).then(function (r) { return r.json(); }).then(function (j) {
-        if (!j || !j.ok) log.error("真机指令被拒：" + ((j && j.error) || "未知原因"));
-      }).catch(function (e) { log.warn("真机指令发送失败：" + e.message); });
+      /* 命令串行队列：浏览器并发 fetch 到桥的到达顺序不保证；这里保证“按下→松开”
+         的顺序，且新的点动/停止会清掉同电机尚未发出的旧点动帧。 */
+      if (cmd.kind === 3 || cmd.kind === 4) {
+        REAL.cmdQueue = REAL.cmdQueue.filter(function (x) {
+          return !(x.kind === 6 && x.motor_id === cmd.motor_id);
+        });
+      } else if (cmd.kind === 6) {
+        REAL.cmdQueue = REAL.cmdQueue.filter(function (x) {
+          return !(x.kind === 6 && x.motor_id === cmd.motor_id);
+        });
+      }
+      REAL.cmdQueue.push(cmd);
+      if (REAL.cmdQueue.length > 40) {
+        var drop = -1;
+        for (var qi = 0; qi < REAL.cmdQueue.length; qi++) {
+          if (REAL.cmdQueue[qi].kind === 6) { drop = qi; break; }
+        }
+        if (drop >= 0) REAL.cmdQueue.splice(drop, 1);
+      }
+      this._pumpCommands();
       return true;
+    },
+    _pumpCommands: function () {
+      if (REAL.cmdBusy || !REAL.cmdQueue.length) return;
+      var cmd = REAL.cmdQueue.shift();
+      REAL.cmdBusy = true;
+      var self = this;
+      var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 2000) : null;
+      var opts = { method: "POST", headers: { "Content-Type": "application/json" },
+                   body: JSON.stringify(cmd) };
+      if (ctrl) opts.signal = ctrl.signal;
+      fetch(realUrl() + "/cmd", opts).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j || !j.ok) log.error("真机指令被拒：" + ((j && j.error) || "未知原因"));
+      }).catch(function (e) {
+        log.warn("真机指令发送失败：" + e.message);
+      }).finally(function () {
+        if (timer) clearTimeout(timer);
+        REAL.cmdBusy = false;
+        self._pumpCommands();
+      });
     },
     _connect: function () {
       var self = this;
@@ -841,6 +891,8 @@ window.APP = window.APP || {};
       };
     },
     _apply: function (obj) {
+      /* 数据年龄：任意一条遥测都算“有数据”；界面只用它做新鲜度指示 */
+      REAL.lastTelemetryMs = Date.now();
       if (obj.type === "motor") {
         var m = null;
         for (var i = 0; i < mock.motors.length; i++) if (mock.motors[i].id === obj.id) { m = mock.motors[i]; break; }
@@ -896,11 +948,10 @@ window.APP = window.APP || {};
           im.lastRealMs = Date.now();
           /* 显示降频：按样本时间戳分桶（不看网络到达时刻，SSE 突发不会打乱节奏）；
              设备/记录仍全速，界面默认 20 Hz，不追与实机同步。 */
-          var hz = Number((store.cfg.rates && store.cfg.rates.imuDisplayHz) || 20);
-          if (!(hz > 0)) hz = 20;
+          var dispMs = Math.max(50, Number((store.cfg.rates && store.cfg.rates.imuDisplayMs) || 50));
           var bucket = obj.t
-            ? Math.floor(Number(obj.t) / (1e9 / hz))
-            : Math.floor(Date.now() / (1000 / hz));
+            ? Math.floor(Number(obj.t) / (dispMs * 1e6))
+            : Math.floor(Date.now() / dispMs);
           if (im._lastBucket !== bucket) {
             im._lastBucket = bucket;
             if (APP.ui && APP.ui.pushRealImu) APP.ui.pushRealImu(obj);

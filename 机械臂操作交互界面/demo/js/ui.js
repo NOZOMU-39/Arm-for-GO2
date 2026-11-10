@@ -120,25 +120,55 @@
     return lab;
   }
 
+  function updateTopRates() {
+    var b = document.getElementById("frameBadge");
+    if (!b) return;
+    var isMock = (store.cfg.mode || "mock") === "mock";
+    if (isMock) {
+      var n = mock.framesPerSec || 0;
+      b.style.display = "";
+      b.textContent = "虚拟 " + n + " 帧/秒";
+      b.title = "虚拟总线轮询预算：" + mock.motors.length + " 台 × 每轮 3 帧 × " + (mock.cfg && mock.cfg.rates ? Math.round(1000 / mock.cfg.rates.motorPollMs) : 0) + " 轮/秒；仅仿真，不占真实总线";
+    } else {
+      /* 真机模式不在顶栏放频率/年龄：这些数值看左侧「速率与预算」即可，避免像 UI FPS */
+      b.style.display = "none";
+      b.textContent = "";
+      b.title = "";
+    }
+  }
+  function refreshDataAge() {
+    var el = document.getElementById("rateDataAge");
+    if (!el) return;
+    var isMock = (store.cfg.mode || "mock") === "mock";
+    if (isMock || !APP.real || !APP.real.link || !APP.real.lastTelemetryMs) {
+      el.value = "—"; el.style.color = "";
+      return;
+    }
+    var age = Math.max(0, Date.now() - APP.real.lastTelemetryMs) / 1000;
+    el.value = age < 10 ? age.toFixed(1) + " s" : Math.round(age) + " s";
+    el.style.color = age < 1 ? "#3fbf7f" : (age < 2 ? "#d9a441" : "#e05a5a");
+  }
   function updateTopMode() {
     var sw = document.getElementById("mockSwitch");
     var badge = document.getElementById("busBadge");
     var isMock = (store.cfg.mode || "mock") === "mock";
     if (sw) sw.checked = isMock;
-    if (!badge) return;
-    if (isMock) {
-      badge.textContent = "虚拟总线运行";
-      badge.className = "badge ok";
-    } else if (APP.real && APP.real.link) {
-      badge.textContent = "真机已连接";
-      badge.className = "badge ok";
-    } else if (APP.real && APP.real.active) {
-      badge.textContent = "真机连接中";
-      badge.className = "badge warn";
-    } else {
-      badge.textContent = "真机未接通";
-      badge.className = "badge warn";
+    if (badge) {
+      if (isMock) {
+        badge.textContent = "虚拟总线运行";
+        badge.className = "badge ok";
+      } else if (APP.real && APP.real.link) {
+        badge.textContent = "真机已连接";
+        badge.className = "badge ok";
+      } else if (APP.real && APP.real.active) {
+        badge.textContent = "真机连接中";
+        badge.className = "badge warn";
+      } else {
+        badge.textContent = "真机未接通";
+        badge.className = "badge warn";
+      }
     }
+    updateTopRates();
   }
 
   UI.renderSidebar = function () {
@@ -194,24 +224,58 @@
       modeHint
     ], true));
 
-    var poll = U.el("input"); poll.type = "number"; poll.min = "5"; poll.step = "50"; poll.value = cfg.rates.motorPollMs;
-    poll.onchange = function () {
-      cfg.rates.motorPollMs = U.clamp(parseInt(poll.value, 10) || 500, 5, 60000);
-      store.save(); mock.start(cfg); UI.renderSidebar();
+    function ro(text) { var x = U.el("input"); x.value = text; x.disabled = true; return x; }
+    var isReal = (cfg.mode || "mock") === "real";
+    var poll = null;
+    if (!isReal) {
+      poll = U.el("input"); poll.type = "number"; poll.min = "5"; poll.step = "50"; poll.value = cfg.rates.motorPollMs;
+      poll.onchange = function () {
+        cfg.rates.motorPollMs = U.clamp(parseInt(poll.value, 10) || 500, 5, 60000);
+        store.save(); mock.start(cfg); UI.renderSidebar();
+      };
+    }
+    var devHz = ro(isReal ? "1000 Hz/路" : "1000 Hz/路（模拟）");
+    var dispMs = U.el("input"); dispMs.type = "number"; dispMs.min = "50"; dispMs.step = "50"; dispMs.value = cfg.rates.imuDisplayMs;
+    dispMs.title = "IMU 显示间隔（ms），最短 50 ms = 20 Hz；设备本身仍按 1000 Hz 采集";
+    dispMs.onchange = function () {
+      cfg.rates.imuDisplayMs = U.clamp(parseInt(dispMs.value, 10) || 50, 50, 60000);
+      dispMs.value = cfg.rates.imuDisplayMs; store.save();
     };
-    var devHz = U.el("input"); devHz.value = "1000 Hz（板上全速，只读）"; devHz.disabled = true;
-    var dispHz = U.el("input"); dispHz.type = "number"; dispHz.min = "1"; dispHz.max = "200"; dispHz.value = cfg.rates.imuDisplayHz;
-    dispHz.onchange = function () { cfg.rates.imuDisplayHz = U.clamp(parseInt(dispHz.value, 10) || 20, 1, 200); store.save(); };
-    var uiHz = U.el("input"); uiHz.type = "number"; uiHz.min = "5"; uiHz.max = "100"; uiHz.value = cfg.rates.uiPushHz;
-    uiHz.onchange = function () { cfg.rates.uiPushHz = U.clamp(parseInt(uiHz.value, 10) || 20, 5, 100); store.save(); mock.start(cfg); };
+    var uiMs = U.el("input"); uiMs.type = "number"; uiMs.min = "50"; uiMs.step = "50"; uiMs.value = cfg.rates.uiPushMs;
+    uiMs.title = "界面刷新间隔（ms），最短 50 ms = 20 Hz；只影响画图，不影响样本率";
+    uiMs.onchange = function () {
+      cfg.rates.uiPushMs = U.clamp(parseInt(uiMs.value, 10) || 50, 50, 60000);
+      uiMs.value = cfg.rates.uiPushMs; store.save(); mock.start(cfg);
+      updateTopRates();
+    };
+    var ageIn = U.el("input"); ageIn.id = "rateDataAge"; ageIn.value = "—"; ageIn.readOnly = true;
     var fps = mock.framesPerSec, budget = Number(cfg.rates.busBudgetFps) || 200;
     var cls = fps > budget ? "err" : (fps > budget * 0.8 ? "warn" : "");
-    host.appendChild(section("速率与预算", fps ? fps + " 帧/秒" : "未轮询", [
-      row("电机轮询", poll), row("IMU 设备", devHz), row("IMU 显示", dispHz), row("界面推送", uiHz),
+    var rows = isReal ? [
+      row("Jetson 轮询", ro("20 ms/轮 · 约 45.5 样本/s/台")),
+      row("CAN 负载", ro("约 550 帧/秒（4 台 × 3 帧）")),
+      row("IMU 采集", devHz),
+      row("IMU 传输", ro("50 Hz/路（Jetson 网关抽帧）")),
+      row("IMU 显示间隔", dispMs),
+      row("界面刷新间隔", uiMs),
+      row("数据年龄", ageIn)
+    ] : [
+      row("电机轮询", poll),
+      row("虚拟总线", ro((fps || 0) + " 帧/秒")),
+      row("IMU 模拟", devHz),
+      row("IMU 显示间隔", dispMs),
+      row("界面刷新间隔", uiMs)
+    ];
+    var hints = isReal ? [
+      hint("真机链路只读：Jetson 轮询/总线/IMU 采集由板上 controller 与 gateway 决定，界面不参与实机轮询。"),
+      hint("「IMU 传输」是 Jetson 网关按 50 Hz/路抽帧后发给界面的速率；设备仍在 1000 Hz/路采集。"),
+      hint("显示间隔与界面刷新间隔最短 50 ms（20 Hz），避免界面拖慢实机链路。")
+    ] : [
       hint("每台电机每轮 3 帧；当前 " + mock.motors.length + " 台 = " + (mock.motors.length * 3) + " 帧/轮。"),
-      hint("总线占用 " + fps + " / " + budget + " 帧/秒", cls),
+      hint("虚拟总线 " + fps + " 帧/秒；仅仿真，不占真实总线。"),
       hint("轮询只影响状态回读速度；控制指令始终即时下发。")
-    ], true));
+    ];
+    host.appendChild(section("速率与预算", isReal ? "真机" : "虚拟", rows.concat(hints), true));
 
     var list = U.el("div", "mlist");
     mock.motors.forEach(function (m) {
@@ -1376,7 +1440,7 @@
       c.fillStyle = "#8b98a8";
       c.fillText(U.fmt(max - (max - min) * g / 4, 1), 4, y + 4);
     }
-    var hz = Math.max(1, Number(store.cfg.rates.uiPushHz) || 20);
+    var hz = 1000 / Math.max(50, Number(store.cfg.rates.uiPushMs) || 50);
     var count = win.n || 1;
     c.textAlign = "center";
     for (var tx = 0; tx <= 4; tx++) {
@@ -1645,11 +1709,14 @@
     UI.renderContext();
     wireTopbar();
     wireLog();
+    if (!UI._ageTimer) UI._ageTimer = setInterval(refreshDataAge, 500);
+    updateTopRates();
+    refreshDataAge();
     window.addEventListener("resize", function () { UI.chart.resize(); });
     bus.on("real-link", updateTopMode);
     bus.on("ui-tick", function () {
       UI.chart.push(); UI.chart.draw();
-      U.$("#frameBadge").textContent = mock.framesPerSec + " 帧/秒";
+      updateTopRates();
       var rs = document.getElementById("rec_state");
       if (rs) rs.textContent = mock.rec.active ? ("录制中：" + mock.rec.tag + " · " + U.fmt((Date.now() - mock.rec.startedAt) / 1000, 1) + " s") : ("会话 " + mock.rec.sessions.length + " 个");
       if (UI.tab === "状态" || UI.tab === "标定") UI.updateLive();
