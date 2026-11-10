@@ -182,4 +182,5 @@ daemon 没起时节点每 2 s 重试；daemon 起来后自动接上。
 
 - 操作监控：用户桌面「查看Claude操作」→ tmux ops 会话
 - 内核/系统日志：`journalctl`（sudo）；CAN 错误看 `ip -d link show can0` 的 berr-counter
+- **2026-11-10 21:13 启动的异常记录（已由 21:25 干净重启恢复，未复现）**：该次启动后 GNOME Shell 起不来（`journalctl -b`：`Failed to start GNOME Shell on X11`、`Unrecoverable failure in required component org.gnome.Shell.desktop`）；同一启动 85~87 s 另有 3 次 `m_next+0x44` / `seq_read` Oops，`Comm: fuser`，**不是 pcan 签名**。21:25 重启后 GUI 与 100 ms 只读遥测连续 5 分钟正常、0 Oops；根因未定，再遇到先抓 `journalctl -b -1` 与 `dmesg`，不要归因到电机。
 - 串口读 IMU：**不要**直接 `stty`/`cat /dev/ttyUSB0`（会与 daemon 抢端口并可能触发死锁）→ 用 `imu_ctl status` 看帧数、`imu_ctl dump --last 30` 取数据；健康检查用 `python3 ~/imu_probe/baseline/baseline_run.py --duration 30`（需先停 daemon）
