@@ -775,7 +775,9 @@ window.APP = window.APP || {};
         return false;
       }
       REAL.active = true;
+      REAL.link = false;
       REAL.bridge = realUrl();
+      bus.emit("real-link", false);
       log.info("真机模式：订阅 " + REAL.bridge + "/events；运动指令走 /cmd，需 real_bridge 以 --allow-commands 启动");
       this._connect();
       return true;
@@ -784,6 +786,7 @@ window.APP = window.APP || {};
       REAL.active = false;
       REAL.link = false;
       if (REAL.es) { try { REAL.es.close(); } catch (e) {} REAL.es = null; }
+      bus.emit("real-link", false);
       log.warn("已停止订阅真机遥测");
     },
     sendCommand: function (cmd) {
@@ -801,10 +804,15 @@ window.APP = window.APP || {};
       var self = this;
       var es = new EventSource(realUrl() + "/events");
       REAL.es = es;
-      es.onopen = function () { REAL.link = true; log.ok("真机遥测已连接：" + realUrl()); };
+      es.onopen = function () {
+        REAL.link = true;
+        bus.emit("real-link", true);
+        log.ok("真机遥测已连接：" + realUrl());
+      };
       es.onerror = function () {
         if (REAL.link) log.warn("真机遥测断开，浏览器会自动重连");
         REAL.link = false;
+        bus.emit("real-link", false);
       };
       es.onmessage = function (ev) {
         var obj;

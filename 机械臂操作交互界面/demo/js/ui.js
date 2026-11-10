@@ -125,7 +125,33 @@
     if (!APP.real || !APP.real.active) return "未启用";
     var s = APP.real.status;
     var tail = s ? (" · " + (MODE_NAME[s.mode] || ("mode " + s.mode)) + " · 在线 " + ((s.online_ids || []).length) + " 台") : " · 等待数据";
-    return (APP.real.link ? "已连接" : "断开(自动重连)") + tail;
+    return (APP.real.link ? "已连接" : "连接中/自动重连") + tail;
+  }
+
+  function updateTopMode() {
+    var sw = document.getElementById("mockSwitch");
+    var badge = document.getElementById("busBadge");
+    var isMock = (store.cfg.mode || "mock") === "mock";
+    if (sw) sw.checked = isMock;
+    if (!badge) return;
+    if (isMock) {
+      badge.textContent = "虚拟总线运行";
+      badge.className = "badge ok";
+    } else if (APP.real && APP.real.link) {
+      badge.textContent = "真机已连接";
+      badge.className = "badge ok";
+    } else if (APP.real && APP.real.active) {
+      badge.textContent = "真机连接中";
+      badge.className = "badge warn";
+    } else {
+      badge.textContent = "真机未接通";
+      badge.className = "badge warn";
+    }
+  }
+
+  function refreshRealLink() {
+    var n = document.getElementById("realLink");
+    if (n) n.textContent = realLinkText();
   }
 
   UI.renderSidebar = function () {
@@ -159,7 +185,22 @@
       if ((cfg.mode || "mock") === o[0]) op.selected = true;
       modeSel.appendChild(op);
     });
-    modeSel.onchange = function () { cfg.mode = modeSel.value; store.save(); log.info("数据模式：" + modeSel.options[modeSel.selectedIndex].text); };
+    modeSel.onchange = function () {
+      var wantReal = modeSel.value === "real";
+      if (wantReal && !APP.real.start()) {
+        modeSel.value = "mock";
+        cfg.mode = "mock"; store.save();
+        log.error("切真机失败：当前浏览器不支持 EventSource");
+        updateTopMode();
+        return;
+      }
+      if (!wantReal && APP.real && APP.real.active) APP.real.stop();
+      cfg.mode = modeSel.value;
+      store.save();
+      if (!wantReal) mock.start(cfg);
+      updateTopMode();
+      log.info("数据模式：" + modeSel.options[modeSel.selectedIndex].text);
+    };
     var realLink = U.el("div", "v", realLinkText()); realLink.id = "realLink";
     var cbtn = U.el("button", "primary", "连接");
     cbtn.onclick = function () {
@@ -1608,10 +1649,8 @@
     wireTopbar();
     wireLog();
     window.addEventListener("resize", function () { UI.chart.resize(); });
-    bus.on("real-telemetry", function () {
-      var n = document.getElementById("realLink");
-      if (n) n.textContent = realLinkText();
-    });
+    bus.on("real-telemetry", refreshRealLink);
+    bus.on("real-link", function () { updateTopMode(); refreshRealLink(); });
     bus.on("ui-tick", function () {
       UI.chart.push(); UI.chart.draw();
       U.$("#frameBadge").textContent = mock.framesPerSec + " 帧/秒";
@@ -1688,16 +1727,24 @@
     var sw = U.$("#mockSwitch");
     sw.onchange = function () {
       if (sw.checked) {
+        if (APP.real && APP.real.active) APP.real.stop();
         store.cfg.mode = "mock"; store.save();
-        U.$("#busBadge").textContent = "虚拟总线运行";
-        U.$("#busBadge").className = "badge ok";
-        mock.start(store.cfg); log.ok("切换到虚拟数据");
+        mock.start(store.cfg);
+        log.ok("已切到虚拟数据");
       } else {
-        U.$("#busBadge").textContent = "真机未接通";
-        U.$("#busBadge").className = "badge warn";
-        APP.real.start(); sw.checked = true;
+        store.cfg.mode = "real"; store.save();
+        if (!APP.real.start()) {
+          store.cfg.mode = "mock"; store.save();
+          sw.checked = true;
+          log.error("切真机失败：当前浏览器不支持 EventSource");
+        } else {
+          log.info("已切到真机：等待遥测桥连接");
+        }
       }
+      updateTopMode();
+      UI.renderSidebar();
     };
+    updateTopMode();
   }
 
   function wireLog() {
