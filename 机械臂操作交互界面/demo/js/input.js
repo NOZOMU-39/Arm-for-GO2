@@ -22,6 +22,8 @@
   var pressedMouse = {};
   var capturing = null;
   var padState = { connected: false, id: "", buttons: [], axes: [] };
+  /* Jetson 侧手柄（/dev/input/js0）经 SSE 推来的原始事件：让 Windows 界面也能做按键绑定 */
+  var remotePad = { connected: false, id: "Jetson 手柄 (/dev/input/js0)", buttons: [], axes: [], last: 0 };
   var activeSet = {};
   var edgeSeen = {};
   var lastPress = {};
@@ -239,10 +241,36 @@
   }, true);
 
   /* ---------- 手柄 ---------- */
+  function remotePadEvent(obj) {
+    if (!obj) return;
+    if (obj.connected === false) {
+      remotePad.connected = false;
+      return;
+    }
+    var i;
+    if (obj.kind === "button") {
+      i = Number(obj.index); if (!(i >= 0)) return;
+      while (remotePad.buttons.length <= i) remotePad.buttons.push({ pressed: false, value: 0 });
+      remotePad.buttons[i] = { pressed: !!Number(obj.value), value: Number(obj.value) ? 1 : 0 };
+    } else if (obj.kind === "axis") {
+      i = Number(obj.index); if (!(i >= 0)) return;
+      while (remotePad.axes.length <= i) remotePad.axes.push(0);
+      remotePad.axes[i] = Number(obj.value) || 0;
+    } else {
+      return;
+    }
+    remotePad.connected = true;
+    remotePad.last = performance.now();
+  }
+
   function pollPad() {
     var pads = (navigator.getGamepads && navigator.getGamepads()) || [];
     var pad = null;
     for (var i = 0; i < pads.length; i++) { if (pads[i] && pads[i].connected) { pad = pads[i]; break; } }
+    if (!pad && remotePad.connected) {
+      /* 无本地手柄时用 Jetson 推来的原始状态；按钮/轴索引已按浏览器布局转换 */
+      pad = { id: remotePad.id, connected: true, buttons: remotePad.buttons, axes: remotePad.axes };
+    }
     if (!pad) {
       if (padState.connected) { padState.connected = false; padState.id = ""; padState.buttons = []; padState.axes = []; log.warn("手柄已断开"); }
       return null;
@@ -476,12 +504,14 @@
     if (c.sync.port == null) c.sync.port = 8899;
     return c.sync;
   }
-  /* 地址 = 连接页里填的 Jetson 地址 + 同步端口；没连上就不推 */
+  /* 地址 = 连接页里填的 Jetson 地址；真机桥模式下取 hello 里的 jetson 主机名 */
   function syncUrl() {
     var host = (APP.store.cfg.transport && APP.store.cfg.transport.host || "").trim();
+    if (!host && APP.real && APP.real.active && APP.real.jetson) {
+      host = String(APP.real.jetson).split(":")[0];
+    }
     if (!host) return null;
-    if (APP.ui && APP.ui.connected === false) return null;
-    if (!APP.ui || APP.ui.connected !== true) return null;
+    if (!(APP.ui && APP.ui.connected === true) && !(APP.real && APP.real.active)) return null;
     return "http://" + host + ":" + (syncCfg().port || 8899);
   }
   function syncEmit() { bus.emit("input-sync", syncState); syncLive(); }
@@ -583,6 +613,7 @@
     padLabel: padLabel,
     mouseLabel: mouseLabel,
     padState: function () { return padState; },
+    remotePadEvent: remotePadEvent,
     active: function () { return activeSet; },
     state: function () { return { pad: padState, active: Object.keys(activeSet), capture: capturing, map: ensureMap(), jog: cfg().jog, edgeSeen: JSON.parse(JSON.stringify(edgeSeen)), lastPress: JSON.parse(JSON.stringify(lastPress)), t: performance.now() }; },
     snapshotMap: snapshotMap,

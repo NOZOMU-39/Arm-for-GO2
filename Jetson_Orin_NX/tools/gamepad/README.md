@@ -49,6 +49,8 @@ joystick 布局。
 `tcp_gateway` 把它并进 0x06 遥测，Windows 桥 SSE 转发，demo 日志区显示「手柄：…」。
 `select` / `jog` 事件带 `motor_id`，界面会同步切换右侧「选中设备」，与键盘切换一致。
 
+原始按键/轴发布到 `/arm/gamepad_raw`（已按浏览器索引转换），Windows 界面在接收器插 Jetson 时也能做「手柄按键设置」；捕获结果经 `Jetson_Orin_NX/tools/input_map_sync/server.py` 落盘到 `~/.config/armgo2/input-map.json`，本节点按 mtime 自动重载。
+
 ## 映射同步服务
 
 交互界面把映射推到 Jetson 的 `tools/input_map_sync/server.py`（默认 8899），落盘到

@@ -768,6 +768,7 @@ window.APP = window.APP || {};
     get active() { return REAL.active; },
     get status() { return REAL.status; },
     get link() { return REAL.link; },
+    get jetson() { return REAL.jetson || ""; },
     start: function () {
       if (REAL.active) return true;
       if (typeof EventSource === "undefined") {
@@ -847,11 +848,14 @@ window.APP = window.APP || {};
             if (APP.ui.renderContext) APP.ui.renderContext();
           }
         }
+      } else if (obj.type === "gamepad_raw") {
+        if (APP.input && APP.input.remotePadEvent) APP.input.remotePadEvent(obj);
       } else if (obj.type === "status") {
         REAL.status = obj;
       } else if (obj.type === "link") {
         REAL.link = !!obj.up;
       } else if (obj.type === "hello") {
+        if (obj.jetson) REAL.jetson = String(obj.jetson);
         log.info("遥测源：" + (obj.source || "jetson") + " " + (obj.jetson || ""));
       }
       bus.emit("real-telemetry", obj);
