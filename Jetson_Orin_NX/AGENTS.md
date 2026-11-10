@@ -7,7 +7,7 @@
 ## 系统部署件（2026-09-06 安装，源码归档 `Jetson_Orin_NX\deploy\`，勿忘勿乱改）
 
 - **arm-stack.service**（/etc/systemd/system，开机自启）：界面主模式控制栈（can_bridge+tcp_gateway），等 can0 容错（缺失安静等待不崩）。运维：`systemctl restart arm-stack`、`journalctl -u arm-stack -n 50`；自主任模式先 `systemctl stop arm-stack` 再手动 launch controller:=true
-- **遥测模式（2026-11-10，P6.1 只读）**：`systemctl stop arm-stack` 后 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true` → can_bridge + arm_controller（总线主）+ tcp_gateway（`allow_can_send=false`，丢弃一切 CAN 发送；controller 以 `read_only:=true` 只发 9A/9C/92 查询帧，不发 0x81、拒绝任何 JointCmd）。界面侧经 Windows 的 `机械臂操作交互界面/real_bridge.py` 订阅 0x06 遥测帧（SSE，127.0.0.1:8899），只读看图；**此时界面绝不能再用旧轮询通道连**（会双主）。测完 `systemctl start arm-stack` 还原。
+- **遥测模式（2026-11-10，P6.1 只读）**：`systemctl stop arm-stack` 后 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true` → can_bridge + arm_controller（总线主）+ tcp_gateway（`allow_can_send=false`，丢弃一切 CAN 发送；controller 以 `read_only:=true` 只发 9A/9C/92 查询帧，不发 0x81、拒绝任何 JointCmd）+ imu_ros_node（2026-11-11 起一并起，IMU 遥测经网关进界面）。界面侧经 Windows 的 `机械臂操作交互界面/real_bridge.py` 订阅 0x06 遥测帧（SSE，127.0.0.1:8899），只读看图；**此时界面绝不能再用旧轮询通道连**（会双主）。测完按旧 can0/netdev 模式可 `systemctl start arm-stack` 还原；**当前 chardev 默认下 arm-stack 等不到 can0，不要用它还原，仍手动起 telemetry 栈**。
 - **arm-ip**（/usr/local/bin）：查 Jetson 当前 IP+栈状态（野外第一步）；界面连哪个 IP 以它为准（DHCP 会变）
 - **arm-net-watch**（用户自启服务）：网络三档策略哨兵——有线优先（NM 默认）/没线连 NOZOMU 热点（autoconnect）/双无桌面提醒。状态文件 /tmp/claude/net_state
 - 网络策略文档与安装脚本：`deploy\README.md` + `deploy\install.sh`（换机/重刷一键恢复）
@@ -26,7 +26,7 @@
 |---|---|
 | 密码 | `1`（用户定案，keyring 无密码） |
 | 桌面 | 自动登录 nvidia（GDM），ToDesk 远程 |
-| CAN | **can0 = USB-CAN（PCAN）**，开机自启 1Mbps，udev 热插拔自动 up；板载 mttcan 已 blacklist；**PCAN 经 USB HUB 可用；CH340 直插或经 HUB 均可（2026-11-06 双路 1000Hz/30min，见 IMU AGENTS 2.7）** |
+| CAN | **当前 chardev 直用 `/dev/pcanusb32`，can0 不存在**（2026-11-10 起 chardev 为默认模块；旧 netdev/can0 档案见 §CAN）；板载 mttcan 已 blacklist；**PCAN 经 USB HUB 可用；CH340 直插或经 HUB 均可（2026-11-06 双路 1000Hz/30min，见 IMU AGENTS 2.7）** |
 
 > **⚠️ 用户使用提醒（2026-09-07 定论，AI 见到务必提醒，勿静默）**：**交互界面(TCP 8888 满速轮询)与 ToDesk 客户端进程不可共存**——实测 ToDesk 进程在场(即使空挂无人连)叠加界面轮询,十几分钟~小时级必触发内核崩溃(hang/oops,pcan 收包路径缺陷,8.15.2/8.20.0 均未根治);纯界面(无 ToDesk 进程)1h37m+ 稳定。**当前部署(2026-09-07 用户定案)：ToDesk 客户端不自启**(桌面 autostart 已删 + config autostart=0),日常无 ToDesk 进程、界面随时用;用户需要远程看 Jetson 时**由 AI 启动 ToDesk**(`export DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority; nohup /opt/todesk/bin/ToDesk &`),**用完退出**(kill 客户端;todeskd 服务可留,安全且存设置)。AI 见用户要求开 ToDesk 时顺带提醒"用完退出";根治方向 = 收发器到货后启用板载 mttcan。详见情报 03（ToDesk/PCAN）。
 | 串口 | CH340 插上即用（IMU 921600→1000Hz）；ttyUSB 编号随插口/枚举变，勿按编号认设备；按 UUID 派角色（IMU AGENTS 2.7） |
@@ -100,7 +100,7 @@
 - **包地图与边界规则（2026-09-05 架构决议，勿破）**：
   - **命名规律**：`arm_` 前缀 = 臂脉塔电机域专属（interfaces/protocol/can_bridge/controller）；**外设（IMU/摄像头/手柄）独立 driver 包、用自己的名**（如 `imu_hi12s2`；**类型在前、型号在后**，旧写法 hi12s2_imu 作废），不并入臂域；ROS 惯例=协议随设备走，**arm_protocol 只装脉塔电机协议**，其余设备协议归各自 driver，不得并入（边界声明在包 README）
   - **arm_controller = 臂主控总包，一名到底**（命名决议：曾议拆 supervisor+controller，撤销——中小型项目一包演进更常用）：一期=档案/轮询/安全链/流程服务；**二期控制算法模块（后坐抑制等）挂入本包 control/ 或作扩展节点**，届时安全语义=controller 持总闸与授权包络、算法在包络内自主（生成 vs 执行判据写架构文档）
-  - **tcp_gateway = Windows 前端（公用）↔ Jetson 统一入口**（非 arm 专属，故不叫 arm_gateway）：一期 v1 帧透传（臂域）→ 二期语义化接 controller → 三期接入外设监控（IMU 曲线/手柄回显/摄像头状态）；**边界：视频走独立流不进帧网关；实验高频数据不出 Jetson（1kHz 采样本地 rosbag），前端只看降频**
+  - **tcp_gateway = Windows 前端（公用）↔ Jetson 统一入口**（非 arm 专属，故不叫 arm_gateway）：一期 v1 帧透传（臂域）→ 二期语义化接 controller → 三期接入外设监控（**2026-11-11 起 IMU 曲线已接入、手柄回显已有，摄像头未接**）；**边界：视频走独立流不进帧网关；实验高频数据不出 Jetson（1kHz 采样本地 rosbag），前端只看降频**
   - **单主纪律**：任何时刻总线只有一个轮询/命令主（Windows 界面或 Jetson 栈，二选一，v1 透传期=界面主、controller 只旁听不轮询）
 - **六包全部完成（2026-09-06）**：arm_interfaces → arm_protocol(pytest 5228) → can_bridge → arm_controller(88 单测+真机全路径) → tcp_gateway(v1 帧透传界面零改动实测过) → arm_bringup(launch 双模式)；系统部署件 arm-stack.service/arm-ip/arm-net-watch 已装，**arm-stack 已于 2026-09-06 重新 enable**（开机自启恢复；源码与安装见 deploy\README.md）
 - **九个包（2026-11-07）**：上面六包之外，`src/` 里还有 IMU 三包——`imu_core`（厂家无关：identity/roster/record/ring/quota/exporter/sync + 47 单测）、`imu_hi12s2`（protocol/link/driver/daemon/ctl/ros_node/identify_cli）、`imu_bringup`（launch + config/imu.yaml）。**两个 bringup 不通用**：`arm_bringup` 只管臂，`imu_bringup` 只管 IMU。
@@ -164,9 +164,16 @@ daemon 自己会发现设备掉线并把它找回来，**不用再重启进程**
 ```bash
 ros2 launch imu_bringup imu.launch.py
 ros2 topic hz /imu/muzzle/data_raw --window 100   # 不加 --window 默认窗口 10000，很久不出数
+ros2 topic echo /imu/muzzle/status --once         # 5 Hz 状态 JSON
 ```
 
 daemon 没起时节点每 2 s 重试；daemon 起来后自动接上。
+
+### 进界面（2026-11-11）
+
+`imu_ros_node` 每个 role 另发 `/imu/<role>/status`（5 Hz，`std_msgs/String` JSON：role/uuid/t_rx_ns/temp/status/acc_sat/gyr_sat/static/utc_unsync/sout_pulse/seq/rate_hz），参数 `status_hz` 默认 5.0。`tcp_gateway` 订阅两路 `data_raw` 与 status，按 **50 Hz** 抽帧合并成 `type="imu"` 遥测（role/t/quat/gyro deg/s/acc g/euler/temp/status/...），经 Windows `real_bridge.py` SSE 推到 demo；界面默认 **20 Hz** 入图，设备与录制始终 1000 Hz。gateway 参数：`imu_enable`、`imu_rate_hz`、`imu_stale_s`、`imu_topics`、`imu_status_topics`。实现与验证见 `机械臂操作交互界面\demo\AGENTS.md` §5。
+
+当前运行态（2026-11-11）：`imu_daemon` 与 `imu_ros_node` 常驻，governor 两 policy 已切 `performance`，daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额），只读验收用 `imu_ctl dump --last 30`，不要再 `record start` 触发清理。
 
 ### 文件地图
 

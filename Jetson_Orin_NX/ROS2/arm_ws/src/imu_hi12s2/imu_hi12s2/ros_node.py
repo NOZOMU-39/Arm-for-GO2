@@ -20,6 +20,9 @@ import time
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Imu
+from std_msgs.msg import String
+
+from imu_core.quality import Quality
 
 G_TO_MS2 = 9.80665
 DEG_TO_RAD = math.pi / 180.0
@@ -55,6 +58,20 @@ class ImuRosNode(Node):
                                    % (topic, prefix, role))
         self.frame_ids = {r: "%s_%s_link" % (prefix, r) for r in ROLES.values()}
 
+        # 状态话题（M4 附加）：64 B 记录里有温度/main_status/seq，但 sensor_msgs/Imu
+        # 装不下这些字段。这里低频发 JSON，供 tcp_gateway 合并进界面遥测；
+        # 不改动 data_raw 话题、不改记录格式，也不影响采集/录制速率。
+        self.declare_parameter("status_hz", 5.0)
+        self.status_hz = max(0.5, float(self.get_parameter("status_hz").value))
+        self.status_pubs = {}
+        for role in ROLES.values():
+            topic = "/%s/%s/status" % (prefix, role)
+            self.status_pubs[role] = self.create_publisher(String, topic, 10)
+            self.get_logger().info("发布 %s（JSON：温度/质量位/uuid）" % topic)
+        self.uuids = {}
+        self.daemon_rate = 0.0
+        self._last_status_t = {r: 0.0 for r in ROLES.values()}
+
         # 协方差：先给数据手册的噪声量级，P3 标定后再换实测值
         self.cov = {"orientation": self._diag(v_or, v_or, v_or),
                     "angular": self._diag(v_ang, v_ang, v_ang),
@@ -89,6 +106,7 @@ class ImuRosNode(Node):
                     head += chunk
                 info = json.loads(head.decode("utf-8").split("\n")[0])
                 rate = float(info.get("rate_hz") or 1000)
+                self.daemon_rate = rate
                 step = max(1, int(round(rate / self.publish_rate)))
                 for r in ROLES.values():
                     self.step[r] = step
@@ -97,11 +115,38 @@ class ImuRosNode(Node):
                 self.get_logger().info(
                     "已订阅 daemon（源 %d Hz → 发布 %.0f Hz，每 %d 帧取 1）"
                     % (rate, self.publish_rate, step))
+                self.query_uuids()
                 return
             except (OSError, ValueError) as exc:
                 self.get_logger().warn("连不上 daemon（%s），2 s 后重试：%s"
                                        % (self.sock_path, exc))
                 time.sleep(2.0)
+
+    def query_uuids(self):
+        """一次性查 daemon status，拿 role→UUID（subscribe 应答里没有）。
+
+        失败不影响数据面：uuid 只是给界面显示/核对身份用。
+        """
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(2.0)
+            s.connect(self.sock_path)
+            s.sendall(b'{"cmd": "status"}\n')
+            buf = b""
+            while not buf.endswith(b"\n"):
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+            s.close()
+            info = json.loads(buf.decode("utf-8").split("\n")[0])
+            for d in info.get("devices", []):
+                ident = str(d.get("identity") or "")
+                role = d.get("role")
+                if ident.startswith("uuid:") and role in ROLES.values():
+                    self.uuids[role] = ident[5:]
+        except (OSError, ValueError):
+            pass
 
     def poll(self, timeout=0.05):
         if self.sock is None:
@@ -161,6 +206,26 @@ class ImuRosNode(Node):
         msg.linear_acceleration_covariance = self.cov["linear"]
         self.pubs[role].publish(msg)
         self.sent[role] += 1
+
+        # 低频状态：温度/质量位/序号/uuid，随 0x06 遥测进界面；5 Hz 足够
+        now = time.monotonic()
+        if now - self._last_status_t[role] >= 1.0 / self.status_hz:
+            self._last_status_t[role] = now
+            q = Quality.from_status(status)
+            self.status_pubs[role].publish(String(data=json.dumps({
+                "role": role,
+                "uuid": self.uuids.get(role),
+                "t_rx_ns": int(t_ns),
+                "temp": int(temp),
+                "status": int(status),
+                "acc_sat": bool(q.acc_sat),
+                "gyr_sat": bool(q.gyr_sat),
+                "static": bool(q.static),
+                "utc_unsync": bool(q.utc_unsync),
+                "sout_pulse": bool(q.sout_pulse),
+                "seq": int(seq),
+                "rate_hz": int(round(self.daemon_rate or 0)),
+            }, ensure_ascii=False)))
 
 
 def main(argv=None):

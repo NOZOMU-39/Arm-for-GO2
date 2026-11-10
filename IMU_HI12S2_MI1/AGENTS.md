@@ -132,15 +132,16 @@ IMU_HI12S2_MI1\
 3. **身份四层**：名字（UUID）→ 岗位（role: muzzle / base / unassigned）→ 花名册（imu_roles.yaml）→ 现场核验（动臂判别）。**绑定关系在配置文件里，不在代码里**；UUID 是模块出厂只读编号，换件只需改配置。
 4. **存储分两种场景**：实时采集（做控制解算）用完即弃、不落盘；实验录制按需采、**默认关闭**，IMU 侧 2 GB 配额、超限删最老非保护文件，跨子系统总配额只留接口不实现。
 
-**明确不做**：标定与坐标系定案、实验方案与判据、前端 UI 与实时曲线、控制环实时性保证、GO2 lowstate、CAN 通路、跨子系统配额管理器。
+**明确不做**：标定与坐标系定案、实验方案与判据、前端 UI 与实时曲线（由 demo 侧负责；2026-11-11 已接真机 IMU）、控制环实时性保证、GO2 lowstate、CAN 通路、跨子系统配额管理器。
 
 ### M4 ROS 接口（2026-11-07 验收通过）
 - **架构**：串口由 `imu_daemon` 独占；`imu_ros_node` 只是 daemon 控制 socket 的**订阅者**（`{"cmd":"subscribe"}` 之后该连接变成二进制流：每帧 1 字节角色号 0=muzzle/1=base + 64 B 记录）。**节点不开串口**，录制与发布看同一份数据。
 - **话题**：`/imu/muzzle/data_raw`、`/imu/base/data_raw`，`sensor_msgs/msg/Imu`；frame_id `imu_muzzle_link` / `imu_base_link`。
-- **实测**：`ros2 topic hz` 稳定 **200.03~200.15 Hz**（min 0.004 / max 0.006 / σ 0.0003 s）；自写订阅器 6 s 计数 muzzle 199.9 Hz、base 200.1 Hz、平均间隔 4.999 ms。
+- **状态话题（2026-11-11 扩展）**：每个角色另发 `/imu/<role>/status`（`std_msgs/String` JSON，5 Hz，参数 `status_hz` 默认 5.0）：`role/uuid/t_rx_ns/temp/status/acc_sat/gyr_sat/static/utc_unsync/sout_pulse/seq/rate_hz`；`query_uuids()` 从 daemon status 取 role→UUID，供前端显示真实设备号。
+- **实测**：`ros2 topic hz` 稳定 **200.03~200.15 Hz**（min 0.004 / max 0.006 / σ 0.0003 s）；自写订阅器 6 s 计数 muzzle 199.9 Hz、base 200.1 Hz、平均间隔 4.999 ms；status 话题 5 Hz（2026-11-11 接界面时验证）。
 - **单位**：文件存 g 与 deg/s，话题里转成 **m/s² 与 rad/s**；静止实测 `|a| = 9.784 m/s²`（应≈9.81，差 0.3% 属安装倾角与加计零偏）。
 - **时间戳**：`t_rx_ns`（CLOCK_MONOTONIC）+ 启动时测定的 wall/mono 偏移 → `header.stamp`；**不用帧内 system_time**。
-- **参数**全在 `imu_bringup\config\imu.yaml`（`publish_rate_hz`、`socket_path`、`frame_prefix`、协方差占位）。launch：`ros2 launch imu_bringup imu.launch.py`。
+- **参数**全在 `imu_bringup\config\imu.yaml`（`publish_rate_hz`、`socket_path`、`frame_prefix`、协方差占位）；`status_hz` 是节点参数，默认 5.0，未写进 yaml 也生效。launch：`ros2 launch imu_bringup imu.launch.py`。
 - **构建**：`colcon build --packages-select imu_core imu_hi12s2 imu_bringup`；`setup.py` 已注册 `imu_daemon` / `imu_ctl` / `imu_ros_node` 三个入口。
 - **daemon 看门狗**：某路 10 s 无新帧即 log WARN 并在 `status` 里标 `stalled`（针对 USB 重枚举后「假活」）。
 

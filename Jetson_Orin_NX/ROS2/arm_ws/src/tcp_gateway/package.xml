@@ -11,6 +11,7 @@
 
   <depend>rclpy</depend>
   <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>
 
   <exec_depend>python3</exec_depend>
   <exec_depend>arm_interfaces</exec_depend>

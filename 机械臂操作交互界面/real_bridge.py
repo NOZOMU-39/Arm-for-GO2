@@ -78,6 +78,7 @@ class Hub:
         self._clients: set[queue.Queue] = set()
         self.link_up = False
         self.motors: dict[int, dict] = {}
+        self.imus: dict[str, dict] = {}
         self.status: dict | None = None
         self.last_rx_t: float = 0.0
         self.rx_count = 0
@@ -153,6 +154,10 @@ class Hub:
             if kind == "motor":
                 with self._lock:
                     self.motors[int(obj.get("id", 0))] = obj
+            elif kind == "imu":
+                # 新订阅者进 SSE 时先补一帧最近 IMU，不用等下一拍(20~50 ms)
+                with self._lock:
+                    self.imus[str(obj.get("role") or "")] = obj
             elif kind == "status":
                 self.status = obj
             self._broadcast(obj)
@@ -203,11 +208,14 @@ class Hub:
     def snapshot_events(self) -> list[dict]:
         with self._lock:
             motors = list(self.motors.values())
+            imus = list(self.imus.values())
+            status = self.status
         evs = [{"type": "hello", "source": "real_bridge", "jetson": f"{self.jetson}:{self.port}"}]
         evs.append({"type": "link", "up": self.link_up})
         evs.extend(motors)
-        if self.status:
-            evs.append(self.status)
+        evs.extend(imus)
+        if status:
+            evs.append(status)
         return evs
 
 

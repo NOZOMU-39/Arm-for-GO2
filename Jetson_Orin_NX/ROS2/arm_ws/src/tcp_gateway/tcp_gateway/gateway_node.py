@@ -12,6 +12,7 @@
 QoS 与 can_bridge/arm_controller 一致(KEEP_LAST reliable)。
 """
 import json
+import math
 import socket
 import threading
 import time
@@ -20,6 +21,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 
+from sensor_msgs.msg import Imu
 from std_msgs.msg import String
 
 from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState
@@ -28,7 +30,8 @@ from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RT
                      CMD_SET_CAN_RATE, CMD_TELEMETRY, FRAME_CAN_PUSH, FRAME_CAN_SEND,
                      FRAME_CMD_ACK, FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_JOINT_CMD, FRAME_TELEMETRY,
                      decode_can_send, decode_frame, decode_joint_cmd, encode_batch_push,
-                     encode_frame, encode_single_push, encode_telemetry)
+                     encode_frame, encode_single_push, encode_telemetry,
+                     quat_to_euler_deg)
 
 Q = lambda: QoSProfile(depth=100, history=HistoryPolicy.KEEP_LAST,
                        reliability=ReliabilityPolicy.RELIABLE)
@@ -45,6 +48,25 @@ def _num(x: float):
     """NaN/inf → None: JSON 标准不允许 NaN, 前端 JSON.parse 会整帧失败。"""
     x = float(x)
     return x if x == x and abs(x) != float("inf") else None
+
+
+def _round(x: float, nd: int = 3):
+    """遥测用浮点：定点小数；NaN/inf → None（同 _num 的理由）。"""
+    x = float(x)
+    return round(x, nd) if x == x and abs(x) != float("inf") else None
+
+
+def _parse_pairs(text) -> dict[str, str]:
+    """把 'role=topic,role=topic' 解析成 dict；IMU 话题映射写在 ROS 参数里，不写死。"""
+    out: dict[str, str] = {}
+    for item in str(text or "").split(","):
+        if "=" not in item:
+            continue
+        role, topic = item.split("=", 1)
+        role, topic = role.strip(), topic.strip()
+        if role and topic:
+            out[role] = topic
+    return out
 
 
 class GatewayNode(Node):
@@ -67,6 +89,27 @@ class GatewayNode(Node):
         # 手柄事件(操作日志): Jetson 侧 gamepad_node 发布, 界面日志页直接显示
         self.sub_gamepad = self.create_subscription(String, "/arm/gamepad_event", self._on_gamepad_event, Q())
         self.sub_gamepad_raw = self.create_subscription(String, "/arm/gamepad_raw", self._on_gamepad_raw, Q())
+        # ---- IMU 外设监控(三期, 只读) ----
+        # IMU 域已在 /imu/<role>/data_raw 以 200 Hz 发布 sensor_msgs/Imu(板上 1 kHz 采集/记录)，
+        # 这里只抽帧转发成 0x06 遥测；显示频率与设备速率解耦，绝不反向压设备速率。
+        self.declare_parameter("imu_enable", True)
+        self.declare_parameter("imu_rate_hz", 50.0)
+        self.declare_parameter("imu_stale_s", 1.0)
+        self.declare_parameter("imu_topics", "base=/imu/base/data_raw,muzzle=/imu/muzzle/data_raw")
+        self.declare_parameter("imu_status_topics", "base=/imu/base/status,muzzle=/imu/muzzle/status")
+        self._imu_enable = bool(self.get_parameter("imu_enable").value)
+        self._imu_rate = max(1.0, min(200.0, float(self.get_parameter("imu_rate_hz").value)))
+        self._imu_stale = max(0.1, float(self.get_parameter("imu_stale_s").value))
+        self._imu_latest: dict[str, dict] = {}
+        self._imu_status: dict[str, dict] = {}
+        self._imu_lock = threading.Lock()
+        if self._imu_enable:
+            for role, topic in _parse_pairs(self.get_parameter("imu_topics").value).items():
+                self.create_subscription(Imu, topic, lambda msg, r=role: self._on_imu(r, msg), Q())
+            for role, topic in _parse_pairs(self.get_parameter("imu_status_topics").value).items():
+                self.create_subscription(String, topic, lambda msg, r=role: self._on_imu_status(r, msg), Q())
+            self.create_timer(1.0 / self._imu_rate, self._flush_imu)
+            self.get_logger().info(f"IMU 遥测: {self._imu_rate:.0f} Hz 抽帧（设备仍 1 kHz 采集）")
         self._rx_frames: list[tuple[int, bool, int, bytes]] = []
         self._rx_lock = threading.Lock()
         self._tcp_clients: set[socket.socket] = set()
@@ -143,6 +186,73 @@ class GatewayNode(Node):
         obj = dict(obj)
         obj["type"] = "gamepad_raw"
         self._broadcast_telemetry(obj)
+
+    # ---------------- IMU 遥测(只读) ----------------
+    def _on_imu(self, role: str, msg: Imu):
+        """缓存最新一帧；由 _flush_imu 按显示频率抽帧。只读，不改设备/记录速率。"""
+        stamp = msg.header.stamp
+        d = {
+            "t_ns": int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec),
+            "q": (float(msg.orientation.w), float(msg.orientation.x),
+                  float(msg.orientation.y), float(msg.orientation.z)),
+            "g": (float(msg.angular_velocity.x), float(msg.angular_velocity.y),
+                  float(msg.angular_velocity.z)),
+            "a": (float(msg.linear_acceleration.x), float(msg.linear_acceleration.y),
+                  float(msg.linear_acceleration.z)),
+            "rx": time.monotonic(),
+        }
+        with self._imu_lock:
+            self._imu_latest[role] = d
+
+    def _on_imu_status(self, role: str, msg: String):
+        """IMU 低频状态 JSON(温度/质量位/uuid)；解析失败只丢这一条。"""
+        try:
+            obj = json.loads(msg.data)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(obj, dict):
+            return
+        obj = dict(obj)
+        obj["rx"] = time.monotonic()
+        with self._imu_lock:
+            self._imu_status[role] = obj
+
+    def _imu_objects(self) -> list[dict]:
+        """最近一帧 → 0x06 遥测对象；超过 imu_stale_s 未更新的角色跳过。"""
+        now = time.monotonic()
+        with self._imu_lock:
+            items = list(self._imu_latest.items())
+            status = dict(self._imu_status)
+        out = []
+        for role, d in items:
+            if now - d["rx"] > self._imu_stale:
+                continue
+            q = d["q"]
+            e = quat_to_euler_deg(q)
+            g, a = d["g"], d["a"]
+            obj = {
+                "type": "imu", "role": role, "t": d["t_ns"],
+                "quat": [_round(q[0], 6), _round(q[1], 6), _round(q[2], 6), _round(q[3], 6)],
+                "gyro": [_round(math.degrees(g[0]), 3), _round(math.degrees(g[1]), 3),
+                         _round(math.degrees(g[2]), 3)],
+                "acc": [_round(a[0] / 9.80665, 4), _round(a[1] / 9.80665, 4),
+                        _round(a[2] / 9.80665, 4)],
+                "euler": [_round(e[0], 3), _round(e[1], 3), _round(e[2], 3)],
+            }
+            st = status.get(role)
+            if st:
+                for k in ("temp", "status", "acc_sat", "gyr_sat", "static",
+                          "utc_unsync", "sout_pulse", "uuid", "rate_hz", "t_rx_ns"):
+                    if st.get(k) is not None:
+                        obj[k] = st[k]
+            out.append(obj)
+        return out
+
+    def _flush_imu(self):
+        if not any(self._telemetry_flags.values()):
+            return
+        for obj in self._imu_objects():
+            self._broadcast_telemetry(obj)
 
     def _broadcast_telemetry(self, obj: dict):
         if not any(self._telemetry_flags.values()):
@@ -309,6 +419,8 @@ class GatewayNode(Node):
                     "deg": _num(m.deg), "vel": _num(m.vel_dps),
                     "cur": _num(m.current_a), "src": int(m.angle_src),
                     "err": int(m.error)}))
+            for obj in self._imu_objects():
+                conn.sendall(encode_telemetry(obj))
             self.get_logger().info(f"遥测订阅已建立: {conn.getpeername()[0]}")
         else:
             self.get_logger().warn(f"未知命令 0x{cmd:04X}")
