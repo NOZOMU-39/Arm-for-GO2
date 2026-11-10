@@ -55,11 +55,18 @@
   /* ---------- 触发方式（单击 / 双击 / 长按） ---------- */
   var EDGE_ACTIONS = ["nextMotor", "prevMotor", "estopToggle", "stopDisable", "goDefault"];
   function isEdgeAction(id) { return EDGE_ACTIONS.indexOf(id) >= 0; }
-  function defaultTriggers() { return { nextMotor: "click", prevMotor: "click", estopToggle: "double", stopDisable: "double", goDefault: "click" }; }
+  function defaultTriggers() { return { nextMotor: "click", prevMotor: "click", estopToggle: "double", stopDisable: "double", goDefault: "double" }; }
   function ensureTriggers() {
     var c = cfg(), def = defaultTriggers();
     if (!c.triggers) c.triggers = def;
     EDGE_ACTIONS.forEach(function (a) { if (!c.triggers[a]) c.triggers[a] = def[a]; });
+    /* 旧默认把 goDefault 写成单击；它会让一次误碰 Y 就整臂回默认。
+       迁移一次成双击；之后用户在面板里仍可自己改。 */
+    if (c.triggers._migrated !== 2) {
+      c.triggers._migrated = 2;
+      if (c.triggers.goDefault === "click") c.triggers.goDefault = "double";
+      store.save();
+    }
     return c.triggers;
   }
   function triggerOf(id) { if (!isEdgeAction(id)) return "hold"; return ensureTriggers()[id] || "click"; }
@@ -382,7 +389,7 @@
     var trig = triggerOf(a);
     if (trig === "double") {
       var key = dev + ":" + a, now = performance.now();
-      if (lastPress[key] && now - lastPress[key] <= 600) { lastPress[key] = 0; fireEdge(a); }
+      if (lastPress[key] && now - lastPress[key] <= 900) { lastPress[key] = 0; fireEdge(a); }
       else lastPress[key] = now;
     } else if (trig === "hold") {
       var hk = dev + ":" + a;
@@ -444,7 +451,7 @@
   function applyJog(act, dt) {
     var c = cfg();
     var jog = c.jog || {};
-    var rate = Math.max(1, Number(jog.rateHz) || 30);
+    var rate = Math.max(1, Number(jog.rateHz) || 10);
     var step = Math.max(0.01, Number(jog.stepDeg) || 1);
     var mul = act.fast ? Math.max(1, Number(jog.fastMul) || 5) : 1;
     var per = dt * rate;
@@ -457,7 +464,7 @@
       if (jogKeys.length && mid != null) dir = jogKeys[0] === "jog:+" ? 1 : -1;
       if (dir && (jogReal.id !== mid || jogReal.dir !== dir)) {
         if (jogReal.id != null) APP.jogStop(jogReal.id);
-        if (APP.jogStart(mid, dir, 5 * mul)) { jogReal.id = mid; jogReal.dir = dir; }
+        if (APP.jogStart(mid, dir, 10 * mul)) { jogReal.id = mid; jogReal.dir = dir; }
         else { jogReal.id = mid; jogReal.dir = dir; }   // 启动失败也别每帧重试刷日志
       } else if (!dir && jogReal.id != null) {
         APP.jogStop(jogReal.id);
@@ -663,7 +670,7 @@
     },
     computeActive: function () { return computeActive(pollPad()); },
     fire: function (actionId) { var a = actionById(actionId); if (a) fireEdge(actionId); return !!a; },
-    doubleMs: 600,
+    doubleMs: 900,
     testPress: function (actionId, on) {
       if (on) activeSet[actionId] = true; else delete activeSet[actionId];
       return Object.keys(activeSet);
