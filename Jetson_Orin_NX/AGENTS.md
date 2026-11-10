@@ -57,7 +57,7 @@
 - P6.3：`/arm/cmd_result`（`std_msgs/String` JSON `motor_id/kind/ok/reason`）随遥测回界面，区分“网关 ACK”与“controller 最终放行/拒绝”；实测 read_only 下 `ok:false reason=read_only=true`。
 - **2026-11-11 00:48 首次真实小运动通过**：#4 手腕Pitch `-6.67° → -3.66°`（3.01°，5°/s），再回 `-6.67°`，最后 stop-hold；全程 ACK `ok:true`、controller 放行、遥测 deg 与目标一致、err=0。**副作用坑**：0x07 短连接也会被网关当普通 TCP 客户端收到 CAN 推送帧，桥原实现读到第一帧不是 0x08 就报“ACK 类型异常”；已改为循环跳过非 0x08 帧直到 ACK。
 - **命令序号与超时（2026-11-11）**：`JointCmd` 增 `uint32 seq`；桥每条命令自增序号，网关 ACK 与 `/arm/cmd_result` 原样带回，桥校验 ACK 序号；桥在 `link_up=false` 或最近 2 s 无遥测时直接拒绝命令。实测 ACK `seq:1`、结果 `seq:1`。
-- **按住点动（2026-11-11，真机首测后修正）**：首版每 0.1 s 发 0.5° 相对增量，真机反馈“一帧一帧”；改为每 0.1 s 发一次**当前角前方 5° 的绝对目标**（spd=5°/s），目标始终在前，电机不会每个小步走完就停；松开/失焦仍立即 stop-hold。
+- **按住点动（2026-11-11，真机首测后修正）**：旧 `index.html` 的点动是 **0xA2 速度模式**（每 100 ms 重发速度，松手 0x81）；新 demo 首版误用 0.5° 相对位置增量，真机“一帧一帧”。已改回同语义：`JointCmd.kind=6`（JOG_SPEED，`spd_dps` 带符号），controller 发 `0xA2`（V3 直接速度，V4/V43/V44 力矩上限 50%），demo 每 100 ms 发一次 ±spd，松手/失焦发 kind=3。限幅用注册表 limMaxSpd 与软限位，越限拒发。
 - 回滚基线：本地 `D:\CodexCache\backups\arm-go2\2026-11-11-p62\`；Jetson `~/backups/2026-11-11-p62/`。
 
 ## 通信冻结（2026-11-11）

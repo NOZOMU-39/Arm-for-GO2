@@ -37,7 +37,7 @@ CMD_QUERY_RTC = 0x0A11
 CMD_TELEMETRY = 0x0A20    # 订阅遥测(READ-ONLY): 之后该连接只收 0x06, 不参与 CAN 发送
 
 MAX_FRAME = 4096
-JOINT_KINDS = (1, 2, 3, 4, 5)   # 与 arm_interfaces/JointCmd.msg 一致
+JOINT_KINDS = (1, 2, 3, 4, 5, 6)   # 与 arm_interfaces/JointCmd.msg 一致（6=JOG_SPEED）
 
 
 def decode_joint_cmd(payload: bytes) -> dict | None:
