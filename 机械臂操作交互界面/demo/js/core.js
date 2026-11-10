@@ -839,6 +839,14 @@ window.APP = window.APP || {};
         else log.warn("控制器拒绝：" + head + "（" + (obj.reason || "未知原因") + "）");
       } else if (obj.type === "gamepad") {
         log.info("手柄：" + (obj.text || ""));
+        if (obj.motor_id != null && (obj.action === "select" || obj.action === "jog" || obj.action === "jog_stop") && APP.ui) {
+          var gid = Number(obj.motor_id);
+          if (APP.ui.sel !== gid) {
+            APP.ui.sel = gid; APP.ui.selKind = null; APP.ui.selNode = null; APP.ui.tab = "状态";
+            if (APP.ui.renderSidebar) APP.ui.renderSidebar();
+            if (APP.ui.renderContext) APP.ui.renderContext();
+          }
+        }
       } else if (obj.type === "status") {
         REAL.status = obj;
       } else if (obj.type === "link") {
