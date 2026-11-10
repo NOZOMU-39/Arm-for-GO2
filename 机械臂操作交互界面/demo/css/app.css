@@ -262,6 +262,12 @@ body.col-chart #chartPanel{overflow:hidden}
 .apbody{padding-top:2px}
 .apbody .form .row:first-child{margin-top:0}
 
+/* 限幅越限报警（移植旧界面 banner + 弹窗） */
+.limit-banner{position:fixed;top:48px;left:50%;transform:translateX(-50%);z-index:9001;background:#7f1d1d;color:#fff;border:1px solid #991b1b;border-radius:8px;padding:8px 18px;font-size:13px;max-width:72%;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.limit-dlg{min-width:440px;max-width:620px}
+.dlgtitle{font-size:15px;font-weight:600;color:#f0f6fc;margin-bottom:8px}
+.limit-dlg .dlgtext{white-space:pre-line}
+
 /* 小字与外观盒：收一点，别抢镜 */
 .hint{margin:4px 0 0}
 .aptitle{padding:2px 0}

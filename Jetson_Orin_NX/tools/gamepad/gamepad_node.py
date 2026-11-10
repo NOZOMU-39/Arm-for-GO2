@@ -30,7 +30,9 @@ from arm_interfaces.msg import JointCmd, MotorState
 
 SCHEMA = "armgo2.input-map.v1"
 STORE = os.path.expanduser("~/.config/armgo2/input-map.json")
+CTL_STORE = os.path.expanduser("~/.config/armgo2/gamepad-ctl.json")
 DEV = "/dev/input/js0"
+DOUBLE_S = 0.60   # 双击窗口；0.42 太短，用户偶尔双击稍慢就完全不执行
 
 # Linux xpad: 0 A,1 B,2 X,3 Y,4 LB,5 RB,6 Back,7 Start,8 Guide,9 LS,10 RS
 # 浏览器标准: 0 A,1 B,2 X,3 Y,4 LB,5 RB,6 LT,7 RT,8 Back,9 Start,10 LS,11 RS,12~15 dpad
@@ -166,13 +168,20 @@ class GamepadNode(Node):
         self.last_switch = 0.0
         self.stop_queue = []
         self.home_queue = []
+        self.home_seq = {}          # 回默认命令 seq → motor_id，用于接 cmd_result 报失败
+        self.jog_want_since = 0.0   # 摇杆连续推过死区的起点，防止漂移立刻取消回默认队列
+        self.ctl_mtime = 0.0
+        self.ctl_check_at = 0.0
+        self.ctl_request_id = ""
         self.reload_at = time.monotonic()
         qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
         self.pub = self.create_publisher(JointCmd, "/arm/joint_cmd", qos)
         self.pub_event = self.create_publisher(String, "/arm/gamepad_event", qos)
         self.pub_raw = self.create_publisher(String, "/arm/gamepad_raw", qos)
         self.create_subscription(MotorState, "/arm/motor_states", self._on_state, qos)
+        self.create_subscription(String, "/arm/cmd_result", self._on_cmd_result, qos)
         self.create_timer(0.02, self._tick)
+        self._read_ctl(force=True)
         print("[ok] gamepad_node 已启动：topic=/arm/joint_cmd，映射=%s" % STORE, flush=True)
 
     def _mtime(self):
@@ -192,6 +201,98 @@ class GamepadNode(Node):
             self.map_cfg = load_map()
             print("[info] 映射已重载: deadzone=%.2f" % self._deadzone(), flush=True)
             print("[ok] 映射文件已更新", flush=True)
+
+    def _write_ctl(self, **patch):
+        """把本地安全状态写回控制文件，界面读得到；失败只告警，不影响手柄。"""
+        try:
+            data = {}
+            if os.path.exists(CTL_STORE):
+                try:
+                    with open(CTL_STORE, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                except Exception:
+                    data = {}
+            data.update(patch)
+            data["requestId"] = str(time.time_ns())
+            data["savedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            tmp = CTL_STORE + ".tmp"
+            os.makedirs(os.path.dirname(CTL_STORE), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, CTL_STORE)
+            self.ctl_mtime = os.path.getmtime(CTL_STORE)
+            self.ctl_request_id = data["requestId"]
+        except Exception as exc:  # noqa: BLE001
+            print("[warn] 写控制状态失败: %s" % exc, flush=True)
+
+    def _read_ctl(self, force=False):
+        """界面按钮 → 手柄本地急停/失能。0.5 s 轮询，文件变了才动作。"""
+        now = time.monotonic()
+        if not force and now - self.ctl_check_at < 0.5:
+            return
+        self.ctl_check_at = now
+        try:
+            mtime = os.path.getmtime(CTL_STORE)
+        except OSError:
+            return
+        if not force and mtime == self.ctl_mtime:
+            return
+        self.ctl_mtime = mtime
+        try:
+            with open(CTL_STORE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as exc:  # noqa: BLE001
+            print("[warn] 读控制状态失败: %s" % exc, flush=True)
+            return
+        rid = str(data.get("requestId") or "")
+        if rid and rid == self.ctl_request_id:
+            return
+        self.ctl_request_id = rid
+        if "estop" in data and bool(data["estop"]) != self.estop:
+            self._set_estop(bool(data["estop"]), source="界面")
+        if data.get("stopDisable"):
+            self._stop_disable(source="界面")
+            self._write_ctl(stopDisable=False)
+
+    def _set_estop(self, on, source="手柄"):
+        on = bool(on)
+        if on == self.estop:
+            return
+        self.estop = on
+        if on:
+            self.home_queue = []
+            self._stop_all()
+            self._event("急停 ON（本地锁存，再按一次解除）", action="estop", estop=True)
+            print("[warn] 本地急停：ON（来源 %s）" % source, flush=True)
+        else:
+            self._event("急停 OFF", action="estop", estop=False)
+            print("[info] 本地急停：OFF（来源 %s）" % source, flush=True)
+        self._write_ctl(estop=on)
+
+    def _stop_disable(self, source="手柄"):
+        self.home_queue = []
+        for mid in self._ids():
+            self._publish(mid, 4)
+        self._event("停止失能（全部 %s）" % self._ids(), action="disable_all")
+        print("[warn] 停止失能：已下发 %s（来源 %s）" % (self._ids(), source), flush=True)
+
+    def _on_cmd_result(self, msg):
+        """控制器最终结果：回默认被拒/命令被拒必须可见，不能再静默。"""
+        try:
+            obj = json.loads(msg.data)
+        except Exception:
+            return
+        if obj.get("ok"):
+            return
+        mid = obj.get("motor_id")
+        kind = obj.get("kind")
+        why = obj.get("reason") or "未知原因"
+        self.home_seq.pop(obj.get("seq"), None)
+        print("[warn] 控制器拒绝 seq=%s #%s kind=%s：%s" % (obj.get("seq"), mid, kind, why), flush=True)
+        if int(kind or 0) == 5:
+            self._event("回默认 #%s 被拒绝：%s" % (mid, why), action="home_fail", motor_id=mid)
+        else:
+            self._event("命令 #%s kind=%s 被拒绝：%s" % (mid, kind, why), action="cmd_fail", motor_id=mid)
 
     def _on_state(self, msg):
         mid = int(msg.motor_id)
@@ -265,11 +366,13 @@ class GamepadNode(Node):
             sign = 1.0 if int(b.get("dir", 1)) >= 0 else -1.0
             v = val * sign
             dz = self._deadzone()
+            # 松开门槛必须比按下门槛低得多：否则摇杆轻微漂移/回中不到位时会一直发速度。
+            # 0.55 死区时旧门槛是 0.33，现在 0.19；0.3 死区时是 0.12。
+            rel = max(0.12, dz * 0.35)
             prev = bool(self.axis_down.get(action, False))
-            # 回差：推过 dz 才算按下，退回 dz 的 60% 才算松开；避免摇杆在门槛附近抖成连发
             if v > dz:
                 down = True
-            elif v < dz * 0.6:
+            elif v < rel:
                 down = False
             else:
                 down = prev
@@ -333,11 +436,12 @@ class GamepadNode(Node):
         if trig == "double":
             key = "double:" + action
             last = self.axis_prev.get(key, 0.0)
-            if last and now - last <= 0.42:
+            if last and now - last <= DOUBLE_S:
                 self.axis_prev[key] = 0.0
                 self._fire(action)
             else:
                 self.axis_prev[key] = now
+                print("[dbg] 第一次点击 %s（%.0f ms 内再按一次生效）" % (action, DOUBLE_S * 1000), flush=True)
         elif trig == "hold":
             # 手柄按住 2s 触发；本程序用按下/松开边沿近似，避免引入长定时器
             self._fire(action)
@@ -384,21 +488,9 @@ class GamepadNode(Node):
             print("[warn] 本地急停锁存中，忽略 %s" % action, flush=True)
             return
         if action == "estopToggle":
-            self.home_queue = []
-            self.estop = not self.estop
-            if self.estop:
-                self._stop_all()
-                self._event("急停 ON（本地锁存，再按一次解除）")
-                print("[warn] 本地急停：ON（再按一次解除）", flush=True)
-            else:
-                self._event("急停 OFF")
-                print("[info] 本地急停：OFF", flush=True)
+            self._set_estop(not self.estop, source="手柄")
         elif action == "stopDisable":
-            self.home_queue = []
-            for mid in self._ids():
-                self._publish(mid, 4)
-            self._event("停止失能（全部 %s）" % self._ids())
-            print("[warn] 停止失能：已下发 %s" % self._ids(), flush=True)
+            self._stop_disable(source="手柄")
         elif action == "goDefault":
             # 与旧界面 goDefaultAllSeq 一致：按 ID 从高到低逐台下发，不能四台同时动。
             # 间隔放宽到 0.5 s，让操作者能看清“依次慢慢动”。
@@ -409,8 +501,8 @@ class GamepadNode(Node):
                 return
             order = sorted(self._ids(), reverse=True)
             self.home_queue = [(time.monotonic() + 0.5 * i, mid) for i, mid in enumerate(order)]
-            self._event("回默认位置排队（%s，从高到低）" % order)
-            print("[info] 回默认位置排队（从高到低）: %s" % order, flush=True)
+            self._event("回默认位置排队（%s，从高到低）" % order, action="home_queue")
+            print("[info] 双击回默认：排队（从高到低）: %s" % order, flush=True)
         elif action == "nextMotor":
             self._cycle(1)
         elif action == "prevMotor":
@@ -423,15 +515,23 @@ class GamepadNode(Node):
         elif self._pressed("jog:-"):
             wanted = -1
         if wanted:
-            # 手动点动接管：取消尚未下发的回默认队列，避免“点动时又有电机往默认位置跑”。
+            # 手动点动接管回默认队列。但不能第一帧就取消：摇杆漂移/回中不到位
+            # 会让“双击回默认”刚排队就被清掉，表现为偶尔完全不执行。
             if self.home_queue:
-                self.home_queue = []
-                self._event("手动点动，已取消未下发的回默认位置")
+                if not self.jog_want_since:
+                    self.jog_want_since = now
+                elif now - self.jog_want_since >= 0.18:
+                    self.home_queue = []
+                    self._event("手动点动，已取消未下发的回默认位置")
+                    self.jog_want_since = 0.0
+        else:
+            self.jog_want_since = 0.0
         if self.estop or wanted == 0 or self.selected is None:
             if self.jog_dir:
                 self._stop_hold(self.jog_id)
                 self._event("点动停止 #%s" % self.jog_id, motor_id=self.jog_id, action="jog_stop")
-                print("[info] 点动停止 #%s（stop-hold 重发）" % self.jog_id, flush=True)
+                ax = float(self.js.axes.get(1, 0.0))
+                print("[info] 点动停止 #%s（axis1=%+.2f，stop-hold 重发）" % (self.jog_id, ax), flush=True)
                 self.jog_dir = 0
                 self.jog_id = None
             return
@@ -444,8 +544,12 @@ class GamepadNode(Node):
             self.jog_dir = wanted
             self.jog_id = self.selected
             self.jog_last = 0.0
+            ax = float(self.js.axes.get(1, 0.0))
             self._event("点动 #%d %s" % (self.jog_id, "正转" if wanted > 0 else "反转"), motor_id=self.jog_id, action="jog")
-        if now - self.jog_last >= 0.1:
+            print("[info] 点动开始 #%d %s（axis1=%+.2f）" % (self.jog_id, "正转" if wanted > 0 else "反转", ax), flush=True)
+        rate = float((self.map_cfg.get("jog") or {}).get("rateHz", 30) or 30)
+        rate = max(5.0, min(50.0, rate))
+        if now - self.jog_last >= 1.0 / rate:
             self.jog_last = now
             base = 5.0
             speed = base * (float((self.map_cfg.get("jog") or {}).get("fastMul", 5)) if self._pressed("fast") else 1.0)
@@ -453,6 +557,7 @@ class GamepadNode(Node):
 
     def _tick(self):
         self._reload()
+        self._read_ctl()
         if self.js.fd is None:
             # 拔掉时先停掉当前速度，再尝试重新打开；controller 另有 350ms 看门狗兜底。
             if self.jog_dir and self.jog_id is not None:
@@ -489,7 +594,9 @@ class GamepadNode(Node):
         if due:
             self.home_queue = [x for x in self.home_queue if x[0] > now]
             for _t, mid in due:
-                self._publish(mid, 5)
+                seq = self._publish(mid, 5)
+                self.home_seq[seq] = mid
+                print("[info] 回默认下发 #%d（seq=%d）" % (mid, seq), flush=True)
         # 停止重发队列（速度模式丢 stop 的兜底，controller 还有 350ms 看门狗）
         due = [x for x in self.stop_queue if x[0] <= now]
         if due:
@@ -514,8 +621,14 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        node.destroy_node()
-        rclpy.shutdown()
+        try:
+            node.destroy_node()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            rclpy.shutdown()
+        except Exception:  # rclpy 可能已被信号处理先 shutdown，不要再抛
+            pass
 
 
 if __name__ == "__main__":

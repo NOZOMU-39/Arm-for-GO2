@@ -273,7 +273,7 @@ window.APP = window.APP || {};
 
   /* ---------- 电机模型（含 V3/V4 角度换算，移植自现有界面口径）---------- */
   var REAL = { active: false, es: null, status: null, link: false, bridge: "", lastTelemetryMs: 0,
-               cmdQueue: [], cmdBusy: false };
+               cmdQueue: [], cmdBusy: false, jetsonHost: "", gamepadCtlBusy: false };
 
   function Motor(cfg) {
     Object.assign(this, cfg);
@@ -285,6 +285,8 @@ window.APP = window.APP || {};
     this.temp = 32;
     this.targetOut = null;
     this.alarm = "";
+    this.limMaxSpd = (cfg.limMaxSpd == null || cfg.limMaxSpd === "") ? null : Number(cfg.limMaxSpd);
+    this.limMaxIq = (cfg.limMaxIq == null || cfg.limMaxIq === "") ? null : Number(cfg.limMaxIq);
     this.frames = 0;
     this.lastRx = 0;
   }
@@ -306,6 +308,14 @@ window.APP = window.APP || {};
     /* 真机模式: 角度以 Jetson 推送的显示角为准(已含零点/方向换算), 不再由 raw 反算 */
     if (this.realDeg != null) return this.realDeg;
     return this.rot2out(this.raw);
+  };
+  Motor.prototype.velocity = function () {
+    if (this.realVel != null) return Number(this.realVel);
+    return Number(this.velDps) || 0;
+  };
+  Motor.prototype.currentA = function () {
+    if (this.realCur != null) return Number(this.realCur);
+    return Number(this.current) || 0;
   };
   Motor.prototype.limitState = function () {
     var a = this.angle();
@@ -421,9 +431,7 @@ window.APP = window.APP || {};
         m.temp = 32 + Math.sin((now - self.t0) / 5000 + m.basePhase) * 1.5;
         m.frames += 3;
         m.lastRx = now;
-        var ls = m.limitState();
-        if (ls) m.alarm = "越限(" + ls + ")";
-        else if (m.alarm.indexOf("越限") === 0) m.alarm = "";
+        if (APP.limit) APP.limit.monitor(m);
       });
       var tsec = (now - this.t0) / 1000;
       this.imus.forEach(function (im) {
@@ -586,13 +594,19 @@ window.APP = window.APP || {};
       log.warn("已从列表删除录制会话：" + name);
       bus.emit("rec-changed");
     },
-    setEstop: function (on) {
+    setEstop: function (on, opts) {
+      var fromGamepad = !!(opts && opts.fromGamepad);
+      var was = this.estop;
       this.estop = !!on;
-      if (on) {
+      if (on && !fromGamepad) {
         this.motors.forEach(function (m) { m.targetOut = m.angle(); sendRealCmd(m.id, 3, 0, 0); });
-        log.error("紧急停止（保持）：全部运动指令已锁定，保持当前位置；解除后才能再动");
-      } else {
-        log.ok("急停已解除：可以继续下发运动指令");
+      }
+      if (!fromGamepad) {
+        if (on) log.error("紧急停止（保持）：全部运动指令已锁定，保持当前位置；解除后才能再动");
+        else log.ok("急停已解除：可以继续下发运动指令");
+        if (APP.real && APP.real.gamepadCtl) APP.real.gamepadCtl({ estop: this.estop });
+      } else if (was !== this.estop) {
+        log.warn(this.estop ? "手柄急停已同步到界面：保持停止" : "手柄解除急停：界面同步放行");
       }
       bus.emit("estop-changed", this.estop);
     },
@@ -611,11 +625,12 @@ window.APP = window.APP || {};
       return null;
     },
     /* --- 命令 --- */
-    moveTo: function (id, deg) {
+    moveTo: function (id, deg, force) {
       var m = this.find(id);
       if (!m) return;
       if (this.estop) { log.error("急停保持中：已拦截运动指令（先解除急停）"); return; }
-      if (!m.inLimit(deg)) { log.error("移动到 " + U.fmt(deg) + "° 被拦截：" + m.name + " 超出软限位 [" + m.limMinDeg + ", " + m.limMaxDeg + "]"); return; }
+      if (!force && APP.limit && !APP.limit.block(m, { deg: Number(deg) })) return;
+      if (!force && !m.inLimit(deg)) { log.error("移动到 " + U.fmt(deg) + "° 被拦截：" + m.name + " 超出软限位 [" + m.limMinDeg + ", " + m.limMaxDeg + "]"); return; }
       if (!m.online) { log.error(m.name + " 离线，命令未发送"); return; }
       m.targetOut = deg;
       sendRealCmd(id, 1, deg, 0);
@@ -657,13 +672,24 @@ window.APP = window.APP || {};
       log.ok("标定完成：" + m.name + " 的当前位置定义为 " + U.fmt(v, 2) + "°" + (v === 0 ? "（零点）" : "（偏移）"));
       bus.emit("motor-cfg-changed", m);
     },
-    setLimits: function (id, min, max) {
+    setLimits: function (id, min, max, maxSpd, maxIq) {
       var m = this.find(id);
-      if (!m) return;
-      m.limMinDeg = Number(min); m.limMaxDeg = Number(max);
+      if (!m) return false;
+      var lo = Number(min), hi = Number(max);
+      if (!isFinite(lo) || !isFinite(hi) || lo >= hi) {
+        log.error("限位未保存：下限必须小于上限");
+        return false;
+      }
+      var sp = (maxSpd == null || maxSpd === "") ? null : Number(maxSpd);
+      var iq = (maxIq == null || maxIq === "") ? null : Number(maxIq);
+      if (sp != null && (!isFinite(sp) || sp <= 0)) { log.error("最大速度必须大于 0，或留空不检查"); return false; }
+      if (iq != null && (!isFinite(iq) || iq <= 0)) { log.error("最大电流必须大于 0，或留空不检查"); return false; }
+      m.limMinDeg = lo; m.limMaxDeg = hi; m.limMaxSpd = sp; m.limMaxIq = iq;
       m.alarm = "";
-      log.ok("限位已保存：" + m.name + " [" + m.limMinDeg + ", " + m.limMaxDeg + "]°");
+      if (APP.limit) APP.limit.clear(m.id);
+      log.ok("限位已保存：" + m.name + " [" + lo + ", " + hi + "]°，速度 " + (sp == null ? "不限" : sp + "°/s") + "，电流 " + (iq == null ? "不限" : iq + "A"));
       bus.emit("motor-cfg-changed", m);
+      return true;
     },
     markRest: function (id) {
       var m = this.find(id);
@@ -734,7 +760,7 @@ window.APP = window.APP || {};
       bus.emit("pose-changed");
     },
     /* 按电机编号从后往前依次回默认位置（每台间隔 stepMs，前一台到不了位不影响后一台） */
-    goDefaultAllSeq: function (stepMs) {
+    goDefaultAllSeq: function (stepMs, force) {
       if (this.estop) { log.error("急停保持中：已拦截『回默认位置』"); return; }
       var self = this, gap = Math.max(0, Number(stepMs) || 200);
       var snap = (store.cfg.poses || {}).def;
@@ -743,7 +769,7 @@ window.APP = window.APP || {};
       list.forEach(function (m, i) {
         var v = snap && snap.angles && snap.angles[m.id] != null ? snap.angles[m.id] : m.defaultPosDeg;
         if (v == null) return;
-        setTimeout(function () { self.moveTo(m.id, v); }, i * gap);
+        setTimeout(function () { self.moveTo(m.id, v, !!force); }, i * gap);
         n++;
       });
       if (!n) { log.warn("没有可用的默认位置，什么都没发"); return; }
@@ -795,6 +821,7 @@ window.APP = window.APP || {};
     get status() { return REAL.status; },
     get link() { return REAL.link; },
     get jetson() { return REAL.jetson || ""; },
+    get jetsonHost() { return REAL.jetsonHost || ""; },
     get lastTelemetryMs() { return REAL.lastTelemetryMs; },
     get cmdBusy() { return REAL.cmdBusy; },
     get cmdQueueLength() { return REAL.cmdQueue.length; },
@@ -850,6 +877,36 @@ window.APP = window.APP || {};
       this._pumpCommands();
       return true;
     },
+    readGamepadCtl: function () {
+      /* 连接/刷新时把 Jetson 手柄本地急停状态拉回界面，避免两边状态不一致。 */
+      if (!REAL.active || !REAL.jetsonHost) return;
+      var url = "http://" + REAL.jetsonHost + ":8899/api/gamepad-ctl";
+      fetch(url, { method: "GET" }).then(function (r) { return r.json(); }).then(function (j) {
+        var st = j && j.state;
+        if (st && typeof st.estop === "boolean" && st.estop !== mock.estop) {
+          mock.setEstop(st.estop, { fromGamepad: true });
+        }
+      }).catch(function () { /* 服务未开时静默；不要干扰真机遥测 */ });
+    },
+    gamepadCtl: function (obj) {
+      /* 界面按钮 → Jetson input_map_sync(8899) 的控制状态文件；
+         手柄节点轮询后同步本地急停/失能。Windows 直连同一局域网，不经过 bridge，
+         这样 UI 的急停/失能也能让 Jetson 手柄本地锁存。 */
+      if (!REAL.active || !REAL.jetsonHost) {
+        log.warn("手柄控制同步跳过：真机未连接或尚未收到 Jetson 地址");
+        return;
+      }
+      var url = "http://" + REAL.jetsonHost + ":8899/api/gamepad-ctl";
+      var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 1500) : null;
+      var opts = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj) };
+      if (ctrl) opts.signal = ctrl.signal;
+      fetch(url, opts).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j || !j.ok) log.warn("手柄控制同步失败：" + ((j && j.error) || "未知原因"));
+      }).catch(function (e) {
+        log.warn("手柄控制同步失败：" + e.message + "（Jetson 8899 是否在运行？）");
+      }).finally(function () { if (timer) clearTimeout(timer); });
+    },
     _pumpCommands: function () {
       if (REAL.cmdBusy || !REAL.cmdQueue.length) return;
       var cmd = REAL.cmdQueue.shift();
@@ -904,13 +961,20 @@ window.APP = window.APP || {};
         m.realErr = obj.err || 0;
         if (m.realDeg != null) m.raw = m.out2rot(m.realDeg);
         if (APP.ui && APP.ui.pushRealSample) APP.ui.pushRealSample(obj);
+        if (APP.limit) APP.limit.monitor(m);
       } else if (obj.type === "cmd_result") {
         REAL.lastCmd = obj;
         var head = "控制器 seq=" + (obj.seq == null ? "?" : obj.seq) + " #" + obj.motor_id + " kind=" + obj.kind;
         if (obj.ok) log.ok("控制器放行：" + head + "（" + (obj.reason || "已下发") + "）");
         else log.warn("控制器拒绝：" + head + "（" + (obj.reason || "未知原因") + "）");
       } else if (obj.type === "gamepad") {
-        log.info("手柄：" + (obj.text || ""));
+        if (obj.action === "home_fail" || obj.action === "cmd_fail") log.warn("手柄：" + (obj.text || ""));
+        else log.info("手柄：" + (obj.text || ""));
+        if (obj.action === "estop" && typeof obj.estop === "boolean") {
+          mock.setEstop(obj.estop, { fromGamepad: true });
+        } else if (obj.action === "disable_all") {
+          bus.emit("gamepad-disable", { source: "手柄" });
+        }
         if (obj.motor_id != null && (obj.action === "select" || obj.action === "jog" || obj.action === "jog_stop") && APP.ui) {
           var gid = Number(obj.motor_id);
           if (APP.ui.sel !== gid) {
@@ -962,7 +1026,11 @@ window.APP = window.APP || {};
       } else if (obj.type === "link") {
         REAL.link = !!obj.up;
       } else if (obj.type === "hello") {
-        if (obj.jetson) REAL.jetson = String(obj.jetson);
+        if (obj.jetson) {
+          REAL.jetson = String(obj.jetson);
+          REAL.jetsonHost = REAL.jetson.split(":")[0];
+          setTimeout(function () { if (APP.real && APP.real.readGamepadCtl) APP.real.readGamepadCtl(); }, 120);
+        }
         log.info("遥测源：" + (obj.source || "jetson") + " " + (obj.jetson || ""));
       }
       bus.emit("real-telemetry", obj);
@@ -976,6 +1044,14 @@ window.APP = window.APP || {};
     if (!JOG.id || !JOG.dir) return;
     var m = mock.find(JOG.id);
     if (!m) { jogStop(JOG.id); return; }
+    if (APP.limit) {
+      var why = APP.limit.jogStopReason(m, JOG.dir);
+      if (why) {
+        log.error("点动停止：" + m.name + " " + why + "（已发 0x81 / stop-hold）");
+        jogStop(JOG.id);
+        return;
+      }
+    }
     // 旧界面用 0xA2 速度模式，电机在两次刷新之间持续转；这里同样发 kind=6，
     // 不是位置增量，否则会走一步停一步（2026-11-11 真机反馈）。
     if (APP.real && APP.real.active) sendRealCmd(JOG.id, 6, 0, JOG.dir * JOG.speedDps);
@@ -988,6 +1064,8 @@ window.APP = window.APP || {};
     if (!m.online) { log.error(m.name + " 离线，点动未发送"); return false; }
     var sp = Number(speedDps);
     if (!isFinite(sp) || sp <= 0) sp = 5;
+    if (m.limMaxSpd != null && sp > m.limMaxSpd) { log.warn("点动速度 " + sp + "°/s 被限到 " + m.limMaxSpd + "°/s"); sp = m.limMaxSpd; }
+    if (APP.limit && !APP.limit.blockJog(m, dir > 0 ? 1 : -1, sp)) return false;
     JOG.speedDps = Math.max(0.5, Math.min(20, sp));
     if (JOG.timer) jogStop(JOG.id);
     JOG.stopToken++;                  // 取消上一轮尚未发完的停止重发
@@ -1024,6 +1102,224 @@ window.APP = window.APP || {};
   if (typeof window !== "undefined" && window.addEventListener) {
     window.addEventListener("blur", function () { jogStop(); });
   }
+
+
+  /* ---------- 限位/报警安全链（移植旧版 index.html 的 limitBlock/monitorLimit） ----------
+     规则：发送前拦截（方向性放行）+ 运行中监控（角度/速度/电流越限先发 0x81 再报警）
+     + 2° 回差解锁 + 报警期间拦截运动指令 + 横幅/弹窗（UI 在 ui.js 里接线）。
+     旧版还有 speed/current 限幅字段，注册表里没有时留空 = 不检查。 */
+  var LIMIT = APP.limit = {
+    alarms: {},
+    bypass: false,
+
+    _d: function (m, k) {
+      return (m && typeof m[k] === "number" && isFinite(m[k])) ? m[k] : null;
+    },
+    activeCount: function () {
+      var n = 0, self = this;
+      Object.keys(this.alarms).forEach(function (id) {
+        var st = self.alarms[id];
+        if (st && (st.ang || st.spd || st.iq)) n++;
+      });
+      return n;
+    },
+    _active: function (m) {
+      var st = m && this.alarms[m.id];
+      return !!(st && (st.ang || st.spd || st.iq));
+    },
+    _stop: function (m) {
+      m.targetOut = m.angle();
+      if (REAL.active) sendRealCmd(m.id, 3, 0, 0);
+      else { m.velDps = 0; m.raw = m.out2rot(m.angle()); }
+      log.tx("TX 0x81 " + m.name + " 限幅自动停止");
+    },
+    _blockMsg: function (m, msg) {
+      log.error(msg);
+      bus.emit("limit-block", { motor_id: m.id, name: m.name, msg: msg });
+      return false;
+    },
+
+    /* 发送前拦截；返回 false 表示不要下发 */
+    block: function (m, vals) {
+      if (!m || this.bypass) return true;
+      vals = vals || {};
+      var st = this.alarms[m.id];
+      var lo = this._d(m, "limMinDeg"), hi = this._d(m, "limMaxDeg");
+      var limSpd = this._d(m, "limMaxSpd"), limIq = this._d(m, "limMaxIq");
+      if (st && (st.ang || st.spd || st.iq)) {
+        var why = "";
+        var cur = m.angle();
+        if (st.ang) {
+          if (vals.deg != null) {
+            var tgt = Number(vals.deg);
+            if (hi != null && tgt > cur && tgt > hi) why = "目标越过上限 " + hi + "°";
+            else if (lo != null && tgt < cur && tgt < lo) why = "目标越过下限 " + lo + "°";
+          } else if (vals.spd != null) {
+            var dir = Number(vals.spd) > 0 ? 1 : -1;
+            if (dir > 0 && hi != null && cur >= hi) why = "已到上限 " + hi + "°";
+            else if (dir < 0 && lo != null && cur <= lo) why = "已到下限 " + lo + "°";
+          } else {
+            why = "角度锁定";
+          }
+        }
+        if (!why && st.spd && vals.spd != null) {
+          var cv = m.velocity();
+          if (limSpd != null && Math.abs(cv) > limSpd && Number(vals.spd) * cv > 0) why = "速度同向越限";
+        } else if (!why && st.spd) {
+          why = "速度锁定";
+        }
+        if (!why && st.iq) why = "电流锁定（无方向，保持拦截）";
+        if (why) {
+          return this._blockMsg(m, "⛔ 限幅越限锁定中（" + m.name + "）：" + why +
+            "，已拦截该运动指令。请反向操作回到限幅内（角度回落后自动解锁），或调整限幅设置。");
+        }
+        return true;
+      }
+      var msgs = [];
+      if (vals.deg != null) {
+        var td = Number(vals.deg);
+        if (lo != null && td < lo) msgs.push("目标角度 " + td + "° 低于下限 " + lo + "°");
+        if (hi != null && td > hi) msgs.push("目标角度 " + td + "° 超过上限 " + hi + "°");
+      }
+      if (vals.spd != null && limSpd != null && Math.abs(Number(vals.spd)) > limSpd) {
+        msgs.push("速度 " + Math.abs(Number(vals.spd)) + "°/s 超过最大速度 " + limSpd + "°/s");
+      }
+      if (vals.iq != null && limIq != null && Math.abs(Number(vals.iq)) > limIq) {
+        msgs.push("电流 " + Math.abs(Number(vals.iq)) + "A 超过最大电流 " + limIq + "A");
+      }
+      if (msgs.length) {
+        return this._blockMsg(m, "⛔ 限幅拦截（未发送）：" + msgs.join("；") +
+          "。若需调整，请修改该电机的最大/最小角和速度/电流设置。");
+      }
+      return true;
+    },
+
+    /* 点动开始/持续时的方向性拦截；允许反向回限幅内 */
+    blockJog: function (m, dir, speed) {
+      if (!m || this.bypass) return true;
+      dir = dir > 0 ? 1 : -1;
+      var st = this.alarms[m.id];
+      var lo = this._d(m, "limMinDeg"), hi = this._d(m, "limMaxDeg");
+      var limSpd = this._d(m, "limMaxSpd");
+      var cur = m.angle();
+      if (st && (st.ang || st.spd || st.iq)) {
+        if (st.iq) return this._blockMsg(m, "⛔ 限幅越限锁定中（" + m.name + "）：电流锁定，已拦截点动。");
+        if (st.ang) {
+          if ((dir > 0 && hi != null && cur >= hi) || (dir < 0 && lo != null && cur <= lo)) {
+            return this._blockMsg(m, "⛔ 限幅越限锁定中（" + m.name + "）：已到" +
+              (dir > 0 ? "上限 " + hi + "°" : "下限 " + lo + "°") + "，只能反向点动回限幅内。");
+          }
+        }
+        if (st.spd) {
+          var cv = m.velocity();
+          if (limSpd != null && Math.abs(cv) > limSpd && dir * cv > 0) {
+            return this._blockMsg(m, "⛔ 限幅越限锁定中（" + m.name + "）：速度同向越限，已拦截点动。");
+          }
+        }
+        return true;
+      }
+      if (dir > 0 && hi != null && cur >= hi) return this._blockMsg(m, "⛔ 已到上限 " + hi + "°（" + m.name + "），不能继续正向点动；请反向。");
+      if (dir < 0 && lo != null && cur <= lo) return this._blockMsg(m, "⛔ 已到下限 " + lo + "°（" + m.name + "），不能继续反向点动；请反向。");
+      if (limSpd != null && speed != null && Math.abs(Number(speed)) > limSpd) {
+        return this._blockMsg(m, "⛔ 点动速度 " + Math.abs(Number(speed)) + "°/s 超过最大速度 " + limSpd + "°/s");
+      }
+      return true;
+    },
+
+    jogStopReason: function (m, dir) {
+      if (!m || this.bypass) return "";
+      dir = dir > 0 ? 1 : -1;
+      var st = this.alarms[m.id];
+      var lo = this._d(m, "limMinDeg"), hi = this._d(m, "limMaxDeg");
+      var limSpd = this._d(m, "limMaxSpd");
+      var cur = m.angle();
+      if (st && (st.ang || st.spd || st.iq)) {
+        if (st.iq) return "电流锁定";
+        if (st.ang && ((dir > 0 && hi != null && cur >= hi) || (dir < 0 && lo != null && cur <= lo))) {
+          return "已到" + (dir > 0 ? "上限 " + hi + "°" : "下限 " + lo + "°");
+        }
+        if (st.spd) {
+          var cv = m.velocity();
+          if (limSpd != null && Math.abs(cv) > limSpd && dir * cv > 0) return "速度同向越限";
+        }
+        return "";
+      }
+      if (dir > 0 && hi != null && cur >= hi) return "已到上限 " + hi + "°";
+      if (dir < 0 && lo != null && cur <= lo) return "已到下限 " + lo + "°";
+      return "";
+    },
+
+    /* 运行中监控：越限先停再报警；回差 2° 解锁 */
+    monitor: function (m) {
+      if (!m || !m.online || this.bypass) return;
+      if (REAL.active && m.realDeg == null) return;
+      var lo = this._d(m, "limMinDeg"), hi = this._d(m, "limMaxDeg");
+      var limSpd = this._d(m, "limMaxSpd"), limIq = this._d(m, "limMaxIq");
+      if (lo === null && hi === null && limSpd === null && limIq === null) return;
+      var st = this.alarms[m.id] || (this.alarms[m.id] = { ang: false, spd: false, iq: false });
+      var first = null, cleared = false;
+      var ang = m.angle(), spd = m.velocity(), iq = m.currentA();
+      if (lo !== null || hi !== null) {
+        var over = (hi !== null && ang > hi) || (lo !== null && ang < lo);
+        var back = (lo === null || ang > lo + 2) && (hi === null || ang < hi - 2);
+        if (over && !st.ang) { st.ang = true; first = "角度"; }
+        else if (!over && back && st.ang) { st.ang = false; cleared = true; }
+      }
+      if (limSpd !== null && typeof spd === "number" && isFinite(spd)) {
+        var overS = Math.abs(spd) > limSpd;
+        if (overS && !st.spd) { st.spd = true; if (!first) first = "速度"; }
+        else if (!overS && st.spd) { st.spd = false; cleared = true; }
+      }
+      if (limIq !== null && typeof iq === "number" && isFinite(iq)) {
+        var overI = Math.abs(iq) > limIq;
+        if (overI && !st.iq) { st.iq = true; if (!first) first = "电流"; }
+        else if (!overI && st.iq) { st.iq = false; cleared = true; }
+      }
+      if (first) {
+        var detail = "反馈" + first + "超过限幅（角度 " + U.fmt(ang, 1) + "° / 速度 " + U.fmt(spd, 1) +
+          "°/s / 电流 " + U.fmt(iq, 2) + "A）";
+        m.alarm = "限幅越限：" + detail;
+        this._stop(m);
+        log.error("⛔ 限幅越限报警（" + m.name + "）：" + detail + "，已自动停止");
+        bus.emit("limit-alarm", { motor_id: m.id, name: m.name, detail: detail,
+          text: "⛔ 限幅越限报警（" + m.name + "）：" + detail + "，已自动停止" });
+      } else if (cleared) {
+        if (!st.ang && !st.spd && !st.iq) m.alarm = "";
+        else m.alarm = "限幅越限：部分轴仍锁定";
+        bus.emit("limit-clear", { motor_id: m.id, active: this.activeCount() });
+      }
+    },
+
+    clear: function (id) {
+      var had = this.alarms[id];
+      delete this.alarms[id];
+      var m = mock.find(id);
+      if (m) m.alarm = "";
+      if (had) bus.emit("limit-clear", { motor_id: id, active: this.activeCount() });
+    },
+
+    /* 报警恢复：按 ID 从高到低回默认位置；未设默认的台停止保持。
+       恢复动作绕过 limitBlock（报警电机处于锁定态，拦截会阻止恢复）。 */
+    recoverDefault: function () {
+      if (mock.estop) { log.error("急停保持中：已拦截限幅恢复回默认位置"); return; }
+      var self = this;
+      var withDef = [], noDef = [];
+      mock.motors.forEach(function (m) {
+        var v = m.defaultPosDeg;
+        var snap = (store.cfg.poses || {}).def;
+        if (snap && snap.angles && snap.angles[m.id] != null) v = snap.angles[m.id];
+        if (v == null) noDef.push(m); else withDef.push(m);
+      });
+      withDef.sort(function (a, b) { return b.id - a.id; });
+      this.bypass = true;
+      mock.goDefaultAllSeq(500, true);
+      noDef.forEach(function (m) { mock.stop(m.id); });
+      var wait = 500 * Math.max(1, withDef.length) + 1500;
+      setTimeout(function () { self.bypass = false; }, wait);
+      log.warn("限幅恢复：按末端→基座顺序回默认位置 " + withDef.length + " 台；未设默认位置 " +
+        noDef.length + " 台停止保持（恢复动作不受限幅拦截）");
+    }
+  };
 
   APP.ready = function () {
     var cfg = store.load();

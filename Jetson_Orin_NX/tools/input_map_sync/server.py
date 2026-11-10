@@ -8,20 +8,24 @@
   GET  /api/health       健康检查，返回文件路径与是否已有一份配置
   GET  /api/input-map    取回当前保存的映射
   POST /api/input-map    写入映射（校验 schema=armgo2.input-map.v1，原子替换）
+  GET  /api/gamepad-ctl  读取界面→手柄控制状态（急停/失能请求）
+  POST /api/gamepad-ctl  写入界面→手柄控制状态（只由 Windows 界面调用）
 
 默认监听 0.0.0.0:8899，默认落盘 ~/.config/armgo2/input-map.json；
-可用环境变量覆盖：PORT、ARMG02_INPUT_MAP。
+可用环境变量覆盖：PORT、ARMG02_INPUT_MAP、ARMG02_GAMEPAD_CTL。
 """
 import json
 import os
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SCHEMA = "armgo2.input-map.v1"
 PORT = int(os.environ.get("PORT", "8899"))
 STORE = os.environ.get("ARMG02_INPUT_MAP") or os.path.expanduser("~/.config/armgo2/input-map.json")
+CTL = os.environ.get("ARMG02_GAMEPAD_CTL") or os.path.expanduser("~/.config/armgo2/gamepad-ctl.json")
 
 
 def load_map():
@@ -41,6 +45,25 @@ def save_map(obj):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, indent=2)
     os.replace(tmp, STORE)
+
+
+def load_ctl():
+    try:
+        with open(CTL, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except Exception as e:  # 坏文件不吞掉，报出来
+        print("[warn] 读取控制状态失败 %s: %s" % (CTL, e), flush=True)
+        return None
+
+
+def save_ctl(obj):
+    os.makedirs(os.path.dirname(CTL) or ".", exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".gamepad-ctl-", dir=os.path.dirname(CTL) or ".")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CTL)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -79,10 +102,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(200, data)
             return
+        if self.path == "/api/gamepad-ctl":
+            data = load_ctl()
+            self._json(200, {"ok": True, "store": CTL, "state": data})
+            return
         self._json(404, {"ok": False, "error": "未知路径"})
 
     def do_POST(self):
-        if self.path != "/api/input-map":
+        if self.path not in ("/api/input-map", "/api/gamepad-ctl"):
             self._json(404, {"ok": False, "error": "未知路径"})
             return
         try:
@@ -91,6 +118,34 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(raw.decode("utf-8"))
         except Exception as e:
             self._json(400, {"ok": False, "error": "读不到合法 JSON：%s" % e})
+            return
+        if self.path == "/api/gamepad-ctl":
+            if not isinstance(data, dict):
+                self._json(400, {"ok": False, "error": "需要 JSON 对象"})
+                return
+            estop = data.get("estop")
+            if estop is not None and not isinstance(estop, bool):
+                self._json(400, {"ok": False, "error": "estop 必须是 bool"})
+                return
+            stop = data.get("stopDisable")
+            if stop is not None and not isinstance(stop, bool):
+                self._json(400, {"ok": False, "error": "stopDisable 必须是 bool"})
+                return
+            state = load_ctl() or {}
+            if estop is not None:
+                state["estop"] = estop
+            if stop:
+                state["stopDisable"] = True
+            state["requestId"] = str(time.time_ns())
+            state["savedAt"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds")
+            try:
+                save_ctl(state)
+            except Exception as e:
+                self._json(500, {"ok": False, "error": "写盘失败：%s" % e})
+                return
+            print("[ctl] %s  estop=%s stopDisable=%s → %s" %
+                  (state["savedAt"], state.get("estop"), stop, CTL), flush=True)
+            self._json(200, {"ok": True, "state": state, "store": CTL})
             return
         if not isinstance(data, dict) or data.get("schema") != SCHEMA:
             self._json(400, {"ok": False, "error": "schema 不对，期望 %s" % SCHEMA})
