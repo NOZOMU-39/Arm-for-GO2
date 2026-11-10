@@ -30,7 +30,21 @@ window.APP = window.APP || {};
     hex: function (arr) {
       return arr.map(function (b) { return ("0" + (b & 255).toString(16)).slice(-2).toUpperCase(); }).join(" ");
     },
-    uid: function (p) { return (p || "id") + "_" + Math.random().toString(36).slice(2, 8); }
+    uid: function (p) { return (p || "id") + "_" + Math.random().toString(36).slice(2, 8); },
+    /* 四元数 (w,x,y,z) → 显示欧拉角 [roll,pitch,yaw] 度（ZYX）。
+       与 Jetson tcp_gateway.frames.quat_to_euler_deg 同一口径；pitch ±90° 是万向锁奇异点。 */
+    quatEuler: function (q) {
+      if (!q || q.length < 4) return null;
+      var w = Number(q[0]), x = Number(q[1]), y = Number(q[2]), z = Number(q[3]);
+      var n = Math.sqrt(w * w + x * x + y * y + z * z);
+      if (!(n > 1e-9)) return null;
+      w /= n; x /= n; y /= n; z /= n;
+      var R2D = 180 / Math.PI;
+      var roll = Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)) * R2D;
+      var pitch = Math.asin(Math.max(-1, Math.min(1, 2 * (w * y - z * x)))) * R2D;
+      var yaw = Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) * R2D;
+      return [roll, pitch, yaw];
+    }
   };
 
   /* ---------- 事件总线 ---------- */
@@ -778,6 +792,11 @@ window.APP = window.APP || {};
       REAL.active = true;
       REAL.link = false;
       REAL.bridge = realUrl();
+      /* 真机模式: 第一条 IMU 真数据到达前，界面显示“—”，不把上一轮模拟值当实时值 */
+      (mock.imus || []).forEach(function (im) {
+        im.realSeen = false; im.lastRealMs = 0; im.realUuid = "";
+        im.uuidWarned = false; im._lastBucket = null;
+      });
       bus.emit("real-link", false);
       log.info("真机模式：订阅 " + REAL.bridge + "/events；运动指令走 /cmd，需 real_bridge 以 --allow-commands 启动");
       this._connect();
@@ -850,6 +869,43 @@ window.APP = window.APP || {};
         }
       } else if (obj.type === "gamepad_raw") {
         if (APP.input && APP.input.remotePadEvent) APP.input.remotePadEvent(obj);
+      } else if (obj.type === "imu") {
+        var im = null;
+        for (var ii = 0; ii < mock.imus.length; ii++) {
+          if (mock.imus[ii].id === obj.role || mock.imus[ii].role === obj.role) { im = mock.imus[ii]; break; }
+        }
+        if (im) {
+          var eu = obj.euler || U.quatEuler(obj.quat);
+          if (eu) { im.roll = Number(eu[0]); im.pitch = Number(eu[1]); im.yaw = Number(eu[2]); }
+          if (obj.gyro) { im.gx = Number(obj.gyro[0]); im.gy = Number(obj.gyro[1]); im.gz = Number(obj.gyro[2]); }
+          if (obj.acc) { im.ax = Number(obj.acc[0]); im.ay = Number(obj.acc[1]); im.az = Number(obj.acc[2]); }
+          if (obj.temp != null) im.temp = Number(obj.temp);
+          if (obj.status != null) im.mainStatus = Number(obj.status);
+          if (typeof obj.acc_sat === "boolean") im.accSat = obj.acc_sat;
+          if (typeof obj.gyr_sat === "boolean") im.gyrSat = obj.gyr_sat;
+          if (typeof obj.static === "boolean") im.isStatic = obj.static;
+          if (obj.uuid) {
+            if (im.uuid && obj.uuid !== im.uuid && !im.uuidWarned) {
+              im.uuidWarned = true;
+              log.warn("IMU " + (im.role || im.id) + " 的实时 UUID(" + obj.uuid + ") 与配置(" + im.uuid + ") 不一致，仍按角色使用实时数据");
+            }
+            im.realUuid = String(obj.uuid);
+          }
+          if (obj.rate_hz) im.realRateHz = Number(obj.rate_hz);
+          im.realSeen = true;
+          im.lastRealMs = Date.now();
+          /* 显示降频：按样本时间戳分桶（不看网络到达时刻，SSE 突发不会打乱节奏）；
+             设备/记录仍全速，界面默认 20 Hz，不追与实机同步。 */
+          var hz = Number((store.cfg.rates && store.cfg.rates.imuDisplayHz) || 20);
+          if (!(hz > 0)) hz = 20;
+          var bucket = obj.t
+            ? Math.floor(Number(obj.t) / (1e9 / hz))
+            : Math.floor(Date.now() / (1000 / hz));
+          if (im._lastBucket !== bucket) {
+            im._lastBucket = bucket;
+            if (APP.ui && APP.ui.pushRealImu) APP.ui.pushRealImu(obj);
+          }
+        }
       } else if (obj.type === "status") {
         REAL.status = obj;
       } else if (obj.type === "link") {

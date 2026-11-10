@@ -1266,18 +1266,23 @@
     } else if (typeof UI.sel === "string" && UI.sel.indexOf("imu:") === 0) {
       var im = mock.imus.filter(function (x) { return x.id === UI.sel.slice(4); })[0];
       if (!im) return;
-      set("imu_roll", U.fmt(im.roll, 2));
-      set("imu_pitch", U.fmt(im.pitch, 2));
-      set("imu_yaw", U.fmt(im.yaw, 2));
-      set("imu_gyr", U.fmt(im.gx, 2) + " / " + U.fmt(im.gy, 2) + " / " + U.fmt(im.gz, 2));
-      set("imu_acc", U.fmt(im.ax, 3) + " / " + U.fmt(im.ay, 3) + " / " + U.fmt(im.az, 3));
-      set("imu_amag", U.fmt(Math.sqrt(im.ax * im.ax + im.ay * im.ay + im.az * im.az), 3) + " g");
-      set("imu_accsat", im.accSat ? "是（饱和）" : "否");
-      set("imu_gyrsat", im.gyrSat ? "是（饱和）" : "否");
-      set("imu_static", im.isStatic ? "是（判静止）" : "否");
-      set("imu_temp", U.fmt(im.temp, 1) + " ℃");
-      set("imu_id", im.model + " / " + im.uuid);
-      set("imu_rate", im.hz + " Hz（两路独立串口全速）");
+      /* 真机模式：等第一条真数据；超过 2 s 没有新样本就显示“—”，
+         避免把上一轮模拟值或掉线前的旧值当成实时值（用户 2026-11-11 要求）。 */
+      var realMode = (store.cfg.mode === "real") && APP.real && APP.real.active;
+      var fresh = !realMode || (im.realSeen && (Date.now() - im.lastRealMs) < 2000);
+      var iv = function (v, d) { return fresh ? U.fmt(v, d) : "—"; };
+      set("imu_roll", iv(im.roll, 2));
+      set("imu_pitch", iv(im.pitch, 2));
+      set("imu_yaw", iv(im.yaw, 2));
+      set("imu_gyr", fresh ? (U.fmt(im.gx, 2) + " / " + U.fmt(im.gy, 2) + " / " + U.fmt(im.gz, 2)) : "—");
+      set("imu_acc", fresh ? (U.fmt(im.ax, 3) + " / " + U.fmt(im.ay, 3) + " / " + U.fmt(im.az, 3)) : "—");
+      set("imu_amag", fresh ? (U.fmt(Math.sqrt(im.ax * im.ax + im.ay * im.ay + im.az * im.az), 3) + " g") : "—");
+      set("imu_accsat", fresh ? (im.accSat ? "是（饱和）" : "否") : "—");
+      set("imu_gyrsat", fresh ? (im.gyrSat ? "是（饱和）" : "否") : "—");
+      set("imu_static", fresh ? (im.isStatic ? "是（判静止）" : "否") : "—");
+      set("imu_temp", fresh ? (U.fmt(im.temp, 1) + " ℃") : "—");
+      set("imu_id", im.model + " / " + (im.realUuid || im.uuid));
+      set("imu_rate", (im.realRateHz || im.rateHz || 1000) + " Hz（两路独立串口全速）");
       set("imu_rec", mock.rec.active ? ("录制中 " + mock.rec.tag) : ("未录制 · 会话 " + mock.rec.sessions.length + " 个"));
     }
   };
@@ -1297,11 +1302,14 @@
         });
       });
     } else {
-      ["roll", "pitch", "yaw"].forEach(function (ax) {
+      /* iatt = 姿态角(roll/pitch/yaw)；igyr = 角速度(gx/gy/gz)。
+         igyr 以前错取 roll/pitch/yaw（画出来是姿态），2026-11-11 修。 */
+      var src = unit === "igyr" ? ["gx", "gy", "gz"] : ["roll", "pitch", "yaw"];
+      ["roll", "pitch", "yaw"].forEach(function (ax, idx) {
         mock.imus.forEach(function (im) {
           out.push({
-            id: unit + ":" + im.id + ":" + ax, label: im.role + "." + ax,
-            get: function () { return im[ax]; }
+            id: unit + ":" + im.id + ":" + ax, label: (im.role || im.id) + "." + ax,
+            get: function () { return im[src[idx]]; }
           });
         });
       });
@@ -1530,6 +1538,27 @@
         if (!item.sel[key]) return;
         var b = item.buf[key] = item.buf[key] || [];
         b.push(p[1] == null ? NaN : Number(p[1]));
+        if (b.length > item.max) b.shift();
+      });
+    });
+  };
+
+  /* 真机 IMU 样本入图：与 pushRealSample 同规则（事件到达记一点，不插值）。
+     传入的是 Jetson 0x06 遥测里的 type="imu" 对象（单位 ° 与 g）。 */
+  UI.pushRealImu = function (obj) {
+    var im = null;
+    (mock.imus || []).forEach(function (x) { if (x.id === obj.role || x.role === obj.role) im = x; });
+    if (!im) return;
+    var units = ["iatt", "igyr"];
+    var axes = ["roll", "pitch", "yaw"];
+    charts.forEach(function (item) {
+      if (units.indexOf(item.unit) < 0) return;
+      axes.forEach(function (ax, idx) {
+        var key = item.unit + ":" + im.id + ":" + ax;
+        if (!item.sel[key]) return;
+        var v = item.unit === "iatt" ? im[ax] : [im.gx, im.gy, im.gz][idx];
+        var b = item.buf[key] = item.buf[key] || [];
+        b.push(v == null ? NaN : Number(v));
         if (b.length > item.max) b.shift();
       });
     });

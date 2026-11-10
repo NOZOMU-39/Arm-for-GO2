@@ -171,3 +171,42 @@ def test_telemetry_keeps_unicode_readable():
     from tcp_gateway.frames import decode_telemetry, encode_telemetry
     obj = {'type': 'status', 'alarm': '整臂 LOCKED'}
     assert decode_telemetry(encode_telemetry(obj)[3:]) == obj
+
+
+# ---- IMU: 四元数 → 显示欧拉角（UI 的 Roll/Pitch/Yaw；64 B 记录里没有设备欧拉）----
+
+def test_quat_identity_is_zero_euler():
+    from tcp_gateway.frames import quat_to_euler_deg
+    assert quat_to_euler_deg((1.0, 0.0, 0.0, 0.0)) == (0.0, 0.0, 0.0)
+
+
+def test_quat_yaw_90():
+    import math
+    from tcp_gateway.frames import quat_to_euler_deg
+    h = math.sqrt(0.5)
+    roll, pitch, yaw = quat_to_euler_deg((h, 0.0, 0.0, h))   # 绕 z 转 90°
+    assert abs(roll) < 1e-9 and abs(pitch) < 1e-9 and abs(yaw - 90.0) < 1e-6
+
+
+def test_quat_roll_90():
+    import math
+    from tcp_gateway.frames import quat_to_euler_deg
+    h = math.sqrt(0.5)
+    roll, pitch, yaw = quat_to_euler_deg((h, h, 0.0, 0.0))   # 绕 x 转 90°
+    assert abs(roll - 90.0) < 1e-6 and abs(pitch) < 1e-9 and abs(yaw) < 1e-9
+
+
+# 注意：pitch=±90° 是欧拉表示的万向锁奇异点，roll/yaw 不唯一，
+# 所以这里用 30° 验证“纯 pitch”，不拿 90° 当断言。
+def test_quat_pitch_30():
+    import math
+    from tcp_gateway.frames import quat_to_euler_deg
+    a = math.radians(30.0) / 2.0
+    roll, pitch, yaw = quat_to_euler_deg((math.cos(a), 0.0, math.sin(a), 0.0))
+    assert abs(roll) < 1e-9 and abs(pitch - 30.0) < 1e-6 and abs(yaw) < 1e-9
+
+
+def test_quat_normalizes_and_handles_zero():
+    from tcp_gateway.frames import quat_to_euler_deg
+    assert quat_to_euler_deg((2.0, 0.0, 0.0, 0.0)) == (0.0, 0.0, 0.0)
+    assert quat_to_euler_deg((0.0, 0.0, 0.0, 0.0)) == (0.0, 0.0, 0.0)

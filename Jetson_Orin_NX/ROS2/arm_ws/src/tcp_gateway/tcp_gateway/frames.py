@@ -184,6 +184,25 @@ def encode_telemetry(obj: dict) -> bytes:
     return encode_frame(FRAME_TELEMETRY, body)
 
 
+def quat_to_euler_deg(q) -> tuple[float, float, float]:
+    """四元数 (w,x,y,z) → 显示用欧拉角 (roll,pitch,yaw)，单位度，ZYX 内旋。
+
+    为什么不在设备侧取：64 B 记录只存四元数（0x91 帧里的设备欧拉没有落盘），
+    UI 的 Roll/Pitch/Yaw 只能由四元数换算。姿态主量仍以四元数/角速度为准，
+    欧拉角只作显示；万向锁附近（pitch ±90°）本换算会退化，这是欧拉表示的固有问题。
+    """
+    w, x, y, z = (float(v) for v in q)
+    n = math.sqrt(w * w + x * x + y * y + z * z)
+    if not (n > 1e-9):
+        return (0.0, 0.0, 0.0)
+    w, x, y, z = w / n, x / n, y / n, z / n
+    roll = math.degrees(math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y)))
+    sin_p = max(-1.0, min(1.0, 2.0 * (w * y - z * x)))
+    pitch = math.degrees(math.asin(sin_p))
+    yaw = math.degrees(math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
+    return (roll, pitch, yaw)
+
+
 def decode_telemetry(payload: bytes) -> dict | None:
     """0x06 载荷 → dict; 版本不符/非 JSON 返回 None(客户端应忽略未知遥测)。"""
     if len(payload) < 2 or payload[0] != TELEMETRY_VER:

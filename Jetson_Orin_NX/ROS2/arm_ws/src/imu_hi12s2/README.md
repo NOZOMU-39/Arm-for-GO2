@@ -11,7 +11,7 @@
 | driver | Hi12s2Driver：实现 imu_core.ImuDriver；read_records() 是 1 kHz 快路径（一次 unpack 直接出 64 B 记录） |
 | daemon | 常驻采集进程：单线程 select 读两路、环形缓冲、录制、配额、控制 socket、给 ROS 节点推流 |
 | ctl | 命令行控制端：imu_ctl status / record / dump / sessions / keep / quota / rescan / shutdown |
-| ros_node | ROS 2 发布节点：订阅 daemon 的 socket，发 /imu/{role}/data_raw，不碰串口 |
+| ros_node | ROS 2 发布节点：订阅 daemon 的 socket，发 /imu/{role}/data_raw 与 5 Hz /imu/{role}/status，不碰串口 |
 | identify_cli | imu_identify：认设备、派岗位、动臂判别、写花名册 |
 | motion_probe | 分秒运动统计（现场判别用） |
 
@@ -65,4 +65,5 @@ python3 -m imu_hi12s2.identify_cli --bind uuid:243173AE3CCD8701=muzzle
 ## 状态
 
 - M0–M5 完成（2026-11-07）：协议 9 个单测通过；真机双路 1000 fps、零丢帧、CRC 0；身份四场景（换口 / 换顺序 / 单插 / 全拔重插）实测通过；ROS 两个话题各 200 Hz 验收。
+- 状态话题（2026-11-11）：`/imu/<role>/status` 5 Hz JSON（温度/质量位/UUID 等），供 tcp_gateway 合并进 0x06 遥测进界面；`status_hz` 参数默认 5.0。
 - 未做：P3 标定与坐标系定案（base 的岗位绑定仍是装机前的临时判定，固定到 X8 定子侧后需要复验）。

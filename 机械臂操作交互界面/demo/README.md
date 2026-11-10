@@ -1,18 +1,32 @@
 # 机械臂操作交互界面 · DEMO
 
-把交互界面重做成"一个三维主视图 + 一堆辅助面板"的试验版。电机数据已接真机
-（Jetson → real_bridge → SSE），但 IMU 实时数据、真机录制、桌面启动/打包仍未完成；
+把交互界面重做成"一个三维主视图 + 一堆辅助面板"的试验版。电机与 IMU 实时数据都已接真机
+（Jetson → real_bridge → SSE），真机 IMU 录制、桌面启动/打包仍未完成；
 不改上一级的 index.html，改到满意并确认后才谈并入正式版。
 
 ## 怎么打开
 
 双击 index.html，或拖进 Edge。file:// 直开即可，不需要服务器、不需要联网。
+真机数据要先在 Jetson 起遥测栈、在本机起 real_bridge.py；只看界面可保持顶栏「虚拟数据」勾选。
 
 ## 打包约束（2026-11-11 用户明确）
 
 - demo 里的「虚拟数据 / 真机」切换只是开发期工具，**成品不提供这个切换**。
 - 打包版固定走 Jetson TCP + 真机数据：隐藏顶栏「虚拟数据」开关和连接页「数据」下拉，默认就是真机。
 - mock 数据与虚拟总线不进入成品构建；开发版继续保留，方便无硬件调试。
+
+## 第九十四版改了什么
+
+- IMU 真数据接进界面：Jetson 上 imu_daemon（1000 Hz 采集）→ imu_ros_node（200 Hz 话题）
+  → tcp_gateway（50 Hz 抽帧）→ real_bridge（SSE）→ 界面（默认 20 Hz 显示）。
+  采集和录制始终 1000 Hz，界面降频不拖实机。
+- IMU 状态页现在显示真实姿态/角速度/加计/温度/质量位（ACC_SAT/GYR_SAT/STATIC）和实时 UUID；
+  真机模式下掉线或超过 2 s 没新样本显示「—」，切真机时先清掉上一轮模拟值。
+- 修 IMU 角速度曲线取错源：以前 igyr 画的是 roll/pitch/yaw，现在画 gx/gy/gz；
+  IMU「板上速率」不再显示 undefined Hz。
+- 新增 /imu/<role>/status（5 Hz JSON：温度/质量位/UUID），gateway 合并进同一遥测事件；
+  real_bridge 新订阅者进 SSE 时先补一帧最近 IMU。
+- 本轮 real_bridge 以只读方式运行（不带 --allow-commands），界面不发运动指令。
 
 ## 第九十三版改了什么
 
@@ -592,23 +606,37 @@ Jetson: ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true   # 控制
 - 电机改名/改减速比/改方向/改备注后立即生效并可保存。
 - 无头浏览器截图核对：四台电机列表、六个页签、四条曲线、日志三条、无红色报错。
 
+## IMU 数据链路
+
+Jetson 上由 imu_daemon 独占串口，两路 921600/1000 Hz 采集；imu_ros_node 按 200 Hz 发
+/imu/base/data_raw 与 /imu/muzzle/data_raw，另发 5 Hz 的 /imu/<role>/status（温度、质量位、UUID）。
+tcp_gateway 订阅这些话题，按 50 Hz 抽帧转成 0x06 遥测；real_bridge 原样转发 SSE；界面默认按 20 Hz 显示。
+采集与录制始终 1000 Hz，界面降频不影响实机。
+
 ## 还没做的
 
-- P2 IMU 数据与录制控制（现在有 IMU 列表与模拟数值、曲线可选 IMU，但没有录制/导出界面）。
-- P3 三维视图：现在是占位，之后做 SolidWorks 式视角、关节树驱动、建模模式、基座姿态三档（默认固定）。
-- P4 手柄：映射设置页 + HID 后端（接收器插 Windows 或 Jetson 都能用）。
-- P5 摄像头；P6 真机 TCP（现在点"真机"会明确提示未接通并退回虚拟）。
+- 真机 IMU 录制/导出界面：左侧「录制」仍是演示会话，没有接 daemon 的录制命令与文件列表。
+- 桌面启动器与正式打包：现在仍要双击 index.html；启动器、隐藏虚拟开关、固定真机数据都未做。
+- 键鼠控制与使能：controller 只读，界面还不能完成失能→使能→点动闭环（缺 kind=7 ENABLE）。
+- 手柄：已退出本期主线，之后用标准 evdev/ROS joy 重写并先脱机测试。
+- 摄像头：未接。
+- 三维：代理几何与 FK 完成；SLDPRT 未导入，STL/OBJ 只存在内存里。
 
 ## 关于速率
 
-虚拟总线按"每台电机每轮 3 帧"算占用，4 台 / 500 ms = 24 帧每秒，上限写的是有线实测 200 帧每秒。
-这个数字只决定状态回读快慢，控制指令始终即时下发。IMU 显示 1000 Hz 是板上真实速率，界面只看降频快照。
+电机轮询由 Jetson 侧 controller 决定（当前 20 ms/轮、命令间隔 1.5 ms，实测约 45.5 样本/秒/台，按 50 Hz 档使用）；界面只按 10 Hz 推状态，静止时值不变就不发。
+IMU 设备 1000 Hz、ROS 话题 200 Hz、界面显示 20 Hz，三档互不影响；界面显示降频不会拖慢采集。
 
 ## 文件
 
 - index.html：页面骨架
 - css/app.css：深色主题、分栏、折叠、曲线控件
-- js/core.js：配置、电机模型（V3/V4 换算）、虚拟总线、急停
-- js/ui.js：布局、左栏、选中设备面板、曲线、日志
+- js/core.js：配置、电机模型（V3/V4 换算）、真机 SSE 接收、虚拟总线、急停
+- js/ui.js：布局、左栏、选中设备面板、曲线、录制、日志
+- js/scene.js：场景树（joint/link/sensor）
+- js/mesh.js：STL/OBJ 导入与几何
+- js/view3d.js：three.js 三维视图与拾取
+- js/input.js / js/inputui.js：键鼠/手柄输入与映射面板
 - js/app.js：启动装配
-- vendor/three.min.js：three.js r152（离线单文件，P3 用；来源 unpkg，未改动）
+- vendor/three.min.js：three.js r152（离线单文件；来源 unpkg，未改动）
+- ../real_bridge.py：Jetson TCP 8888 → 浏览器 SSE 的遥测桥（只读；加 --allow-commands 才接受 /cmd）
