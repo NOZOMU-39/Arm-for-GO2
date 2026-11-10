@@ -19,7 +19,7 @@
 
 - 「速率与预算」栏按真机/虚拟拆开：真机只列 Jetson 实际配置（轮询 20 ms/轮、约 550 帧/秒、IMU 采集 1000 Hz/路、IMU 传输 50 Hz/路、IMU 显示间隔、界面刷新间隔、数据年龄），虚拟参数单独标注。两个间隔改用毫秒，最少 50 ms；真机顶栏不再显示「24 帧/秒」。
 - 修键鼠点动延迟和偶发无响应：界面命令改成串行队列，Windows 桥改常驻命令连接，网关整帧发送加锁，controller 串行处理关节命令。实测 #4 手腕 2°/s 走 0.8 s，走了 1.48°；键盘 E 按住 300 ms 走 1.52°，松手后没有明显多余行程；#1/#2/#3 各 1° 小点动都响应。
-- 输入映射同步服务和 Jetson 手柄节点做成 systemd 服务；接收器插 Jetson 时改键位会自动落盘到 ~/.config/armgo2/input-map.json。当前 Jetson 没有插接收器（没有 /dev/input/js0），手柄实测等插上后再做。
+- 输入映射同步服务和 Jetson 手柄节点做成 systemd 服务；接收器插 Jetson 时改键位会自动落盘到 ~/.config/armgo2/input-map.json。手柄 Jetson 路径已实测：Flydigi Dune Fox 插上后 /dev/input/js0 打开，左摇杆左右切换选中电机，界面选中和日志同步；选中 #4 后左摇杆向上短推，#4 从 -2.98° 到 -0.05°（+2.93°），err=0，测完已回只读。Windows 手柄路径待测。
 - #2 大臂Pitch 当前约 93.5°；此前 94.13° 触发上限锁存（error=2），已反向点动退回。#3 小臂Pitch 约 -169.5°，向下只剩约 1.9°。
 - 默认仍是只读：arm_controller read_only=true、real_bridge 不带 --allow-commands。需要实机运动测试时才临时开 controller 的 read_only:=false、allow_joint_cmd:=true，并给桥加 --allow-commands；手放急停旁。
 

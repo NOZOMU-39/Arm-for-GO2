@@ -18,9 +18,10 @@
 
 - **controller**：`arm_controller/controller_node.py` 的 `/arm/joint_cmd` 订阅挂 `MutuallyExclusiveCallbackGroup`，stop/jog 串行，避免 MultiThreadedExecutor 乱序。
 - **gateway**：`tcp_gateway/gateway_node.py` 的 `_send_lock` + `_send(conn,data)` 原子整帧发送；同一客户端连接会被遥测线程和命令线程同时 `sendall`，不加锁会帧交错（表现为 ACK 慢/命令丢）。
-- **手柄/映射服务**：`gamepad.service`（`/home/nvidia/gamepad/gamepad_node.py`，等 `/dev/input/js0`）与 `input-map-sync.service`（8899，`/home/nvidia/gamepad/input_map_sync/server.py`）已 enable+start；源码在 `Jetson_Orin_NX/tools/gamepad/`、`tools/input_map_sync/`，unit 在 `deploy/`。**`gamepad.service` 不能加 `Wants=arm-telemetry.service`**：手动 motion 栈运行时启动手柄会把只读栈一起拉起，两个 controller/can_bridge 抢 `/dev/pcanusb32`，gateway 抢 8888；现在只保留 `After`。
+- **手柄/映射服务**：`gamepad.service`（`/home/nvidia/gamepad/gamepad_node.py`，`/dev/input/js0` 已打开，Flydigi Dune Fox）与 `input-map-sync.service`（8899，`/home/nvidia/gamepad/input_map_sync/server.py`）已 enable+start；源码在 `Jetson_Orin_NX/tools/gamepad/`、`tools/input_map_sync/`，unit 在 `deploy/`。**`gamepad.service` 不能加 `Wants=arm-telemetry.service`**：手动 motion 栈运行时启动手柄会把只读栈一起拉起，两个 controller/can_bridge 抢 `/dev/pcanusb32`，gateway 抢 8888；现在只保留 `After`。
 - **Windows 桥**：`real_bridge.py` 用常驻命令连接（`_cmd_sock/_cmd_reader/_cmd_connect`），`send_joint_cmd` 写入即返回，不等 ACK；ACK 只用于错误日志，执行结果看 `/arm/cmd_result`。
 - **实测**（2026-11-11，用户批准、手放急停）：#4 手腕 2°/s×0.8 s，-7.81°→-6.33°；键盘 E 300 ms（5°/s）走 1.52°；#1 +1°、#2 反向 -1°（94.12→93.52，error=2 锁存）、#3 +1°，均 queue 0。短连接改常驻后停止命令典型 6–13 ms（原 20–100 ms）。
+- **Jetson 手柄实测（2026-11-11）**：Flydigi Dune Fox 插 Jetson，`/dev/input/js0` 打开；左摇杆左右切换 #2→#3→#4，界面选中与日志同步（`/arm/gamepad_event`/`gamepad_raw` 链路正常）；选中 #4 后左摇杆向上短推，-2.98°→-0.05°（+2.93°，用户推得略长），err=0；测后回只读。Windows 手柄路径待测。
 - **当前默认**：`arm-telemetry` 只读；实机测试需停它、起手动 motion（`read_only:=false allow_joint_cmd:=true`）并给桥加 `--allow-commands`，测完回只读，检查 8888/pcan 没有双栈。
 
 ## 快速接入
