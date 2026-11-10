@@ -10,7 +10,7 @@
 - **机械臂**：`arm_controller read_only=false allow_joint_cmd=true`；`gamepad.service` 已运行，`/dev/input/js0` 已打开（Flydigi Dune Fox）；机械臂可动，操作时手放急停旁。
 - **Jetson 当前栈**：`arm-telemetry.service` 已 stop；tmux `ops:motion` 手动栈运行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 200 Hz + status 5 Hz）、`gamepad.service`、`input-map-sync.service`（8899）常驻。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。Jetson 重启后 systemd 仍会拉起只读 `arm-telemetry`；需要运动时按上面的手动栈覆盖。`can0` 不存在；旧 `arm-stack.service` 已 disable。
 - **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。测完是否回只读由用户决定；本会话按用户要求保持 motion-enabled。
-- **四台电机**：1 基座云台Yaw（约 0.42°）、2 大臂Pitch（约 94.01°，error=2 为上限锁存；已进入 demo 限幅报警，需反向回限幅内）、3 小臂Pitch（约 -167.99°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -5.30°）。部分「无响应」还要看方向；#2 上限 94°。
+- **四台电机**：1 基座云台Yaw（约 0.42°）、2 大臂Pitch（约 94.01°，error=2 为上限锁存；已进入 demo 限幅报警，需反向回限幅内）、3 小臂Pitch（约 -167.99°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 21.34°，本轮平滑度探针后停在正方向安全区）。部分「无响应」还要看方向；#2 上限 94°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
 - **最近提交**：`982f04c`（限位落盘 + 手柄点动 10 Hz + 状态回传 30 Hz）、`c0c6e0c`（文档）；此前 `f5db4ee`（上电位置核对 + 手柄松手阈值纠正）、`b7862b8`（速率栏 + 键鼠点动链路）。
 
