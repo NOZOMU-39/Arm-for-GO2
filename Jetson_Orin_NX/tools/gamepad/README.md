@@ -47,6 +47,7 @@ joystick 布局。
 
 操作事件（切换电机、点动起停、急停、失能、回默认位置）发布到 `/arm/gamepad_event`；
 `tcp_gateway` 把它并进 0x06 遥测，Windows 桥 SSE 转发，demo 日志区显示「手柄：…」。
+`select` / `jog` 事件带 `motor_id`，界面会同步切换右侧「选中设备」，与键盘切换一致。
 
 ## 映射同步服务
 

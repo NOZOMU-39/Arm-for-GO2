@@ -250,7 +250,7 @@ class GamepadNode(Node):
             self.selected = ids[0]
         i = (ids.index(self.selected) + step) % len(ids)
         self.selected = ids[i]
-        self._event("切换电机 #%d（%d/%d）" % (self.selected, i + 1, len(ids)), motor_id=self.selected)
+        self._event("切换电机 #%d（%d/%d）" % (self.selected, i + 1, len(ids)), motor_id=self.selected, action="select")
         print("[info] 当前电机 #%d（%d/%d）" % (self.selected, i + 1, len(ids)), flush=True)
 
     def _edge_action(self, action, now):
@@ -312,7 +312,7 @@ class GamepadNode(Node):
         if self.estop or wanted == 0 or self.selected is None:
             if self.jog_dir:
                 self._publish(self.jog_id, 3)
-                self._event("点动停止 #%s" % self.jog_id, motor_id=self.jog_id)
+                self._event("点动停止 #%s" % self.jog_id, motor_id=self.jog_id, action="jog_stop")
                 print("[info] 点动停止 #%s" % self.jog_id, flush=True)
                 self.jog_dir = 0
                 self.jog_id = None
@@ -323,7 +323,7 @@ class GamepadNode(Node):
             self.jog_dir = wanted
             self.jog_id = self.selected
             self.jog_last = 0.0
-            self._event("点动 #%d %s" % (self.jog_id, "正转" if wanted > 0 else "反转"), motor_id=self.jog_id)
+            self._event("点动 #%d %s" % (self.jog_id, "正转" if wanted > 0 else "反转"), motor_id=self.jog_id, action="jog")
         if now - self.jog_last >= 0.1:
             self.jog_last = now
             base = 5.0
