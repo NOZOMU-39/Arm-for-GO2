@@ -26,7 +26,8 @@ def _stack(context):
         actions += [
             LogInfo(msg="遥测模式: can_bridge + arm_controller + tcp_gateway(只读, "
                      "丢弃一切 CAN 发送) —— Windows 界面可连, 只能看不能动"),
-            ExecuteProcess(cmd=["controller_node"], name="arm_controller", output="screen"),
+            ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", "read_only:=true"],
+                           name="arm_controller", output="screen"),
             ExecuteProcess(cmd=["tcp_gateway", "--ros-args", "-p", "allow_can_send:=false"],
                            name="tcp_gateway", output="screen"),
         ]

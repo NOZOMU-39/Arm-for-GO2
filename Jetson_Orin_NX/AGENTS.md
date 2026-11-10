@@ -7,7 +7,7 @@
 ## 系统部署件（2026-09-06 安装，源码归档 `Jetson_Orin_NX\deploy\`，勿忘勿乱改）
 
 - **arm-stack.service**（/etc/systemd/system，开机自启）：界面主模式控制栈（can_bridge+tcp_gateway），等 can0 容错（缺失安静等待不崩）。运维：`systemctl restart arm-stack`、`journalctl -u arm-stack -n 50`；自主任模式先 `systemctl stop arm-stack` 再手动 launch controller:=true
-- **遥测模式（2026-11-10，P6.1 只读）**：`systemctl stop arm-stack` 后 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true` → can_bridge + arm_controller（总线主）+ tcp_gateway（`allow_can_send=false`，丢弃一切 CAN 发送）。界面侧经 Windows 的 `机械臂操作交互界面/real_bridge.py` 订阅 0x06 遥测帧（SSE，127.0.0.1:8899），只读看图；**此时界面绝不能再用旧轮询通道连**（会双主）。测完 `systemctl start arm-stack` 还原。
+- **遥测模式（2026-11-10，P6.1 只读）**：`systemctl stop arm-stack` 后 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true` → can_bridge + arm_controller（总线主）+ tcp_gateway（`allow_can_send=false`，丢弃一切 CAN 发送；controller 以 `read_only:=true` 只发 9A/9C/92 查询帧，不发 0x81、拒绝任何 JointCmd）。界面侧经 Windows 的 `机械臂操作交互界面/real_bridge.py` 订阅 0x06 遥测帧（SSE，127.0.0.1:8899），只读看图；**此时界面绝不能再用旧轮询通道连**（会双主）。测完 `systemctl start arm-stack` 还原。
 - **arm-ip**（/usr/local/bin）：查 Jetson 当前 IP+栈状态（野外第一步）；界面连哪个 IP 以它为准（DHCP 会变）
 - **arm-net-watch**（用户自启服务）：网络三档策略哨兵——有线优先（NM 默认）/没线连 NOZOMU 热点（autoconnect）/双无桌面提醒。状态文件 /tmp/claude/net_state
 - 网络策略文档与安装脚本：`deploy\README.md` + `deploy\install.sh`（换机/重刷一键恢复）

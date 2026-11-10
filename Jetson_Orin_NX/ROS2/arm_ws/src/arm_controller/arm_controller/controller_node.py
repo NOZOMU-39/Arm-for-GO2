@@ -49,6 +49,12 @@ STATE_HZ = 10.0
 STATUS_HZ = 1.0
 
 
+def _num_key(x) -> float | None:
+    """发布去重键: NaN != NaN 会让离线电机每秒重复发布, 统一转 None。"""
+    x = float(x)
+    return None if x != x else x
+
+
 def _frame_interval(period_ms: float, n_motors: int, n_cmds: int = len(POLL_CMDS)) -> float:
     """帧间隔(ms) = 周期 × 0.8 ÷ 每轮帧数, 下限 5ms。
     推导(2026-09-05): 无线时代固定 60ms 是防 ESP32 TCP 突发, 本地 CAN 实测单机 5ms 全通、
@@ -67,6 +73,9 @@ class ArmControllerNode(Node):
                                "~/ROS2/arm_ws/config/registry.json")
         self.declare_parameter("poll_interval_ms", 500)
         self.declare_parameter("poll_enable", True)
+        # 只读模式: true 时只发查询帧(9A/9C/92), 不发 0x81 停止、不放行任何 JointCmd
+        self.declare_parameter("read_only", False)
+        self._read_only = bool(self.get_parameter("read_only").value)
 
         reg_path = Path(self.get_parameter("registry_file").value).expanduser()
         self._reg_path = reg_path
@@ -102,6 +111,9 @@ class ArmControllerNode(Node):
 
         self.pub_state = self.create_publisher(MotorState, "/arm/motor_states", Q())
         self.pub_status = self.create_publisher(ArmStatus, "/arm/status", Q())
+        # 状态变化才发布: 只在轮询拿到新样本时推遥测, 同一值不按 10 Hz 重复刷(保真); 1 s 兜底心跳判在线
+        self._last_pub = {}
+        self._last_pub_ts = {}
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
         self.sub_cmd = self.create_subscription(JointCmd, "/arm/joint_cmd", self._on_joint_cmd, Q())
         self.pub_tx = self.create_publisher(CanFrame, "/arm/can/tx", Q())
@@ -166,6 +178,11 @@ class ArmControllerNode(Node):
         now = time.time()
         first = update_from_parse(m, self.views[n], pr, self.tracks, now)
         if first:
+            # 越限新触发: 只读模式只报警不发 0x81(用户要求绝不写电机)
+            if self._read_only:
+                self._last_alarm = f"#{m['name']} 反馈{first}越限(只读模式, 未发停止帧)"
+                self.get_logger().warn(self._last_alarm)
+                return
             # 越限新触发: 先发 0x81 停止保持, 再报警(先停后报; 持续越限不重复触发)
             self._send(m["id"], bytes([0x81, 0, 0, 0, 0, 0, 0, 0]))
             self._last_alarm = f"#{m['name']} 反馈{first}越限, 已发 0x81 停止保持"
@@ -176,6 +193,9 @@ class ArmControllerNode(Node):
 
     # ---------------- JointCmd 命令通道(第 5 步: 意图→限幅校验→帧) ----------------
     def _on_joint_cmd(self, msg: JointCmd):
+        if self._read_only:
+            self.get_logger().warn(f"只读模式: 拒绝 JointCmd #{msg.motor_id} kind={msg.kind}")
+            return
         m = self._motor(int(msg.motor_id))
         if m is None:
             self.get_logger().warn(f"JointCmd 拒绝: #{msg.motor_id} 不在注册表")
@@ -214,6 +234,14 @@ class ArmControllerNode(Node):
                 st.error = 1                      # 本台通信超时
             elif v.alarm["ang"] or v.alarm["spd"] or v.alarm["iq"]:
                 st.error = 2                      # 越限报警
+            key = (bool(st.online), _num_key(st.deg), _num_key(st.vel_dps), _num_key(st.current_a),
+                   int(st.angle_src), int(st.error))
+            prev = self._last_pub.get(m["id"])
+            last_ts = self._last_pub_ts.get(m["id"], 0.0)
+            if prev == key and (now - last_ts) < 1.0:
+                continue                          # 值没变且未到兜底心跳
+            self._last_pub[m["id"]] = key
+            self._last_pub_ts[m["id"]] = now
             self.pub_state.publish(st)
 
     def _publish_status(self):
