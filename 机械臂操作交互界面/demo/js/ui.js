@@ -1769,7 +1769,7 @@
     if (msg) msg.textContent = (d.text || d.detail || "限幅越限") +
       "\n\n请选择恢复方式：\n· 🛑 失能本台：该电机失去输出力，关节可能因重力下落\n· 🏠 回默认位置：按末端→基座依次回默认位置；未设默认位置的电机停止保持\n· 关闭：保持停止与越限锁定（回到限幅内自动解锁）";
     if (mask) mask.classList.remove("hidden");
-    UI.showLimitBanner(d.text || ("⛔ 限幅越限：" + (d.name || "")) , true);
+    UI.showLimitBanner(d.text || ("⛔ 限幅越限：" + (d.name || "")), false);
     UI.syncAlarmBadge();
   };
   UI.closeLimitModal = function () {
