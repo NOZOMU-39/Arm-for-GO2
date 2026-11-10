@@ -1145,17 +1145,15 @@
     if (UI.tab === "标定") {
       var now = m.angle();
       var x = U.el("input"); x.type = "number"; x.value = "0"; x.step = "0.5";
-      var z0 = U.el("button", "primary", "把当前位置设为零点");
-      z0.onclick = function () { mock.setZero(m.id, 0); UI.renderContext(); };
-      var zx = U.el("button", "ghost", "把当前位置设为上面的角度");
-      zx.onclick = function () { mock.setZero(m.id, parseFloat(x.value)); UI.renderContext(); };
+      x.placeholder = "0";
+      var z = U.el("button", "primary", "设为该角度");
+      z.onclick = function () { mock.setZero(m.id, parseFloat(x.value)); UI.renderContext(); };
       var c3 = U.el("div", "card");
-      c3.appendChild(U.el("h4", null, "标定（定义当前位置对应的角度）"));
-      c3.appendChild(U.el("div", "hint", "两种标定都改同一个东西（V3 的 E0 / V4 的 E4），区别只在把当前位置定义成多少度："));
+      c3.appendChild(U.el("h4", null, "标定（把当前位置定义为所填角度）"));
       c3.appendChild(row("当前读数 °", (function () { var d = U.el("div", "v", U.fmt(now, 2) + "°"); return d; })()));
-      c3.appendChild(row("自定义角度 °", x));
-      var b3 = U.el("div", "btnrow"); b3.appendChild(z0); b3.appendChild(zx); c3.appendChild(b3);
-      c3.appendChild(U.el("div", "hint", "清零：把此刻读数定为 0°（此后所有角度都以这里为基准）。偏移：把此刻读数定为输入的角度（例如装反了要补 180°，或对齐机械基准）。"));
+      c3.appendChild(row("设为角度 °", x));
+      var b3 = U.el("div", "btnrow"); b3.appendChild(z); c3.appendChild(b3);
+      c3.appendChild(U.el("div", "hint", "填 0 就是设零；填其它角度就是偏移标定。会改写该电机的零位参数（V3 的 E0 / V4 的 E4）。"));
       host.appendChild(c3);
       var c4 = U.el("div", "card");
       c4.appendChild(U.el("h4", null, "整机位置快照（顶栏三个按钮记录）"));
