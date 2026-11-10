@@ -49,6 +49,29 @@
   }
   function actionById(id) { return actions().filter(function (a) { return a.id === id; })[0]; }
 
+  /* ---------- 触发方式（单击 / 双击 / 长按） ---------- */
+  var EDGE_ACTIONS = ["nextMotor", "prevMotor", "estopToggle", "stopDisable", "goDefault"];
+  function isEdgeAction(id) { return EDGE_ACTIONS.indexOf(id) >= 0; }
+  function defaultTriggers() { return { nextMotor: "click", prevMotor: "click", estopToggle: "double", stopDisable: "double", goDefault: "click" }; }
+  function ensureTriggers() {
+    var c = cfg(), def = defaultTriggers();
+    if (!c.triggers) c.triggers = def;
+    EDGE_ACTIONS.forEach(function (a) { if (!c.triggers[a]) c.triggers[a] = def[a]; });
+    return c.triggers;
+  }
+  function triggerOf(id) { if (!isEdgeAction(id)) return "hold"; return ensureTriggers()[id] || "click"; }
+  function triggerLabel(v) { return v === "double" ? "双击" : v === "hold" ? "长按" : "单击"; }
+  function setTrigger(id, v) {
+    if (!isEdgeAction(id)) return false;
+    if (v !== "click" && v !== "double" && v !== "hold") v = "click";
+    ensureTriggers()[id] = v;
+    store.save(); schedulePush();
+    bus.emit("input-changed", { trigger: id });
+    var a = actionById(id);
+    log.info("触发方式：" + (a ? a.label : id) + " → " + triggerLabel(v));
+    return true;
+  }
+
   /* ---------- 默认映射 ---------- */
   function defaultMap() {
     return {
@@ -70,12 +93,16 @@
 
   function ensureMap() {
     var c = cfg();
-    var bad = !c.map || !c.map.keyboard || !c.map.gamepad || !c.map.mouse;
-    /* 旧版按电机逐条绑定的映射（键名 jog:1:+）不再适用：换电机 + 正反通用动作 */
-    if (!bad && !c.map.keyboard["jog:+"]) bad = true;
-    /* 语义变过：旧版急停/解除/全停 → 现在合并成双击切换；见到旧键名就换新默认表 */
-    if (!bad && (!c.map.keyboard.estopToggle || c.map.keyboard.estop || c.map.keyboard.stopAll || !c.map.keyboard.goDefault)) bad = true;
-    if (bad) { c.map = defaultMap(); store.save(); }
+    var broken = !c.map || !c.map.keyboard || !c.map.gamepad || !c.map.mouse || !c.map.keyboard["jog:+"];
+    if (broken) {
+      c.map = defaultMap(); c.mapVersion = 2; store.save();
+    } else if (c.mapVersion !== 2) {
+      /* 只迁移一次：旧版按电机逐条绑定、急停/解除/全停三个动作合并成双击切换 */
+      var k = c.map.keyboard;
+      if (k.estop || k.estopReset || k.stopAll || !k.estopToggle || !k.goDefault) c.map = defaultMap();
+      c.mapVersion = 2; store.save();
+    }
+    ensureTriggers();
     return c.map;
   }
   if (APP.store && APP.store.cfg) ensureMap();   /* 脚本先于 store 装载时先跳过，init 时还会补 */
@@ -101,7 +128,7 @@
     else glyph = b.dir < 0 ? "−" : "+";
     return padAxisName(b.index) + glyph;
   }
-  function mouseLabel(b) { return b == null ? "未绑定" : ("鼠标 " + ({ 1: "中键", 3: "侧键 1", 4: "侧键 2" }[b] || ("按钮" + b))); }
+  function mouseLabel(b) { return b == null ? "未绑定" : ({ 1: "中键", 3: "侧键1", 4: "侧键2" }[b] || ("鼠标" + b)); }
   function bindingText(actionId) {
     var m = ensureMap(), out = [];
     if (m.keyboard[actionId]) out.push({ dev: "keyboard", text: keyLabel(m.keyboard[actionId]) });
@@ -146,7 +173,7 @@
   function startCapture(actionId, device) {
     capturing = { actionId: actionId, device: device };
     bus.emit("input-capture", capturing);
-    var tip = device === "keyboard" ? "按键（Esc 取消）" : device === "gamepad" ? "手柄按钮，或推一下摇杆" : "鼠标中键 / 侧键";
+    var tip = device === "gamepad" ? "手柄按钮，或推一下摇杆" : "键盘按键，或鼠标中键 / 侧键（Esc 取消）";
     log.info("请按下要绑定的" + tip);
   }
   function cancelCapture() {
@@ -163,7 +190,7 @@
     return tag === "input" || tag === "textarea" || tag === "select" || t.isContentEditable;
   }
   window.addEventListener("keydown", function (e) {
-    if (capturing && capturing.device === "keyboard") {
+    if (capturing && (capturing.device === "keyboard" || capturing.device === "kb")) {
       e.preventDefault();
       if (e.code === "Escape") { cancelCapture(); return; }
       bind(capturing.actionId, "keyboard", e.code);
@@ -175,12 +202,15 @@
     if (e.code === "Space") e.preventDefault();
     if (!e.repeat) edgeFromInput("keyboard", e.code);
   }, true);
-  window.addEventListener("keyup", function (e) { delete pressedKeys[e.code]; }, true);
+  window.addEventListener("keyup", function (e) {
+    delete pressedKeys[e.code];
+    actionsForInput("keyboard", e.code).forEach(function (a) { releaseAction(a, "keyboard"); });
+  }, true);
   window.addEventListener("blur", function () { pressedKeys = {}; pressedMouse = {}; });
 
   /* ---------- 鼠标（只收中键/侧键，左右键留给三维操作） ---------- */
   window.addEventListener("mousedown", function (e) {
-    if (capturing && capturing.device === "mouse") {
+    if (capturing && (capturing.device === "mouse" || capturing.device === "kb")) {
       if (e.button === 0 || e.button === 2) { log.warn("左键/右键留给三维操作，请用中键或侧键"); return; }
       e.preventDefault();
       bind(capturing.actionId, "mouse", e.button);
@@ -189,7 +219,10 @@
     }
     if (e.button === 1 || e.button === 3 || e.button === 4) { pressedMouse[e.button] = true; edgeFromInput("mouse", e.button); }
   }, true);
-  window.addEventListener("mouseup", function (e) { delete pressedMouse[e.button]; }, true);
+  window.addEventListener("mouseup", function (e) {
+    delete pressedMouse[e.button];
+    actionsForInput("mouse", e.button).forEach(function (a) { releaseAction(a, "mouse"); });
+  }, true);
 
   /* ---------- 手柄 ---------- */
   function pollPad() {
@@ -264,14 +297,26 @@
     });
     return out;
   }
+  var holdTimers = {};
+  var HOLD_MS = 2000;
   function pressAction(a, dev) {
-    if (a === "estopToggle" || a === "stopDisable") {
+    if (!isEdgeAction(a)) { fireEdge(a); return; }
+    var trig = triggerOf(a);
+    if (trig === "double") {
       var key = dev + ":" + a, now = performance.now();
       if (lastPress[key] && now - lastPress[key] <= 420) { lastPress[key] = 0; fireEdge(a); }
       else lastPress[key] = now;
+    } else if (trig === "hold") {
+      var hk = dev + ":" + a;
+      if (holdTimers[hk]) return;
+      holdTimers[hk] = setTimeout(function () { delete holdTimers[hk]; fireEdge(a); }, HOLD_MS);
     } else {
       fireEdge(a);
     }
+  }
+  function releaseAction(a, dev) {
+    var hk = dev + ":" + a;
+    if (holdTimers[hk]) { clearTimeout(holdTimers[hk]); delete holdTimers[hk]; }
   }
   function edgeFromInput(dev, value) {
     actionsForInput(dev, value).forEach(function (a) { pressAction(a, dev); });
@@ -281,10 +326,10 @@
     if (a === "estopToggle") {
       var on = !mock.estop;
       mock.setEstop(on);
-      log.warn(on ? "紧急停止（保持）：输入映射双击触发" : "解除停止：输入映射双击解除");
+      log.warn(on ? "紧急停止（保持）：输入映射触发" : "解除停止：输入映射解除");
     } else if (a === "stopDisable") {
       mock.motors.forEach(function (m) { mock.disable(m.id); });
-      log.warn("停止（失能）：输入映射双击触发，全部电机已失能");
+      log.warn("停止（失能）：输入映射触发，全部电机已失能");
     } else if (a === "goDefault") {
       mock.goDefaultAllSeq(200);
     } else if (a === "nextMotor") cycleMotor(1);
@@ -304,7 +349,7 @@
     ["nextMotor", "prevMotor", "goDefault", "estopToggle", "stopDisable"].forEach(function (a) {
       if (!padMap[a]) return;
       if (act[a] && !edgeSeen[a]) { edgeSeen[a] = true; pressAction(a, "gamepad"); }
-      if (!act[a] && edgeSeen[a]) delete edgeSeen[a];
+      if (!act[a] && edgeSeen[a]) { delete edgeSeen[a]; releaseAction(a, "gamepad"); }
     });
     activeSet = act;
     applyJog(act, dt);
@@ -435,6 +480,7 @@
       gamepad: { enabled: c.gamepad.enabled !== false, deadzone: c.gamepad.deadzone },
       keyboard: { enabled: c.keyboard.enabled !== false },
       mouse: { enabled: c.mouse.enabled !== false },
+      triggers: JSON.parse(JSON.stringify(ensureTriggers())),
       map: ensureMap()
     };
   }
@@ -461,6 +507,7 @@
       if (data.mouse) c.mouse.enabled = data.mouse.enabled !== false;
       c.map = data.map;
       ensureMap();
+      if (data.triggers) { var tg = ensureTriggers(); EDGE_ACTIONS.forEach(function (a) { if (data.triggers[a]) tg[a] = data.triggers[a]; }); }
       store.save();
       schedulePush();
       bus.emit("input-changed", { imported: true });
@@ -483,6 +530,11 @@
     startCapture: startCapture,
     cancelCapture: cancelCapture,
     captureInfo: function () { return capturing; },
+    triggerOf: triggerOf,
+    setTrigger: setTrigger,
+    triggerLabel: triggerLabel,
+    edgeActions: function () { return EDGE_ACTIONS.slice(); },
+    defaultTriggers: defaultTriggers,
     keyLabel: keyLabel,
     padLabel: padLabel,
     mouseLabel: mouseLabel,

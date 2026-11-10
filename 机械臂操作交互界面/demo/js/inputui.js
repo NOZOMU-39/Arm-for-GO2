@@ -5,18 +5,32 @@
   "use strict";
   var U = APP.util, store = APP.store, log = APP.log, bus = APP.bus;
 
-  function devices() { return [{ id: "keyboard", name: "键盘" }, { id: "gamepad", name: "手柄" }, { id: "mouse", name: "鼠标" }]; }
+  /* 键盘与鼠标合成一列「键鼠」；手柄一列；第三列是触发方式 */
+  function devices() { return [{ id: "kb", name: "键鼠" }, { id: "gamepad", name: "手柄" }]; }
   function labelOf(dev, actionId) {
     var IN = APP.input, m = IN.ensureMap();
-    if (dev === "keyboard") return IN.keyLabel(m.keyboard[actionId]);
     if (dev === "gamepad") return IN.padLabel(m.gamepad[actionId]);
-    return IN.mouseLabel(m.mouse[actionId]);
+    if (m.keyboard[actionId]) return IN.keyLabel(m.keyboard[actionId]);
+    if (m.mouse[actionId] != null) return IN.mouseLabel(m.mouse[actionId]);
+    return "未绑定";
   }
   function hasBind(dev, actionId) {
     var m = APP.input.ensureMap();
-    if (dev === "keyboard") return !!m.keyboard[actionId];
     if (dev === "gamepad") return !!m.gamepad[actionId];
-    return m.mouse[actionId] != null;
+    return !!m.keyboard[actionId] || m.mouse[actionId] != null;
+  }
+
+  function triggerCell(a) {
+    var IN = APP.input;
+    if (IN.edgeActions().indexOf(a.id) < 0) return U.el("span", "inp-trig-fixed", "按住");
+    var sel = U.el("select", "inp-trig");
+    [["click", "单击"], ["double", "双击"], ["hold", "长按"]].forEach(function (o) {
+      var op = U.el("option", null, o[1]); op.value = o[0]; sel.appendChild(op);
+    });
+    sel.value = IN.triggerOf(a.id);
+    sel.title = "这个功能要按几下 / 按多久触发；长按约 2 秒";
+    sel.onchange = function () { IN.setTrigger(a.id, sel.value); };
+    return sel;
   }
 
   function panel() {
@@ -25,9 +39,18 @@
     var head = U.el("div", "inp-tabs");
     devices().forEach(function (d) {
       var lab = U.el("label", "inp-chip" + ((ci[d.id] && ci[d.id].enabled !== false) ? " on" : ""));
-      var cb = U.el("input"); cb.type = "checkbox"; cb.checked = !(ci[d.id] && ci[d.id].enabled === false);
+      var cb = U.el("input"); cb.type = "checkbox";
+      var devOn = d.id === "kb"
+        ? (!(ci.keyboard && ci.keyboard.enabled === false) || !(ci.mouse && ci.mouse.enabled === false))
+        : !(ci[d.id] && ci[d.id].enabled === false);
+      cb.checked = devOn;
       cb.onchange = function () {
-        ci[d.id] = ci[d.id] || {}; ci[d.id].enabled = cb.checked;
+        if (d.id === "kb") {
+          ci.keyboard = ci.keyboard || {}; ci.keyboard.enabled = cb.checked;
+          ci.mouse = ci.mouse || {}; ci.mouse.enabled = cb.checked;
+        } else {
+          ci[d.id] = ci[d.id] || {}; ci[d.id].enabled = cb.checked;
+        }
         lab.classList.toggle("on", cb.checked);
         store.save();
         log.info("输入设备 " + d.name + "：" + (cb.checked ? "启用" : "停用"));
@@ -44,6 +67,7 @@
     var hdr = U.el("div", "inp-hrow");
     hdr.appendChild(U.el("div", "inp-hact", "动作"));
     devices().forEach(function (d) { hdr.appendChild(U.el("div", "inp-hcell", d.name)); });
+    hdr.appendChild(U.el("div", "inp-hcell", "触发方式"));
     grid.appendChild(hdr);
 
     var cells = [];
@@ -57,12 +81,13 @@
         devices().forEach(function (d) {
           var btn = U.el("button", "kcap" + (hasBind(d.id, a.id) ? "" : " empty"));
           btn.textContent = hasBind(d.id, a.id) ? labelOf(d.id, a.id) : "未绑定";
-          btn.title = "左键重新绑定，右键清除";
+          btn.title = "左键重新绑定（键盘按键或鼠标中键/侧键），右键清除";
           btn.onclick = function () { IN.startCapture(a.id, d.id); markCapture(a.id, d.id); };
           btn.oncontextmenu = function (ev) { ev.preventDefault(); IN.unbind(a.id, d.id); };
           row.appendChild(btn);
           cells.push({ btn: btn, dev: d.id, action: a.id });
         });
+        row.appendChild(triggerCell(a));
         grid.appendChild(row);
     });
     left.appendChild(grid);
@@ -94,11 +119,13 @@
       var msgs = [];
       devices().forEach(function (d) {
         if (d.id === "gamepad") return;
-        var map = m[d.id] || {}, seen = {};
-        Object.keys(map).forEach(function (a) {
-          var k = String(d.id === "keyboard" ? map[a] : map[a]);
-          if (d.id === "gamepad") k = JSON.stringify(map[a]);
-          (seen[k] = seen[k] || []).push(a);
+        var seen = {};
+        [["keyboard", m.keyboard], ["mouse", m.mouse]].forEach(function (pair) {
+          var map = pair[1] || {};
+          Object.keys(map).forEach(function (a) {
+            var k = "mouse:" + map[a];
+            (seen[k] = seen[k] || []).push(a);
+          });
         });
         Object.keys(seen).forEach(function (k) {
           if (seen[k].length < 2) return;
