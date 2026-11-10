@@ -19,6 +19,7 @@
   EventSource("http://127.0.0.1:8899/events")  # 遥测
   POST http://127.0.0.1:8899/cmd              # {"motor_id":1,"kind":1,"deg":10,"spd_dps":20}
   -> 网关 0x08 ACK: {"ok":true,"error":"","motor_id":1}（只表示网关已转，不代表已执行）
+  命令短连接可能先收到网关的 CAN 推送帧；send_joint_cmd 会跳过非 0x08，直到 ACK。
 
 依赖：仅标准库（http.server / socket / queue / threading）。
 """
@@ -164,22 +165,30 @@ class Hub:
         with socket.create_connection((self.jetson, self.port), timeout=3) as s:
             s.settimeout(2)
             s.sendall(struct.pack(">H", len(body)) + body)
-            head = recv_exact(s, 2)
-            if head is None:
-                raise OSError("网关未返回 ACK")
-            total = struct.unpack(">H", head)[0]
-            if total == 0 or total > MAX_FRAME:
-                raise OSError(f"ACK 帧长异常 {total}")
-            ack = recv_exact(s, total)
-            if ack is None or not ack or ack[0] != FRAME_CMD_ACK:
-                raise OSError("网关 ACK 类型异常")
-            try:
-                res = json.loads(ack[1:].decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise OSError("网关 ACK 解析失败") from exc
-            if not isinstance(res, dict):
-                raise OSError("网关 ACK 不是对象")
-            return res
+            deadline = time.monotonic() + 2.0
+            # 命令短连接在 _tcp_clients 里也会收到网关的 CAN 推送帧；跳过它们，直到 0x08。
+            for _ in range(32):
+                if time.monotonic() > deadline:
+                    break
+                head = recv_exact(s, 2)
+                if head is None:
+                    raise OSError("网关未返回 ACK")
+                total = struct.unpack(">H", head)[0]
+                if total == 0 or total > MAX_FRAME:
+                    raise OSError(f"ACK 帧长异常 {total}")
+                ack = recv_exact(s, total)
+                if ack is None or not ack:
+                    raise OSError("网关连接提前关闭")
+                if ack[0] != FRAME_CMD_ACK:
+                    continue
+                try:
+                    res = json.loads(ack[1:].decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise OSError("网关 ACK 解析失败") from exc
+                if not isinstance(res, dict):
+                    raise OSError("网关 ACK 不是对象")
+                return res
+            raise OSError("网关 ACK 超时，且未收到 0x08")
 
     def snapshot_events(self) -> list[dict]:
         with self._lock:
