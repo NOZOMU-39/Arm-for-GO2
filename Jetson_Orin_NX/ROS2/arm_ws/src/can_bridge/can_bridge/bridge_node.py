@@ -92,7 +92,8 @@ class CanBridgeNode(Node):
             msg.dlc = len(data)
             msg.data = [b for b in data] + [0] * (8 - len(data))
             self._pub_rx.publish(msg)
-            self.get_logger().info(f"RX id=0x{can_id:03X} {data.hex(' ').upper()}")
+            # 逐帧 INFO 日志在 30Hz×4 台时会把节点拖死(2026-11-10 实测); 正常只计数, 详情走 debug
+            self.get_logger().debug(f"RX id=0x{can_id:03X} {data.hex(' ').upper()}")
 
     def _close_and_retry(self):
         self._can.close()
@@ -114,7 +115,7 @@ class CanBridgeNode(Node):
         try:
             self._can.send(msg.can_id, bytes(msg.data[:msg.dlc]))
             self._tx_count += 1
-            self.get_logger().info(f"TX id=0x{msg.can_id:03X} {bytes(msg.data[:msg.dlc]).hex(' ').upper()}")
+            self.get_logger().debug(f"TX id=0x{msg.can_id:03X} {bytes(msg.data[:msg.dlc]).hex(' ').upper()}")
         except CanError as e:
             self._err_count += 1
             self.get_logger().error(f"发送失败: {e}")

@@ -45,7 +45,7 @@
   - 链路验证方法：与 Windows ZLG 分析仪双向对发 1000 帧零丢帧（Jetson cansend / candump）
   - **⚠️ 高 CAN 速率会触发 pcan 驱动 Oops（2026-11-10 实测，整机重启）**：只读自适应探针（4 台 reply-driven 流水线、约 3000 总线帧/s、约 185 Hz/台）运行约 1 分钟后内核崩溃重启；pstore `dmesg-ramoops-0` 记录 `Unable to handle kernel write to read-only memory`、`Internal error: Oops ... pc : pcan_netdev_rx+0x3b8/0x704 [pcan]`，调用链 `pcan_netdev_rx → pcan_usb_decode_msgs → pcan_usb_read_notify`。**8.20.0 仍有此缺陷；提高 CAN 速率前必须从低速率逐步长稳，30 Hz/台以上不得当长期工作点。** 30 Hz/台（约 868 帧/s）此前长稳未触发。
 - 电机协议帧：与上位机/交互界面同协议（ID=0x140+电机号，0xA4/0x92 等）——移植协议库时参考 `电机上位机开发\` 与 `机械臂操作交互界面\`
-- **只读轮询上限（2026-11-10 实测，工具 `tools\motor_poll_probe.py`）**：4 台各发 9A/9C/92，can0 1 Mbps、ERROR-ACTIVE 无总线错误。周期 100 ms（10 Hz/台）149 帧/s 零丢；50 ms（20 Hz/台）290 帧/s 零丢；33 ms（30 Hz/台）434 帧/s 零丢；20 ms（50 Hz/台）694 帧/s 丢 2.13%（仅 #3）；10 ms（100 Hz/台）1104 帧/s 丢 12.93%。**当前 4 台零丢包上限 = 30 Hz/台；再往上不仅有丢包，还会触发上条 pcan 驱动 Oops，不能当长期工作点**。回复 ID 有分叉：**V3（X8）回复与请求同 ID（0x141），V4/V43/V44 回复 0x240+id（0x242~0x244）**——统计时别只看 0x240 段，否则会把 V3 的 100% 回复误判成丢包。跑探针前必须停掉 controller/gateway/界面轮询（单主）。
+- **只读轮询上限（2026-11-10 实测，工具 `tools\motor_poll_probe.py`）**：4 台各发 9A/9C/92，can0 1 Mbps、ERROR-ACTIVE 无总线错误。周期 100 ms（10 Hz/台）149 帧/s 零丢；50 ms（20 Hz/台）290 帧/s 零丢；33 ms（30 Hz/台）434 帧/s 零丢；20 ms（50 Hz/台）694 帧/s 丢 2.13%（仅 #3）；10 ms（100 Hz/台）1104 帧/s 丢 12.93%。**当前 4 台零丢包上限 = 30 Hz/台；再往上不仅有丢包，还会触发上条 pcan 驱动 Oops，不能当长期工作点**。2026-11-10 已把 controller 默认节拍降到 30ms/2ms，实测 **31 Hz/台、约 746 帧/s、3 分钟零丢**；此前只有 18Hz 的元凶是 can_bridge 逐帧 INFO 日志（已降 debug，TX/RX 只计数）。回复 ID 有分叉：**V3（X8）回复与请求同 ID（0x141），V4/V43/V44 回复 0x240+id（0x242~0x244）**——统计时别只看 0x240 段，否则会把 V3 的 100% 回复误判成丢包。跑探针前必须停掉 controller/gateway/界面轮询（单主）。
 
 ## 工程约束（本领域）
 

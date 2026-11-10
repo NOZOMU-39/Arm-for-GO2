@@ -7,10 +7,10 @@
 模式语义(总线单主纪律):
   - 界面主模式(默认): 总线主 = Windows 界面(经 tcp_gateway); 起 can_bridge + tcp_gateway。
   - 自主任模式(controller:=true): 总线主 = arm_controller(Jetson); 防界面误连双主, 网关不起。
-  - controller 轮询周期由 launch 参数 poll_ms 指定(默认 500ms); 遥测/自主任模式共用。
-    gap_ms 是帧间隔下限(默认 5ms); 反馈优先用 poll_ms:=40 gap_ms:=2.0。
-    直发探针实测 4 台 33ms 周期零丢包(30Hz/台), 但经 controller→ROS→can_bridge 路径
-    有固定开销, 40ms 设置实跑约 18Hz/台(2026-11-10)。
+  - controller 轮询周期由 launch 参数 poll_ms 指定(默认 30ms, 2026-11-10 实测 31Hz/台零丢);
+    gap_ms 是帧间隔下限(默认 2.0ms); 反馈优先默认即 30ms/2.0ms。
+    早期 40ms 设置受 can_bridge 逐帧 INFO 日志拖累只有 18Hz; 日志降为 debug 后
+    30ms 周期实测 31Hz/台、约 746 帧/s、3 分钟零丢(2026-11-10)。
 
 ⚠️ 用 ExecuteProcess 而非 launch Node: 本栈 console_scripts 由新版 setuptools 装到
    install/*/bin/(launch Node 默认找 libexec 目录会报不存在); 命令名在 source 后的 PATH 可直跑。
@@ -28,41 +28,3 @@ def _stack(context):
     gap_ms = LaunchConfiguration("gap_ms").perform(context)
     actions = [ExecuteProcess(cmd=["can_bridge"], name="can_bridge", output="screen")]
     if tele:
-        actions += [
-            LogInfo(msg="遥测模式: can_bridge + arm_controller + tcp_gateway(只读, "
-                     "丢弃一切 CAN 发送) —— Windows 界面可连, 只能看不能动"),
-            ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", "read_only:=true",
-                               "-p", f"poll_interval_ms:={poll_ms}",
-                               "-p", f"frame_gap_min_ms:={gap_ms}"],
-                           name="arm_controller", output="screen"),
-            ExecuteProcess(cmd=["tcp_gateway", "--ros-args", "-p", "allow_can_send:=false"],
-                           name="tcp_gateway", output="screen"),
-        ]
-    elif ctrl:
-        actions += [
-            LogInfo(msg="自主任模式: can_bridge + arm_controller —— Windows 界面请勿连接(单主)"),
-            ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", f"poll_interval_ms:={poll_ms}",
-                                           "-p", f"frame_gap_min_ms:={gap_ms}"],
-                           name="arm_controller", output="screen"),
-        ]
-    else:
-        actions += [
-            LogInfo(msg="界面主模式: can_bridge + tcp_gateway —— Windows 界面连 Jetson IP 即可"),
-            ExecuteProcess(cmd=["tcp_gateway"], name="tcp_gateway", output="screen"),
-        ]
-    return actions
-
-
-def generate_launch_description():
-    return LaunchDescription([
-        DeclareLaunchArgument("controller", default_value="false",
-                              description="true=自主任模式(起 arm_controller, 网关停, 界面勿连); "
-                                          "false=界面主模式(v1, 起网关供界面接入)"),
-        DeclareLaunchArgument("telemetry", default_value="false",
-                              description="true=遥测模式: 控制器轮询 + 网关只读转发, 界面只能看不能动"),
-        DeclareLaunchArgument("poll_ms", default_value="500",
-                              description="controller 轮询周期(ms); 500=旧默认, 反馈优先可压到 40"),
-        DeclareLaunchArgument("gap_ms", default_value="5.0",
-                              description="帧间隔下限(ms); 只读实测 2.2ms 零丢包, 默认保守 5.0"),
-        OpaqueFunction(function=_stack),
-    ])
