@@ -98,6 +98,9 @@ class ArmControllerNode(Node):
         # 调度: serial=逐台连发3条(旧行为); interleaved=跨电机交错, 同台命令间隔由 same_motor_gap_ms 控制
         self.declare_parameter("schedule", "serial")
         self.declare_parameter("same_motor_gap_ms", 2.0)
+        # 通用轮询顺序：逗号分隔 ID；空=按档案顺序。用于按实测替换自动搜索得到的顺序，
+        # 代码不假设任何 ID 特殊；增删电机时未列出的 ID 自动排到末尾。
+        self.declare_parameter("poll_order", "")
         # 只读模式: true 时只发查询帧(9A/9C/92), 不发 0x81 停止、不放行任何 JointCmd
         self.declare_parameter("read_only", False)
         self._read_only = bool(self.get_parameter("read_only").value)
@@ -160,6 +163,22 @@ class ArmControllerNode(Node):
                 f"轮询周期 {self.get_parameter('poll_interval_ms').value}ms, "
                 f"帧间隔 {_frame_interval(self.get_parameter('poll_interval_ms').value, len(self.motors), min_gap_ms=float(self.get_parameter('frame_gap_min_ms').value)):.1f}ms")
 
+    def _poll_motors(self):
+        """按 poll_order 配置排序；未列出的电机按档案顺序追加，不丢任何电机。"""
+        raw = str(self.get_parameter("poll_order").value).strip()
+        if not raw:
+            return list(self.motors)
+        order = []
+        for part in raw.split(","):
+            part = part.strip()
+            if part.isdigit():
+                order.append(int(part))
+        if not order:
+            return list(self.motors)
+        rank = {mid: i for i, mid in enumerate(order)}
+        base = len(order)
+        return sorted(self.motors, key=lambda m: (rank.get(m["id"], base + m["id"]),))
+
     # ---------------- 轮询线程 ----------------
     def _poll_loop(self):
         period_ms = float(self.get_parameter("poll_interval_ms").value)
@@ -180,7 +199,7 @@ class ArmControllerNode(Node):
                 for cmd in POLL_CMDS:
                     if self._stop.is_set():
                         return
-                    for m in list(self.motors):
+                    for m in self._poll_motors():
                         if self._poll_paused:
                             paused = True
                             break
@@ -191,7 +210,7 @@ class ArmControllerNode(Node):
             else:
                 interval = _frame_interval(period_ms, len(self.motors),
                                            min_gap_ms=float(self.get_parameter("frame_gap_min_ms").value))
-                for m in list(self.motors):
+                for m in self._poll_motors():
                     if self._stop.is_set():
                         return
                     for cmd in POLL_CMDS:
