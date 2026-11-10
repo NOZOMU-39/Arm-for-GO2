@@ -71,7 +71,7 @@ window.APP = window.APP || {};
   var DEFAULTS = {
     version: 1,
     mode: "mock",
-    transport: { type: "usb", host: "", port: 8888, baud: 1000 },
+    transport: { type: "jetson", host: "", port: 8888, baud: 1000 },
     rates: {
       motorPollMs: 500,        /* 轮询周期：0 ms 不轮询，最小由总线预算给出 */
       imuDeviceHz: 1000,       /* 板上设备速率（只读展示：IMU 独立通道全速） */

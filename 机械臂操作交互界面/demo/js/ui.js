@@ -132,13 +132,25 @@
     var cfg = store.cfg, host = U.$("#sidebarBody");
     host.innerHTML = "";
 
+    if (cfg.transport.type !== "usb" && cfg.transport.type !== "jetson") cfg.transport.type = "jetson";
     var sel = U.el("select");
-    [["usb", "USB 直连（ZLG）"], ["wifi", "ESP32 无线"], ["jetson", "Jetson TCP 网关"]].forEach(function (o) {
+    [["jetson", "Jetson TCP 网关"], ["usb", "USB 直连（纯电机调试）"]].forEach(function (o) {
       var op = U.el("option", null, o[1]); op.value = o[0];
       if (cfg.transport.type === o[0]) op.selected = true;
       sel.appendChild(op);
     });
-    sel.onchange = function () { cfg.transport.type = sel.value; store.save(); log.info("连接方式：" + sel.options[sel.selectedIndex].text); };
+    var modeHint = hint("");
+    function updateModeHint() {
+      modeHint.textContent = cfg.transport.type === "usb"
+        ? "USB 直连只用于纯电机调试，不支持 IMU、遥测与三维；完整操作请走 Jetson TCP 网关。"
+        : "界面只经一条 TCP 与 Jetson 控制/显示；电机 CAN 与 IMU 串口在 Jetson 上全速运行。";
+    }
+    sel.onchange = function () {
+      cfg.transport.type = sel.value;
+      store.save();
+      updateModeHint();
+      log.info("连接方式：" + sel.options[sel.selectedIndex].text);
+    };
     var hostIn = U.el("input"); hostIn.placeholder = "IP（留空自动发现）"; hostIn.value = cfg.transport.host || "";
     hostIn.onchange = function () { cfg.transport.host = hostIn.value.trim(); store.save(); };
     var modeSel = U.el("select");
@@ -169,9 +181,10 @@
       else log.warn("已断开（虚拟模式无副作用）");
     };
     var b1 = U.el("div", "btnrow"); b1.appendChild(cbtn); b1.appendChild(dbtn);
+    updateModeHint();
     host.appendChild(section("连接", cfg.mode === "mock" ? "虚拟" : "真机", [
       row("方式", sel), row("地址", hostIn), row("数据", modeSel), row("遥测", realLink), b1,
-      hint("界面只经一条 TCP 与 Jetson 控制/显示；电机 CAN 与 IMU 串口在 Jetson 上全速运行。")
+      modeHint
     ], true));
 
     var poll = U.el("input"); poll.type = "number"; poll.min = "5"; poll.step = "50"; poll.value = cfg.rates.motorPollMs;
