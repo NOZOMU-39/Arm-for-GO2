@@ -25,6 +25,7 @@ import time
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
+from std_msgs.msg import String
 from arm_interfaces.msg import JointCmd, MotorState
 
 SCHEMA = "armgo2.input-map.v1"
@@ -154,6 +155,7 @@ class GamepadNode(Node):
         self.reload_at = time.monotonic()
         qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
         self.pub = self.create_publisher(JointCmd, "/arm/joint_cmd", qos)
+        self.pub_event = self.create_publisher(String, "/arm/gamepad_event", qos)
         self.create_subscription(MotorState, "/arm/motor_states", self._on_state, qos)
         self.create_timer(0.02, self._tick)
         print("[ok] gamepad_node 已启动：topic=/arm/joint_cmd，映射=%s" % STORE, flush=True)
@@ -248,6 +250,7 @@ class GamepadNode(Node):
             self.selected = ids[0]
         i = (ids.index(self.selected) + step) % len(ids)
         self.selected = ids[i]
+        self._event("切换电机 #%d（%d/%d）" % (self.selected, i + 1, len(ids)), motor_id=self.selected)
         print("[info] 当前电机 #%d（%d/%d）" % (self.selected, i + 1, len(ids)), flush=True)
 
     def _edge_action(self, action, now):
@@ -266,6 +269,14 @@ class GamepadNode(Node):
         else:
             self._fire(action)
 
+    def _event(self, text, **extra):
+        """把手柄操作推到 /arm/gamepad_event，界面日志页显示。"""
+        obj = {"text": str(text)}
+        obj.update(extra)
+        msg = String()
+        msg.data = json.dumps(obj, ensure_ascii=False)
+        self.pub_event.publish(msg)
+
     def _fire(self, action):
         if self.estop and action != "estopToggle":
             print("[warn] 本地急停锁存中，忽略 %s" % action, flush=True)
@@ -274,15 +285,19 @@ class GamepadNode(Node):
             self.estop = not self.estop
             if self.estop:
                 self._stop_all()
+                self._event("急停 ON（本地锁存，再按一次解除）")
                 print("[warn] 本地急停：ON（再按一次解除）", flush=True)
             else:
+                self._event("急停 OFF")
                 print("[info] 本地急停：OFF", flush=True)
         elif action == "stopDisable":
             for mid in self._ids():
                 self._publish(mid, 4)
+            self._event("停止失能（全部 %s）" % self._ids())
             print("[warn] 停止失能：已下发 %s" % self._ids(), flush=True)
         elif action == "goDefault":
             self.home_queue = [(time.monotonic() + 0.2 * i, mid) for i, mid in enumerate(self._ids())]
+            self._event("回默认位置排队（%s）" % self._ids())
         elif action == "nextMotor":
             self._cycle(1)
         elif action == "prevMotor":
@@ -297,6 +312,7 @@ class GamepadNode(Node):
         if self.estop or wanted == 0 or self.selected is None:
             if self.jog_dir:
                 self._publish(self.jog_id, 3)
+                self._event("点动停止 #%s" % self.jog_id, motor_id=self.jog_id)
                 print("[info] 点动停止 #%s" % self.jog_id, flush=True)
                 self.jog_dir = 0
                 self.jog_id = None
@@ -307,6 +323,7 @@ class GamepadNode(Node):
             self.jog_dir = wanted
             self.jog_id = self.selected
             self.jog_last = 0.0
+            self._event("点动 #%d %s" % (self.jog_id, "正转" if wanted > 0 else "反转"), motor_id=self.jog_id)
         if now - self.jog_last >= 0.1:
             self.jog_last = now
             base = 5.0

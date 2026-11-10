@@ -60,7 +60,7 @@
 - **按住点动（2026-11-11，真机首测后修正）**：旧 `index.html` 的点动是 **0xA2 速度模式**（每 100 ms 重发速度，松手 0x81）；新 demo 首版误用 0.5° 相对位置增量，真机“一帧一帧”。已改回同语义：`JointCmd.kind=6`（JOG_SPEED，`spd_dps` 带符号），controller 发 `0xA2`（V3 直接速度，V4/V43/V44 力矩上限 50%），demo 每 100 ms 发一次 ±spd，松手/失焦发 kind=3。限幅用注册表 limMaxSpd 与软限位，越限拒发。
 - **防失控（2026-11-11，真机“偶尔一直运动”后加）**：①controller 速度看门狗——kind=6 每帧续 350 ms，超时自动发 0x81（实测 2°/s 单帧后角度停在 -5.18° 不再变化）；②demo 松手 stop-hold 立即发一次，并在 1 s 内每 200 ms 重发，共 5 次，新一次点动会取消旧重发。
 - **按键点动接真机（2026-11-11）**：控制页的「按住 ± 点动」按钮已删除；`input.js` 的 `jog:+ / jog:-` 在真机模式改为按住调用 `APP.jogStart(id, dir, 5×加速倍率)`、松开 `APP.jogStop`，不再逐帧调 mock；虚拟模式行为不变。
-- **Jetson 侧手柄（2026-11-11）**：接收器插 Jetson 时浏览器看不到设备，改由 `Jetson_Orin_NX/tools/gamepad/gamepad_node.py` 直接读 `/dev/input/js0`，通过 `/arm/joint_cmd` 控臂；不碰 CAN，保留 controller 安全链。默认 Xbox 360 映射，优先读 `~/.config/armgo2/input-map.json`；急停本地锁存、拔线即停；用法见同目录 `README.md`。
+- **Jetson 侧手柄（2026-11-11）**：接收器插 Jetson 时浏览器看不到设备，改由 `Jetson_Orin_NX/tools/gamepad/gamepad_node.py` 直接读 `/dev/input/js0`，通过 `/arm/joint_cmd` 控臂；不碰 CAN，保留 controller 安全链。默认 Xbox 360 映射，优先读 `~/.config/armgo2/input-map.json`；急停本地锁存、拔线即停；操作事件发布到 `/arm/gamepad_event`，tcp_gateway 转 0x06 遥测，Windows 桥 SSE 推给 demo 日志页（显示「手柄：…」）。用法见同目录 `README.md`。
 - 回滚基线：本地 `D:\CodexCache\backups\arm-go2\2026-11-11-p62\`；Jetson `~/backups/2026-11-11-p62/`。
 
 ## 通信冻结（2026-11-11）

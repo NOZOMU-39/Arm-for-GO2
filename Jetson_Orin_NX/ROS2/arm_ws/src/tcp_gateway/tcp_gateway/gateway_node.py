@@ -64,6 +64,8 @@ class GatewayNode(Node):
         self.sub_state = self.create_subscription(MotorState, "/arm/motor_states", self._on_motor_state, Q())
         self.sub_arm = self.create_subscription(ArmStatus, "/arm/status", self._on_arm_status, Q())
         self.sub_cmd_result = self.create_subscription(String, "/arm/cmd_result", self._on_cmd_result, Q())
+        # 手柄事件(操作日志): Jetson 侧 gamepad_node 发布, 界面日志页直接显示
+        self.sub_gamepad = self.create_subscription(String, "/arm/gamepad_event", self._on_gamepad_event, Q())
         self._rx_frames: list[tuple[int, bool, int, bytes]] = []
         self._rx_lock = threading.Lock()
         self._tcp_clients: set[socket.socket] = set()
@@ -114,6 +116,19 @@ class GatewayNode(Node):
             return
         obj = dict(obj)
         obj["type"] = "cmd_result"
+        self._broadcast_telemetry(obj)
+
+    def _on_gamepad_event(self, msg: String):
+        """手柄操作事件: 只读日志, 不参与 CAN 发送。"""
+        try:
+            obj = json.loads(msg.data)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(obj, dict):
+            return
+        obj = dict(obj)
+        obj["type"] = "gamepad"
+        self.get_logger().info(f"手柄事件: {obj.get('text', '')}")
         self._broadcast_telemetry(obj)
 
     def _broadcast_telemetry(self, obj: dict):
