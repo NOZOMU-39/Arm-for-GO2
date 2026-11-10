@@ -848,6 +848,49 @@ window.APP = window.APP || {};
     }
   };
 
+  /* ---------- 按住点动：真机用相对增量，松开立即 stop-hold ---------- */
+  var JOG = { timer: null, id: 0, dir: 0, stepDeg: 0.5, rateHz: 10 };
+
+  function jogTick() {
+    if (!JOG.id || !JOG.dir) return;
+    var m = mock.find(JOG.id);
+    if (!m) { jogStop(JOG.id); return; }
+    if (APP.real && APP.real.active) {
+      sendRealCmd(JOG.id, 2, JOG.dir * JOG.stepDeg, 0);   // kind=2 相对增量
+    } else {
+      mock.moveBy(JOG.id, JOG.dir * JOG.stepDeg);
+    }
+  }
+
+  function jogStart(id, dir) {
+    var m = mock.find(id); if (!m) return false;
+    if (mock.estop) { log.error("急停保持中：已拒绝点动（先解除急停）"); return false; }
+    if (!m.online) { log.error(m.name + " 离线，点动未发送"); return false; }
+    if (JOG.timer) jogStop(JOG.id);
+    JOG.id = Number(id); JOG.dir = dir > 0 ? 1 : -1;
+    jogTick();
+    JOG.timer = setInterval(jogTick, Math.round(1000 / JOG.rateHz));
+    log.info("按住点动：" + m.name + " " + (JOG.dir > 0 ? "正向" : "反向") + "，松开即停");
+    return true;
+  }
+
+  function jogStop(id) {
+    if (JOG.timer) { clearInterval(JOG.timer); JOG.timer = null; }
+    if (!JOG.id) return;
+    var m = mock.find(JOG.id);
+    if (id != null && Number(id) !== JOG.id) return;
+    if (APP.real && APP.real.active) sendRealCmd(JOG.id, 3, 0, 0);
+    else mock.stop(JOG.id);
+    log.warn("点动停止：" + (m ? m.name : ("#" + JOG.id)) + " 已发 stop-hold");
+    JOG.id = 0; JOG.dir = 0;
+  }
+
+  APP.jogStart = jogStart;
+  APP.jogStop = jogStop;
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("blur", function () { jogStop(); });
+  }
+
   APP.ready = function () {
     var cfg = store.load();
     mock.attach(cfg);
