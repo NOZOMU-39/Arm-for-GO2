@@ -23,6 +23,7 @@ import traceback
 
 from imu_core import quota as quota_mod
 from imu_core import record as record_mod
+from imu_core import IDENTITY_UUID
 from imu_core.registry import assign_roles
 from imu_core.ring import MultiRing
 from imu_core.roster import Roster, ROLE_UNASSIGNED
@@ -145,6 +146,13 @@ class DeviceWorker(object):
     def open_and_identify(self):
         self.driver.open()
         self.identity = self.driver.identify()
+        # CH340 刚枚举/刚上电时第一条 LOG VERSION 可能丢，先按 USB 口降级；
+        # 这里多问两次，拿到 UUID 再定角色（2026-11-11 开机 base 被记成 usb_path:1-3.2.3 的实锤）。
+        for _ in range(2):
+            if self.identity is not None and self.identity.kind == IDENTITY_UUID:
+                break
+            time.sleep(0.6)
+            self.identity = self.driver.identify(force=True)
         self.driver.start_stream(self.cfg["rate_hz"])
         self.state = "streaming"
         self.last_error = ""

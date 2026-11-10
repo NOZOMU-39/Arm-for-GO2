@@ -1,0 +1,13 @@
+[Unit]
+Description=Set CPU governor to performance for 1 kHz IMU / 50 Hz arm polling
+After=nvpmodel.service
+Wants=nvpmodel.service
+Before=imu-daemon.service arm-telemetry.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for p in /sys/devices/system/cpu/cpufreq/policy*; do echo performance > "$p/scaling_governor" 2>/dev/null || true; done'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

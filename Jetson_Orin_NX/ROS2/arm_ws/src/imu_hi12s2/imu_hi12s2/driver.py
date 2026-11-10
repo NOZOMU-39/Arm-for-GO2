@@ -73,12 +73,13 @@ class Hi12s2Driver(ImuDriver):
 
     # ---- 身份
 
-    def identify(self):
+    def identify(self, force=False):
         """读 LOG VERSION 拿 UUID。必须在 open() 之后调用。
 
         失败返回 IDENTITY_UNKNOWN —— **认不出来也要能出数据**，绝不因此罢工。
+        force=True 时丢掉缓存重问一次（CH340 刚上电第一条查询可能丢）。
         """
-        if self._identity is not None:
+        if self._identity is not None and not force:
             return self._identity
         port = usb_path_of(self.dev) or ""
         try:

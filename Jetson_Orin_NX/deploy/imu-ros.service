@@ -1,0 +1,18 @@
+[Unit]
+Description=IMU ROS 2 publisher (/imu/<role>/data_raw + 5 Hz status)
+After=imu-daemon.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=nvidia
+WorkingDirectory=/home/nvidia/ROS2/arm_ws
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/nvidia/ROS2/arm_ws/install/setup.bash; for i in $(seq 1 120); do [ -S /home/nvidia/.local/share/imu/ctl.sock ] && break; sleep 1; done; exec ros2 launch imu_bringup imu.launch.py'
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target
