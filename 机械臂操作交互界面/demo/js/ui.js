@@ -120,14 +120,6 @@
     return lab;
   }
 
-  var MODE_NAME = { 0: "未连接", 1: "手动待机", 2: "标定中", 3: "就绪", 4: "运行中", 5: "软急停", 6: "全局锁" };
-  function realLinkText() {
-    if (!APP.real || !APP.real.active) return "未启用";
-    var s = APP.real.status;
-    var tail = s ? (" · " + (MODE_NAME[s.mode] || ("mode " + s.mode)) + " · 在线 " + ((s.online_ids || []).length) + " 台") : " · 等待数据";
-    return (APP.real.link ? "已连接" : "连接中/自动重连") + tail;
-  }
-
   function updateTopMode() {
     var sw = document.getElementById("mockSwitch");
     var badge = document.getElementById("busBadge");
@@ -147,11 +139,6 @@
       badge.textContent = "真机未接通";
       badge.className = "badge warn";
     }
-  }
-
-  function refreshRealLink() {
-    var n = document.getElementById("realLink");
-    if (n) n.textContent = realLinkText();
   }
 
   UI.renderSidebar = function () {
@@ -201,7 +188,6 @@
       updateTopMode();
       log.info("数据模式：" + modeSel.options[modeSel.selectedIndex].text);
     };
-    var realLink = U.el("div", "v", realLinkText()); realLink.id = "realLink";
     var cbtn = U.el("button", "primary", "连接");
     cbtn.onclick = function () {
       UI.connected = true;
@@ -224,7 +210,7 @@
     var b1 = U.el("div", "btnrow"); b1.appendChild(cbtn); b1.appendChild(dbtn);
     updateModeHint();
     host.appendChild(section("连接", cfg.mode === "mock" ? "虚拟" : "真机", [
-      row("方式", sel), row("地址", hostIn), row("数据", modeSel), row("遥测", realLink), b1,
+      row("方式", sel), row("地址", hostIn), row("数据", modeSel), b1,
       modeHint
     ], true));
 
@@ -1649,8 +1635,7 @@
     wireTopbar();
     wireLog();
     window.addEventListener("resize", function () { UI.chart.resize(); });
-    bus.on("real-telemetry", refreshRealLink);
-    bus.on("real-link", function () { updateTopMode(); refreshRealLink(); });
+    bus.on("real-link", updateTopMode);
     bus.on("ui-tick", function () {
       UI.chart.push(); UI.chart.draw();
       U.$("#frameBadge").textContent = mock.framesPerSec + " 帧/秒";
