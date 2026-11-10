@@ -378,6 +378,7 @@ class GamepadNode(Node):
             print("[warn] 本地急停锁存中，忽略 %s" % action, flush=True)
             return
         if action == "estopToggle":
+            self.home_queue = []
             self.estop = not self.estop
             if self.estop:
                 self._stop_all()
@@ -387,6 +388,7 @@ class GamepadNode(Node):
                 self._event("急停 OFF")
                 print("[info] 本地急停：OFF", flush=True)
         elif action == "stopDisable":
+            self.home_queue = []
             for mid in self._ids():
                 self._publish(mid, 4)
             self._event("停止失能（全部 %s）" % self._ids())
@@ -394,6 +396,11 @@ class GamepadNode(Node):
         elif action == "goDefault":
             # 与旧界面 goDefaultAllSeq 一致：按 ID 从高到低逐台下发，不能四台同时动。
             # 间隔放宽到 0.5 s，让操作者能看清“依次慢慢动”。
+            # 执行中再次双击 Y 不能覆盖队列，否则前面几台会被取消，表现为“有的电机不动”。
+            if self.home_queue:
+                self._event("回默认位置执行中，忽略重复触发")
+                print("[warn] 回默认位置执行中，忽略重复触发", flush=True)
+                return
             order = sorted(self._ids(), reverse=True)
             self.home_queue = [(time.monotonic() + 0.5 * i, mid) for i, mid in enumerate(order)]
             self._event("回默认位置排队（%s，从高到低）" % order)
@@ -409,6 +416,11 @@ class GamepadNode(Node):
             wanted = 1
         elif self._pressed("jog:-"):
             wanted = -1
+        if wanted:
+            # 手动点动接管：取消尚未下发的回默认队列，避免“点动时又有电机往默认位置跑”。
+            if self.home_queue:
+                self.home_queue = []
+                self._event("手动点动，已取消未下发的回默认位置")
         if self.estop or wanted == 0 or self.selected is None:
             if self.jog_dir:
                 self._stop_hold(self.jog_id)
