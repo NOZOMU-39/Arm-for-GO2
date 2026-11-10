@@ -93,18 +93,28 @@ class ImuRosNode(Node):
 
     def connect(self):
         while rclpy.ok():
+            s = None
             try:
                 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 s.settimeout(10.0)
                 s.connect(self.sock_path)
                 s.sendall(b'{"cmd": "subscribe"}\n')
+                # 应答是第一行 JSON，后面紧跟二进制流；两者可能落在同一个 recv 里。
+                # 必须按第一个换行切，不能要求整块以换行结尾（2026-11-11 开机竞态实锤：
+                # ACK+二进制同包时旧写法会一直读二进制、永远等不到结尾换行）。
                 head = b""
-                while not head.endswith(b"\n"):
+                deadline = time.monotonic() + 10.0
+                while b"\n" not in head:
+                    if time.monotonic() > deadline:
+                        raise OSError("等待 subscribe 应答超时")
                     chunk = s.recv(4096)
                     if not chunk:
                         raise OSError("daemon 在应答前关闭了连接")
                     head += chunk
-                info = json.loads(head.decode("utf-8").split("\n")[0])
+                    if len(head) > 65536:
+                        raise OSError("subscribe 应答过长")
+                line, rest = head.split(b"\n", 1)
+                info = json.loads(line.decode("utf-8"))
                 rate = float(info.get("rate_hz") or 1000)
                 self.daemon_rate = rate
                 step = max(1, int(round(rate / self.publish_rate)))
@@ -112,12 +122,19 @@ class ImuRosNode(Node):
                     self.step[r] = step
                 s.setblocking(True)
                 self.sock = s
+                self.buf.clear()
+                self.buf.extend(rest)
                 self.get_logger().info(
                     "已订阅 daemon（源 %d Hz → 发布 %.0f Hz，每 %d 帧取 1）"
                     % (rate, self.publish_rate, step))
                 self.query_uuids()
                 return
             except (OSError, ValueError) as exc:
+                if s is not None:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
                 self.get_logger().warn("连不上 daemon（%s），2 s 后重试：%s"
                                        % (self.sock_path, exc))
                 time.sleep(2.0)

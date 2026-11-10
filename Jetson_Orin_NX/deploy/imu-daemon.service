@@ -1,0 +1,21 @@
+[Unit]
+Description=IMU HI12S2 daemon (dual UART, 1 kHz, serial owner)
+# 串口唯一主人；掉线由进程内自愈，进程崩溃由 systemd 拉起
+After=jetson-performance.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=nvidia
+WorkingDirectory=/home/nvidia
+Environment=PYTHONUNBUFFERED=1
+# 1 kHz 采集需要 performance；root 执行，重启/崩溃后自动恢复
+ExecStartPre=+/bin/sh -c 'for p in /sys/devices/system/cpu/cpufreq/policy*; do echo performance > "$p/scaling_governor" 2>/dev/null || true; done'
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/nvidia/ROS2/arm_ws/install/setup.bash; for i in $(seq 1 60); do n=$(ls /dev/ttyUSB* 2>/dev/null | wc -l); [ "$n" -ge 2 ] && break; sleep 1; done; sleep 2; exec /home/nvidia/ROS2/arm_ws/install/imu_hi12s2/lib/imu_hi12s2/imu_daemon'
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

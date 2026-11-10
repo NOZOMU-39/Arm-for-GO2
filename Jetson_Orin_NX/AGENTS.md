@@ -6,8 +6,9 @@
 
 ## 系统部署件（2026-09-06 安装，源码归档 `Jetson_Orin_NX\deploy\`，勿忘勿乱改）
 
-- **arm-stack.service**（/etc/systemd/system，开机自启）：界面主模式控制栈（can_bridge+tcp_gateway），等 can0 容错（缺失安静等待不崩）。运维：`systemctl restart arm-stack`、`journalctl -u arm-stack -n 50`；自主任模式先 `systemctl stop arm-stack` 再手动 launch controller:=true
-- **遥测模式（2026-11-10，P6.1 只读）**：`systemctl stop arm-stack` 后 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true` → can_bridge + arm_controller（总线主）+ tcp_gateway（`allow_can_send=false`，丢弃一切 CAN 发送；controller 以 `read_only:=true` 只发 9A/9C/92 查询帧，不发 0x81、拒绝任何 JointCmd）+ imu_ros_node（2026-11-11 起一并起，IMU 遥测经网关进界面）。界面侧经 Windows 的 `机械臂操作交互界面/real_bridge.py` 订阅 0x06 遥测帧（SSE，127.0.0.1:8899），只读看图；**此时界面绝不能再用旧轮询通道连**（会双主）。测完按旧 can0/netdev 模式可 `systemctl start arm-stack` 还原；**当前 chardev 默认下 arm-stack 等不到 can0，不要用它还原，仍手动起 telemetry 栈**。
+- **arm-stack.service**（/etc/systemd/system，旧界面主模式，can0/netdev）：can_bridge+tcp_gateway，等 can0 容错（缺失安静等待不崩）。**2026-11-11 起已 `disable`**：chardev 默认下 can0 不存在，它会永远等；运维见 `deploy/README.md`，不要与 `arm-telemetry` 同时开。
+- **只读遥测自启（2026-11-11）**：`arm-telemetry.service` + `imu-daemon.service` + `imu-ros.service` + `jetson-performance.service`，四个都已 enable；Jetson 重启/崩溃后自动拉起。`jetson-performance` 在 `nvpmodel.service` 之后、IMU/臂栈之前把 governor 切 `performance`（nvpmodel 会把 governor 拉回 schedutil）。`arm-telemetry` 等 `/dev/pcanusb32`，执行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`；`imu-daemon` 常驻采集；`imu-ros` 发两路 `data_raw` 200 Hz 与 `status` 5 Hz。源码在 `Jetson_Orin_NX\deploy\`，`install.sh` 已改为安装这四个并 disable 旧 arm-stack。运维：`systemctl status arm-telemetry imu-daemon imu-ros`、`journalctl -u arm-telemetry -n 50`。
+- **遥测模式（2026-11-10，P6.1 只读）**：正常由 `arm-telemetry.service` 自启（见上）；手动调试时才 `systemctl stop arm-telemetry` 后 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true` → can_bridge + arm_controller（总线主）+ tcp_gateway（`allow_can_send=false`，丢弃一切 CAN 发送；controller 以 `read_only:=true` 只发 9A/9C/92 查询帧，不发 0x81、拒绝任何 JointCmd）+ imu_ros_node（2026-11-11 起一并起，IMU 遥测经网关进界面）。界面侧经 Windows 的 `机械臂操作交互界面/real_bridge.py` 订阅 0x06 遥测帧（SSE，127.0.0.1:8899），只读看图；**此时界面绝不能再用旧轮询通道连**（会双主）。测完按旧 can0/netdev 模式可 `systemctl start arm-stack` 还原；**当前 chardev 默认下 arm-stack 等不到 can0，不要用它还原，仍用 `arm-telemetry`**。
 - **arm-ip**（/usr/local/bin）：查 Jetson 当前 IP+栈状态（野外第一步）；界面连哪个 IP 以它为准（DHCP 会变）
 - **arm-net-watch**（用户自启服务）：网络三档策略哨兵——有线优先（NM 默认）/没线连 NOZOMU 热点（autoconnect）/双无桌面提醒。状态文件 /tmp/claude/net_state
 - 网络策略文档与安装脚本：`deploy\README.md` + `deploy\install.sh`（换机/重刷一键恢复）
@@ -102,7 +103,7 @@
   - **arm_controller = 臂主控总包，一名到底**（命名决议：曾议拆 supervisor+controller，撤销——中小型项目一包演进更常用）：一期=档案/轮询/安全链/流程服务；**二期控制算法模块（后坐抑制等）挂入本包 control/ 或作扩展节点**，届时安全语义=controller 持总闸与授权包络、算法在包络内自主（生成 vs 执行判据写架构文档）
   - **tcp_gateway = Windows 前端（公用）↔ Jetson 统一入口**（非 arm 专属，故不叫 arm_gateway）：一期 v1 帧透传（臂域）→ 二期语义化接 controller → 三期接入外设监控（**2026-11-11 起 IMU 曲线已接入、手柄回显已有，摄像头未接**）；**边界：视频走独立流不进帧网关；实验高频数据不出 Jetson（1kHz 采样本地 rosbag），前端只看降频**
   - **单主纪律**：任何时刻总线只有一个轮询/命令主（Windows 界面或 Jetson 栈，二选一，v1 透传期=界面主、controller 只旁听不轮询）
-- **六包全部完成（2026-09-06）**：arm_interfaces → arm_protocol(pytest 5228) → can_bridge → arm_controller(88 单测+真机全路径) → tcp_gateway(v1 帧透传界面零改动实测过) → arm_bringup(launch 双模式)；系统部署件 arm-stack.service/arm-ip/arm-net-watch 已装，**arm-stack 已于 2026-09-06 重新 enable**（开机自启恢复；源码与安装见 deploy\README.md）
+- **六包全部完成（2026-09-06）**：arm_interfaces → arm_protocol(pytest 5228) → can_bridge → arm_controller(88 单测+真机全路径) → tcp_gateway(v1 帧透传界面零改动实测过) → arm_bringup(launch 双模式)；系统部署件 arm-ip/arm-net-watch 已装；**arm-stack.service 是旧 can0 模式，2026-11-11 起已 disable**；当前开机自启是 `arm-telemetry.service` + `imu-daemon.service` + `imu-ros.service` + `jetson-performance.service`（见 §系统部署件；源码与安装见 deploy\README.md）
 - **九个包（2026-11-07）**：上面六包之外，`src/` 里还有 IMU 三包——`imu_core`（厂家无关：identity/roster/record/ring/quota/exporter/sync + 47 单测）、`imu_hi12s2`（protocol/link/driver/daemon/ctl/ros_node/identify_cli）、`imu_bringup`（launch + config/imu.yaml）。**两个 bringup 不通用**：`arm_bringup` 只管臂，`imu_bringup` 只管 IMU。
 - **同步机制（已实践）**：Windows 改源码 → `scp -i ~/.ssh/id_ed25519_jetson_go2 -r ROS2/arm_ws/src/<包> nvidia@…:~/ROS2/arm_ws/src/` → tmux ops 内 `cd ~/ROS2/arm_ws && source /opt/ros/humble/setup.bash && colcon build --packages-select <包>` → `source install/setup.bash`
 - **registry 三处同步（2026-11-10 教训）**：界面 `机械臂操作交互界面\dist\机械臂操作交互界面\机械臂注册表.json`（用户标定时的最新 E4/restDeg）与 Jetson `~/ROS2/arm_ws/config/registry.json`、源码种子 `src/arm_controller/config/registry.json` 必须同版。本次 Jetson 仍是 2026-09-06 旧档案（#2 的 E4=89.98），界面已是 2026-11-07（E4=170.01），差 80.03° 正好等于大臂显示角误差；已用界面版覆盖 Jetson（备份 `~/backups/2026-11-10/registry.json.before-sync`）并同步种子。改标定后先同步 registry 再看角度，否则会误判电机/编码器。
@@ -173,7 +174,11 @@ daemon 没起时节点每 2 s 重试；daemon 起来后自动接上。
 
 `imu_ros_node` 每个 role 另发 `/imu/<role>/status`（5 Hz，`std_msgs/String` JSON：role/uuid/t_rx_ns/temp/status/acc_sat/gyr_sat/static/utc_unsync/sout_pulse/seq/rate_hz），参数 `status_hz` 默认 5.0。`tcp_gateway` 订阅两路 `data_raw` 与 status，按 **50 Hz** 抽帧合并成 `type="imu"` 遥测（role/t/quat/gyro deg/s/acc g/euler/temp/status/...），经 Windows `real_bridge.py` SSE 推到 demo；界面默认 **20 Hz** 入图，设备与录制始终 1000 Hz。gateway 参数：`imu_enable`、`imu_rate_hz`、`imu_stale_s`、`imu_topics`、`imu_status_topics`。实现与验证见 `机械臂操作交互界面\demo\AGENTS.md` §5。
 
-当前运行态（2026-11-11）：`imu_daemon` 与 `imu_ros_node` 常驻，governor 两 policy 已切 `performance`，daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额），只读验收用 `imu_ctl dump --last 30`，不要再 `record start` 触发清理。
+当前运行态（2026-11-11）：`imu_daemon` 与 `imu_ros_node` 由 systemd 管理（`imu-daemon.service` / `imu-ros.service`），重启后自动拉起；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 `performance`（`imu-daemon` 的 ExecStartPre 兜底），daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额），只读验收用 `imu_ctl dump --last 30`，不要再 `record start` 触发清理。
+
+开机竞态（2026-11-11 实锤并修复）：`imu_ros_node` 的 subscribe 应答第一行 JSON 后面紧跟二进制流，二者可能落在同一个 `recv`；旧代码 `while not head.endswith(b"\n")` 会在 ACK+二进制同包时一直读二进制、永远等不到结尾换行（表现为开机后节点卡住、话题无发布者）。现在按第一个换行切、`rest` 保留进 `self.buf`，并在 `imu-ros.service` 启动前等 `/home/nvidia/.local/share/imu/ctl.sock`。
+
+IMU 角色开机竞态（2026-11-11 实锤并修复）：CH340 刚枚举时第一条 LOG VERSION 可能丢，`Hi12s2Driver.identify()` 会降级成 `usb_path:...`，`assign_roles` 把它记为 `unassigned`（实测 base 被记成 `usb_path:1-3.2.3`，unassigned 流按 muzzle 角色发，`/imu/muzzle/data_raw` 从 200 Hz 变成 387 Hz）。现在 `DeviceWorker.open_and_identify()` 对弱身份多问两次 UUID（`identify(force=True)`），`imu-daemon.service` 的 ExecStart 也会等两个 `/dev/ttyUSB*` 出现后 settle 2 s。若已出现 `unassigned`，重启 `imu-daemon` 再识别；不要按 ttyUSB 编号认设备。
 
 ### 文件地图
 

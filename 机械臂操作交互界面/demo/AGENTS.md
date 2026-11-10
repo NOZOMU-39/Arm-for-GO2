@@ -8,11 +8,11 @@
 
 - **主线**：IMU 真数据已接进 demo（本轮完成）；下一步桌面启动器/打包，再往后键鼠控制/使能，手柄最后。
 - **机械臂**：`arm_controller read_only=true`，`gamepad_node` 已停止，机械臂不会接受运动指令。
-- **Jetson 当前栈**：tmux `ops` 里手起 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`；节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`；`imu_daemon` 同时常驻（两路 1000 Hz streaming）。`can0` 不存在；`arm-stack.service` 仍 enabled 但 inactive（service 死等 can0，chardev 下永远等不到，Jetson 重启后不自启）。
+- **Jetson 当前栈**：由 systemd 自启，重启/崩溃后自动拉起——`arm-telemetry.service`（`ros2 launch arm_bringup ... telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`）、`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 200 Hz + status 5 Hz）；节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`。`can0` 不存在；旧 `arm-stack.service` 已 disable（can0 模式，chardev 下等不到）。
 - **Windows 桥**：`real_bridge.py` 已改为只读重启（不带 `--allow-commands`），127.0.0.1:8899；`/health` link_up=true、4 电机。
 - **四台电机**：1 基座云台Yaw、2 大臂Pitch、3 小臂Pitch、4 手腕Pitch；#3 约 -170.35°，软下限 -171.5°，向下只剩约 1.15°。
-- **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；两 policy 的 governor 已切 performance；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
-- **最近提交**：`54268b8`（交接文档）。本轮 IMU 代码与文档改动尚未提交。
+- **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
+- **最近提交**：`16bb076`（IMU 真数据进 demo）。只读栈自启改动见后续提交记录。
 
 ## 2. 文件地图
 
@@ -93,7 +93,9 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - 旧结论「0x06 遥测没有 IMU」已作废：2026-11-11 起 gateway 会发 `type="imu"`（50 Hz 抽帧）。
 - 界面显示降频按**样本时间戳分桶**，不按网络到达时刻；SSE 会突发（实测 3 s 内 151 条/路、间隔 0–91 ms），按到达时刻抽帧会把 20 Hz 打成 13 Hz。
 - `~/imu_data` 已 2093 MB / 2 GB；再 `record start` 会触发配额清理，验收用 dump。
-- governor 默认 schedutil，Jetson 重启后要检查；不是 performance 时 1 kHz 可能掉到 937 fps。
+- `imu-daemon.service` 的 ExecStartPre 会在启动前把两 policy 切 `performance`；如果手工绕过服务起 daemon，仍要自己检查 governor（schedutil 下 1 kHz 可能掉到 937 fps）。systemd 的 PATH 不含 workspace install 的 lib 目录，服务里必须用绝对路径 `/home/nvidia/ROS2/arm_ws/install/imu_hi12s2/lib/imu_hi12s2/imu_daemon`。
+- IMU ROS 节点开机竞态：subscribe 应答（第一行 JSON）和二进制流可能同包到达；旧 `endswith(b"\n")` 写法会卡死，现在按第一个换行切并保留 rest，`imu-ros.service` 启动前也等 daemon socket。若开机后 `/imu/*` 话题无发布者，先看 `journalctl -u imu-ros` 是否停在「连不上 daemon」或 `while not head...`。
+- IMU 角色开机竞态：CH340 刚枚举时第一条 LOG VERSION 可能丢，设备会先按 `usb_path:...` 记成 `unassigned`（实测 base 被记成 `usb_path:1-3.2.3`，muzzle 数据被 `unassigned` 流叠加到 387 Hz）。`daemon.py` 的 `open_and_identify()` 现在对弱身份多问两次 UUID，`imu-daemon.service` 也会等两个 `/dev/ttyUSB*` 出现后再 settle 2 s。看到 `unassigned` 先 `ls -l /dev/ttyUSB*` 与 `journalctl -u imu-daemon` 的「已打开 ... -> usb_path」；必要时 `systemctl restart imu-daemon` 再识别。
 - `file://` 与 `http://` 的 localStorage 是两份配置；换启动方式会“丢配置”，先导出 JSON。
 - `real_bridge` 的 `--allow-commands` 不等于 controller 开放；看 `tcp_gateway allow_joint_cmd` 与 `read_only`。
 - 手柄问题已经证明不是“轴反了/死区”，是双执行、队列覆盖、停止单帧、回默认顺序；不要再从轴反开始猜。
