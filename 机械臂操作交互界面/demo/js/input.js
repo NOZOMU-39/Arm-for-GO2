@@ -115,6 +115,16 @@
   function ensureMap() {
     var c = cfg();
     ensureDeadzone();
+    /* 2026-11-11：旧配置里 rateHz=30 会在界面一连上就推回 Jetson，
+       把板上刚改好的 10 Hz 又覆盖掉；fastMul=2 也让加速看起来没效果。
+       只迁一次，之后用户在面板里改仍有效。 */
+    var j = c.jog || (c.jog = {});
+    if (j.rateMigrated !== 2) {
+      if (!isFinite(Number(j.rateHz)) || Number(j.rateHz) === 30) j.rateHz = 10;
+      if (!isFinite(Number(j.fastMul)) || Number(j.fastMul) === 2) j.fastMul = 5;
+      j.rateMigrated = 2;
+      store.save();
+    }
     var broken = !c.map || !c.map.keyboard || !c.map.gamepad || !c.map.mouse || !c.map.keyboard["jog:+"];
     if (broken) {
       c.map = defaultMap(); c.mapVersion = 2; store.save();
