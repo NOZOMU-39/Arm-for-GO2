@@ -92,7 +92,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **数据**：每台电机 `limMinDeg`/`limMaxDeg`/`limMaxSpd`/`limMaxIq`；注册表原本只有角度，速度和电流留空 = 不检查；安全页现在四项都可填。
 - **发送前拦截**：`core.js` 的 `APP.limit.block()`；所有 `moveTo`/相对移动/回默认位置先过它，角度、速度、电流任一超限则 `log.error` + 横幅，不发送。报警锁存期间按方向放行：反向回限幅内可以动，继续向外拦。
 - **运行中监控**：`APP.limit.monitor()` 在 `mock.tick()` 和真机 `_apply` 的 motor 分支各调一次；角度/速度/电流越限先发 `kind=3`（`0x81`）停止，再 `limit-alarm` 事件；角度回到限幅内 2° 才解锁，速度/电流回到限内即清。
-- **UI**：`index.html` 顶部 `#limitBanner` + `#limitModalMask`；弹窗三按钮「失能本台 / 回默认位置 / 关闭」；顶栏 `#alarmBadge` 显示「限位告警 N」；日志区同步错误。`回默认位置` 按 ID 从高到低、间隔 0.5 s，恢复动作绕过 limitBlock（`LIMIT.bypass`），未设默认位置的台发停止保持。
+- **UI**：`index.html` 顶部 `#limitBanner` + `#limitModalMask`；弹窗三按钮「失能本台 / 回默认位置 / 关闭」；顶栏 `#alarmBadge` 显示「限位告警 N」；日志区同步错误。**报警横幅可点击收起（只消音，不解除锁存）；`limit-clear` 归零时同时关闭弹窗。**`回默认位置` 按 ID 从高到低、间隔 0.5 s，恢复动作绕过 limitBlock（`LIMIT.bypass`），未设默认位置的台发停止保持。
 - **当前真机启动即报警**：#2 大臂在 94.01°，上限 94°，UI 真机模式第一条遥测就会触发限幅报警并自动 `0x81`；这是旧版逻辑，反向回 92° 以下后自动解锁。
 - **点动**：`jogStart` 先过 `blockJog`，`jogTick` 每 50–100 ms 检查 `jogStopReason`，到限位/锁存直接停并重发 stop-hold；点动速度受 `limMaxSpd` 限制。
 
@@ -100,10 +100,20 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 
 - **刷新率**：`gamepad_node.py` 读映射里的 `jog.rateHz`，当前/默认 **10 Hz**（100 ms，与旧界面键盘一致）；2026-11-11 曾试 30 Hz，实测反而更卡，已回退。松手 stop-hold 仍重发 5 次。
 - **回差**：松开阈值改为 `max(0.20, deadzone*0.8)`（0.55 死区→0.44，0.35→0.28）。2026-11-11 曾错误地降到 `max(0.12, dz*0.35)`：阈值越低越难松手，摇杆停在 0.2 仍锁存，反而造成一直动；现已纠正。浏览器手柄路径 `input.js` 同步。
-- **双击**：`gamepad_node` 双击窗口 0.42→0.60 s；demo `input.js` 420→600 ms。`goDefault` 双击后，只有摇杆持续过死区 0.18 s 才取消回默认队列，防漂移误清。
+- **双击**：`gamepad_node` 与 demo `input.js` 双击窗口统一 **0.90 s**（0.42/0.60 都出现过按三四次才触发）；`goDefault` 默认也是双击（`input.js` 的 `defaultTriggers` 已从 click 改成 double）。双击后，只有摇杆持续过死区 0.18 s 才取消回默认队列，防漂移误清。
+- **点动基速/加速**：`gamepad_node` 默认 `baseDps=10`（映射可覆盖）；`fast` 绑定按映射，另加 A（浏览器 button 0）兜底，避免映射文件里 `fast` 是 axis4 而界面默认是 A 时倍率完全没反应。`fastMul` 仍受 registry/界面 `limMaxSpd` 上限约束，设了很低的最大速度时倍率看起来无效。
+- **方向键（D-pad）**：Linux js 的 D-pad 是 **axis 6/7**；`BROWSER_AXIS_TO_LINUX` 已补 6/7，否则 `gamepad_raw`/界面捕获会把方向键直接丢掉。
+- **急停锁存中的失能**：`_fire` 现在允许 `stopDisable` 在本地急停锁存中执行（失能比急停低一层，必须可用）。
 - **回默认可观测**：`gamepad_node` 订阅 `/arm/cmd_result`；kind=5 被 controller 拒绝时写日志并发 `home_fail` 事件，不再静默。
 - **急停/失能双向联动**：`input_map_sync/server.py` 新增 `GET/POST /api/gamepad-ctl`（落盘 `~/.config/armgo2/gamepad-ctl.json`）；界面急停按钮 POST `{estop:bool}`，`gamepad_node` 0.5 s 轮询本地锁存；手柄本地急停/失能发 `action=estop/disable_all` 事件，界面更新按钮/徽章。界面停止(失能)也 POST `{stopDisable:true}`。
 - **#3 待复测**：用户报告 #3 点动偶发一直动、双击回默认偶发不执行。本轮已加日志：点动开始/停止打印 axis1，controller 拒绝打印 seq/kind/原因；请复测后按 `journalctl -u gamepad -n 100` 的 axis1 判断是回中漂移还是停止帧丢失。
+
+## 5.5 手柄↔电机变化诊断日志（2026-11-11）
+
+- `Jetson_Orin_NX/tools/diag/hand_motor_log.py` 只读：独立读 `/dev/input/js0`（evdev 多读者），并订阅 `/arm/gamepad_event`、`/arm/gamepad_raw`、`/arm/joint_cmd`、`/arm/cmd_result`、`/arm/motor_states`、`/arm/status`，写 `/tmp/claude/armgo2/hand_motor.jsonl`（每行带 `t_mono`）。
+- 用途：双击回默认/失能是否真的触发、D-pad/加速键在 Linux 是 button 还是 axis、点动命令间隔、stop 后 0.6 s 内是否还有位移，全部按同一时间轴可对。
+- 摘要：`python3 /home/nvidia/gamepad/hand_motor_report.py /tmp/claude/armgo2/hand_motor.jsonl`。
+- 2026-11-11 首份日志（219 s）事实：`jog.rateHz` 当时仍是 30（命令间隔中位数 40 ms，不是 10 Hz）；`fast` 绑成 axis4，界面默认 A；`stopDisable` 15 次 `cmd_result ok`，但 `#3/#4` stop 后 0.6 s 内仍分别位移 +0.77°/−1.20°；Y/方向键当时没有原始事件（用户未按或未映射）。这些是后来改 10 Hz、A 兜底、D-pad axis 6/7 的依据。
 
 ## 5.4 上电位置档案（2026-11-11 复查）
 
@@ -134,7 +144,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - IMU 角色开机竞态：CH340 刚枚举时第一条 LOG VERSION 可能丢，设备会先按 `usb_path:...` 记成 `unassigned`（实测 base 被记成 `usb_path:1-3.2.3`，muzzle 数据被 `unassigned` 流叠加到 387 Hz）。`daemon.py` 的 `open_and_identify()` 现在对弱身份多问两次 UUID，`imu-daemon.service` 也会等两个 `/dev/ttyUSB*` 出现后再 settle 2 s。看到 `unassigned` 先 `ls -l /dev/ttyUSB*` 与 `journalctl -u imu-daemon` 的「已打开 ... -> usb_path」；必要时 `systemctl restart imu-daemon` 再识别。
 - `file://` 与 `http://` 的 localStorage 是两份配置；换启动方式会“丢配置”，先导出 JSON。
 - `real_bridge` 的 `--allow-commands` 不等于 controller 开放；看 `tcp_gateway allow_joint_cmd` 与 `read_only`。
-- 手柄问题已经证明不只是“轴反了”：双执行、队列覆盖、停止单帧、回默认顺序都修过；2026-11-11 发现双击窗口 0.42 s 太短（已改 0.60 s），并纠正了**松手阈值方向错误**：先前把阈值从 dz*0.6 降到 dz*0.35，反而使 0.2 的漂移仍锁存为按下；现在用 `max(0.20, dz*0.8)`。若仍偶发一直动，先看 `journalctl -u gamepad` 停止行的 `axis1` 是否回中。
+- 手柄问题已经证明不只是“轴反了”：双执行、队列覆盖、停止单帧、回默认顺序都修过；2026-11-11 发现双击窗口 0.42/0.60 s 都太短（已改 0.90 s），并纠正了**松手阈值方向错误**：先前把阈值从 dz*0.6 降到 dz*0.35，反而使 0.2 的漂移仍锁存为按下；现在用 `max(0.20, dz*0.8)`。若仍偶发一直动，先看 `journalctl -u gamepad` 停止行的 `axis1` 是否回中。
 - `gamepad.service` 不能写 `Wants=arm-telemetry.service`：手动 motion 栈运行时启动手柄会把只读栈一起拉起，两个 controller/can_bridge 抢 `/dev/pcanusb32`，gateway 抢 8888（`OSError: Address already in use`）。现在只保留 `After=arm-telemetry.service`，不加 `Wants`。
 - 启动只读栈前先确认手动 motion 栈的 launch/子节点全退；`kill -INT` 对 nohup 后台进程不可靠，用 `ps` 找到 PID 后 `kill -TERM`，并检查 8888 没有旧 listener。
 - bridge 现在写入即返回：`/cmd` 的 `ok:true` 只表示「已写给网关」，不代表 controller 执行；执行结果看 `/arm/cmd_result` 日志。需要确认网关 ACK 时看 bridge stdout 的「网关拒绝命令」。

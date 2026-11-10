@@ -32,14 +32,15 @@ SCHEMA = "armgo2.input-map.v1"
 STORE = os.path.expanduser("~/.config/armgo2/input-map.json")
 CTL_STORE = os.path.expanduser("~/.config/armgo2/gamepad-ctl.json")
 DEV = "/dev/input/js0"
-DOUBLE_S = 0.60   # 双击窗口；0.42 太短，用户偶尔双击稍慢就完全不执行
+DOUBLE_S = 0.90   # 双击窗口；0.42/0.60 都出现过“按三四次才触发”，遥控器双击本就不快
 
 # Linux xpad: 0 A,1 B,2 X,3 Y,4 LB,5 RB,6 Back,7 Start,8 Guide,9 LS,10 RS
 # 浏览器标准: 0 A,1 B,2 X,3 Y,4 LB,5 RB,6 LT,7 RT,8 Back,9 Start,10 LS,11 RS,12~15 dpad
 BROWSER_BUTTON_TO_LINUX = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5,
                            8: 6, 9: 7, 10: 9, 11: 10, 16: 8}
 # Linux js: 0 LX,1 LY,2 LT,3 RX,4 RY,5 RT,6 dpadX,7 dpadY
-BROWSER_AXIS_TO_LINUX = {0: 0, 1: 1, 2: 3, 3: 4, 4: 2, 5: 5}
+# 6/7 是十字方向键；不映射时 _raw 会直接丢掉，界面“按键绑定”就抓不到方向键。
+BROWSER_AXIS_TO_LINUX = {0: 0, 1: 1, 2: 3, 3: 4, 4: 2, 5: 5, 6: 6, 7: 7}
 LINUX_BUTTON_TO_BROWSER = {v: k for k, v in BROWSER_BUTTON_TO_LINUX.items()}
 LINUX_AXIS_TO_BROWSER = {v: k for k, v in BROWSER_AXIS_TO_LINUX.items()}
 
@@ -348,6 +349,17 @@ class GamepadNode(Node):
             self.stick_latch[key] = latched
         return int(idx) == latched
 
+    def _fast_pressed(self):
+        """加速：优先用映射里的 fast 绑定；同时兜底 A（浏览器 button 0）。
+
+        2026-11-11：映射文件里的 fast 曾绑成 axis4（LT），而界面默认是 A；
+        用户在界面上改倍率后按 A 完全没反应，误以为倍率无效。这里保留映射，
+        但 A 仍能加速，避免两套默认互相打架。
+        """
+        if self._pressed("fast"):
+            return True
+        return bool(self.js.buttons.get(0))
+
     def _pressed(self, action):
         b = self._binding(action)
         if not isinstance(b, dict):
@@ -485,7 +497,8 @@ class GamepadNode(Node):
             if now - self.last_switch < 0.18:
                 return
             self.last_switch = now
-        if self.estop and action != "estopToggle":
+        # 失能是比急停更低一层的安全动作：急停锁存中也必须允许执行。
+        if self.estop and action not in ("estopToggle", "stopDisable"):
             print("[warn] 本地急停锁存中，忽略 %s" % action, flush=True)
             return
         if action == "estopToggle":
@@ -552,8 +565,8 @@ class GamepadNode(Node):
         rate = max(5.0, min(50.0, rate))
         if now - self.jog_last >= 1.0 / rate:
             self.jog_last = now
-            base = 5.0
-            speed = base * (float((self.map_cfg.get("jog") or {}).get("fastMul", 5)) if self._pressed("fast") else 1.0)
+            base = float((self.map_cfg.get("jog") or {}).get("baseDps", 10.0) or 10.0)
+            speed = base * (float((self.map_cfg.get("jog") or {}).get("fastMul", 5)) if self._fast_pressed() else 1.0)
             self._publish(self.selected, 6, spd=wanted * speed)
 
     def _tick(self):

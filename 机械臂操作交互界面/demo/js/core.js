@@ -1104,7 +1104,7 @@ window.APP = window.APP || {};
   };
 
   /* ---------- 按住点动：真机用相对增量，松开立即 stop-hold ---------- */
-  var JOG = { timer: null, id: 0, dir: 0, speedDps: 5, rateHz: 10, stopToken: 0 };
+  var JOG = { timer: null, id: 0, dir: 0, speedDps: 10, rateHz: 10, stopToken: 0 };
 
   function jogTick() {
     if (!JOG.id || !JOG.dir) return;
@@ -1129,7 +1129,7 @@ window.APP = window.APP || {};
     if (mock.estop) { log.error("急停保持中：已拒绝点动（先解除急停）"); return false; }
     if (!m.online) { log.error(m.name + " 离线，点动未发送"); return false; }
     var sp = Number(speedDps);
-    if (!isFinite(sp) || sp <= 0) sp = 5;
+    if (!isFinite(sp) || sp <= 0) sp = 10;
     if (m.limMaxSpd != null && sp > m.limMaxSpd) { log.warn("点动速度 " + sp + "°/s 被限到 " + m.limMaxSpd + "°/s"); sp = m.limMaxSpd; }
     if (APP.limit && !APP.limit.blockJog(m, dir > 0 ? 1 : -1, sp)) return false;
     JOG.speedDps = Math.max(0.5, Math.min(20, sp));

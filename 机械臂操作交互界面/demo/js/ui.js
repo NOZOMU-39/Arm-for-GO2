@@ -1740,6 +1740,12 @@
     var el = U.$("#limitBanner");
     if (el) el.classList.add("hidden");
   };
+  /* 报警横幅只做“已读/消音”，不解除限幅锁存；真正的解锁仍是角度回到限幅内 2°。
+     旧版横幅没有关闭入口，越限状态又必须保留，导致用户只能一直看着它。 */
+  UI.dismissLimitBanner = function () {
+    UI.hideLimitBanner();
+    log.info("限幅横幅已收起；限幅锁存仍在，角度回到限幅内后会自动解除");
+  };
   UI.syncAlarmBadge = function () {
     var al = U.$("#alarmBadge");
     if (!al) return;
@@ -1816,9 +1822,14 @@
     bus.on("limit-alarm", function (d) { UI.showLimitAlarm(d || {}); });
     bus.on("limit-block", function (d) { if (d && d.msg) UI.showLimitBanner(d.msg, false); });
     bus.on("limit-clear", function (d) {
-      if (!APP.limit || APP.limit.activeCount() === 0) UI.hideLimitBanner();
+      if (!APP.limit || APP.limit.activeCount() === 0) {
+        UI.hideLimitBanner();
+        UI.closeLimitModal();
+      }
       UI.syncAlarmBadge();
     });
+    var _lb = U.$("#limitBanner");
+    if (_lb) _lb.addEventListener("click", function () { UI.dismissLimitBanner(); });
     bus.on("estop-changed", function (on) {
       var b = U.$("#btnEStop"), r = U.$("#btnRelease");
       b.classList.toggle("latched", on);
