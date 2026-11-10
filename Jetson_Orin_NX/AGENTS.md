@@ -57,6 +57,7 @@
 - P6.3：`/arm/cmd_result`（`std_msgs/String` JSON `motor_id/kind/ok/reason`）随遥测回界面，区分“网关 ACK”与“controller 最终放行/拒绝”；实测 read_only 下 `ok:false reason=read_only=true`。
 - **2026-11-11 00:48 首次真实小运动通过**：#4 手腕Pitch `-6.67° → -3.66°`（3.01°，5°/s），再回 `-6.67°`，最后 stop-hold；全程 ACK `ok:true`、controller 放行、遥测 deg 与目标一致、err=0。**副作用坑**：0x07 短连接也会被网关当普通 TCP 客户端收到 CAN 推送帧，桥原实现读到第一帧不是 0x08 就报“ACK 类型异常”；已改为循环跳过非 0x08 帧直到 ACK。
 - **命令序号与超时（2026-11-11）**：`JointCmd` 增 `uint32 seq`；桥每条命令自增序号，网关 ACK 与 `/arm/cmd_result` 原样带回，桥校验 ACK 序号；桥在 `link_up=false` 或最近 2 s 无遥测时直接拒绝命令。实测 ACK `seq:1`、结果 `seq:1`。
+- **按住点动（2026-11-11，代码完成待真机验证）**：demo 选中设备「控制」页新增「按住 − / + 点动」；按住每 0.1 s 发一次 0.5° 相对增量，松开或窗口失焦立即 stop-hold；真机走 kind=2，虚拟走 mock。
 - 回滚基线：本地 `D:\CodexCache\backups\arm-go2\2026-11-11-p62\`；Jetson `~/backups/2026-11-11-p62/`。
 
 ## 通信冻结（2026-11-11）

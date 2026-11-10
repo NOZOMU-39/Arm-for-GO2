@@ -1129,6 +1129,21 @@
         if (mode === "rel") mock.moveBy(m.id, v); else mock.moveTo(m.id, v);
       };
       var st = U.el("button", "ghost", "停止"); st.onclick = function () { mock.stop(m.id); };
+      var jogRow = U.el("div", "btnrow");
+      var jogMinus = U.el("button", "ghost", "按住 − 点动");
+      var jogPlus = U.el("button", "ghost", "按住 + 点动");
+      function bindJog(btn, dir) {
+        btn.addEventListener("pointerdown", function (ev) {
+          ev.preventDefault();
+          try { btn.setPointerCapture(ev.pointerId); } catch (e) {}
+          APP.jogStart(m.id, dir);
+        });
+        ["pointerup", "pointercancel", "pointerleave"].forEach(function (n) {
+          btn.addEventListener(n, function () { APP.jogStop(m.id); });
+        });
+      }
+      bindJog(jogMinus, -1); bindJog(jogPlus, 1);
+      jogRow.appendChild(jogMinus); jogRow.appendChild(jogPlus);
       var def = U.el("button", "ghost", "移动到默认位置"); def.onclick = function () { mock.goDefault(m.id); };
       var dis = U.el("button", "danger", "失能"); dis.onclick = function () { mock.disable(m.id); };
       br.appendChild(go); br.appendChild(st); br.appendChild(def); br.appendChild(dis);
@@ -1136,7 +1151,9 @@
       card.appendChild(U.el("h4", null, "位置控制"));
       card.appendChild(row("模式", modeSel));
       card.appendChild(targetRow);
+      card.appendChild(jogRow);
       card.appendChild(br);
+      card.appendChild(hint("按住点动 = 每 0.1 s 发一次 0.5° 相对增量，松开立刻 stop-hold；真机模式有效。"));
       card.appendChild(hint("绝对 = 直接走到这个角度；相对 = 在当前角度上加减（到限位会被夹住）。"));
       card.appendChild(hint("急停保持中时，这里的运动指令会被拦截。"));
       host.appendChild(card);
