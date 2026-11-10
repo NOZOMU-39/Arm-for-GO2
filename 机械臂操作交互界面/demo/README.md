@@ -13,6 +13,11 @@
 - 打包版固定走 Jetson TCP + 真机数据：隐藏顶栏「虚拟数据」开关和连接页「数据」下拉，默认就是真机。
 - mock 数据与虚拟总线不进入成品构建；开发版继续保留，方便无硬件调试。
 
+## 第七十三版改了什么
+
+- P6.3：controller 的最终结果经 `/arm/cmd_result` → 网关遥测 `cmd_result` 回到界面；放行/拒绝会写日志。
+- 实测：read_only 下 stop-hold 网关 ACK `ok:true`，controller 结果 `ok:false reason=read_only=true`，两条通路能分辨。
+
 ## 第七十二版改了什么
 
 - P6.3 第一段：0x07 指令增加网关级 0x08 ACK；桥等待 ACK 后才回报成功，网关未开/载荷非法会明确返回 ok:false。
