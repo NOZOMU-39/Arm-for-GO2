@@ -43,6 +43,11 @@ joystick 布局。
 - 手柄拔掉或读失败：立刻停当前速度，等待重新插上；controller 的 350 ms 看门狗是第二道保险。
 - 本程序只发命令，不直接驱动电机；真正执行仍经 controller 的限幅/在线/急停/看门狗。
 
+## 日志页
+
+操作事件（切换电机、点动起停、急停、失能、回默认位置）发布到 `/arm/gamepad_event`；
+`tcp_gateway` 把它并进 0x06 遥测，Windows 桥 SSE 转发，demo 日志区显示「手柄：…」。
+
 ## 映射同步服务
 
 交互界面把映射推到 Jetson 的 `tools/input_map_sync/server.py`（默认 8899），落盘到
