@@ -610,7 +610,7 @@ window.APP = window.APP || {};
       } else {
         m.E4 = v - m.raw / m.gear * m.dir;
       }
-      log.ok("设零完成：" + m.name + " 当前位置 = " + U.fmt(v, 2) + "°");
+      log.ok("标定完成：" + m.name + " 的当前位置定义为 " + U.fmt(v, 2) + "°" + (v === 0 ? "（零点）" : "（偏移）"));
       bus.emit("motor-cfg-changed", m);
     },
     setLimits: function (id, min, max) {
