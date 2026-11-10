@@ -295,13 +295,20 @@ class GamepadNode(Node):
     def _ids(self):
         return list(self.motor_ids) if self.motor_ids else []
 
+    def _stop_hold(self, mid, repeats=5, gap=0.2):
+        """停止保持重复发：与旧界面 jogStop 一致，防止单帧丢失后电机继续转。"""
+        now = time.monotonic()
+        self._publish(mid, 3)
+        for i in range(1, int(repeats)):
+            self.stop_queue.append((now + gap * i, mid))
+
     def _stop_all(self):
         ids = self._ids()
         if not ids:
             return
         for mid in ids:
-            self._publish(mid, 3)
-        print("[warn] 已给 %s 发 stop-hold" % ids, flush=True)
+            self._stop_hold(mid)
+        print("[warn] 已给 %s 发 stop-hold（含重发）" % ids, flush=True)
 
     def _cycle(self, step):
         ids = self._ids()
@@ -385,8 +392,12 @@ class GamepadNode(Node):
             self._event("停止失能（全部 %s）" % self._ids())
             print("[warn] 停止失能：已下发 %s" % self._ids(), flush=True)
         elif action == "goDefault":
-            self.home_queue = [(time.monotonic() + 0.2 * i, mid) for i, mid in enumerate(self._ids())]
-            self._event("回默认位置排队（%s）" % self._ids())
+            # 与旧界面 goDefaultAllSeq 一致：按 ID 从高到低逐台下发，不能四台同时动。
+            # 间隔放宽到 0.5 s，让操作者能看清“依次慢慢动”。
+            order = sorted(self._ids(), reverse=True)
+            self.home_queue = [(time.monotonic() + 0.5 * i, mid) for i, mid in enumerate(order)]
+            self._event("回默认位置排队（%s，从高到低）" % order)
+            print("[info] 回默认位置排队（从高到低）: %s" % order, flush=True)
         elif action == "nextMotor":
             self._cycle(1)
         elif action == "prevMotor":
@@ -400,15 +411,18 @@ class GamepadNode(Node):
             wanted = -1
         if self.estop or wanted == 0 or self.selected is None:
             if self.jog_dir:
-                self._publish(self.jog_id, 3)
+                self._stop_hold(self.jog_id)
                 self._event("点动停止 #%s" % self.jog_id, motor_id=self.jog_id, action="jog_stop")
-                print("[info] 点动停止 #%s" % self.jog_id, flush=True)
+                print("[info] 点动停止 #%s（stop-hold 重发）" % self.jog_id, flush=True)
                 self.jog_dir = 0
                 self.jog_id = None
             return
         if self.jog_dir != wanted or self.jog_id != self.selected:
             if self.jog_dir:
-                self._publish(self.jog_id, 3)
+                self._stop_hold(self.jog_id)
+            # 新点动开始前清掉该电机尚未发完的 stop-hold 重发；
+            # 否则松手后 1 s 内再次推杆，会被上一轮的补发停止帧打断。
+            self.stop_queue = [x for x in self.stop_queue if x[1] != self.selected]
             self.jog_dir = wanted
             self.jog_id = self.selected
             self.jog_last = 0.0
