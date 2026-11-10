@@ -24,6 +24,6 @@ tcp_gateway                        # Jetson: 起网关(需 can_bridge 已跑)
 - 帧协议细节（封装/批帧/命令码）以 `wifi_can_client.py` 为兼容基准，改动须与它互测
 - 遥测（P6.1，2026-11-10）：客户端发命令 `0x0A20` 订阅后，网关把 `/arm/motor_states` 与 `/arm/status` 转成 `0x06` 帧即时推送（1B 版本 + UTF-8 JSON，字段 `type/id/online/deg/vel/cur/src/err` 或 `mode/lock_reason/online_ids/...`）；NaN 一律转 `null`，否则前端 `JSON.parse` 整帧失败。旧客户端不订阅就收不到，协议保持兼容。
 - 只读模式：参数 `allow_can_send:=false` 时网关丢弃一切 `0x04` CAN 发送（连误发也不上总线）；同时 arm_controller 以 `read_only:=true` 运行，只发 9A/9C/92 查询帧，不发 0x81、拒绝任何 JointCmd。启动：`ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true`（can_bridge + 只读 controller + 只读网关）。
-- 语义控制（P6.2，2026-11-11）：帧类型 `0x07 JOINT_CMD` 载荷 JSON `{"motor_id","kind","deg","spd_dps"}`；参数 `allow_joint_cmd:=true` 时才转 `/arm/joint_cmd`，最终由 controller 做限幅/在线/急停安全链。`allow_can_send` 仍为 false，0x07 不直接发 CAN。启动示例：`telemetry:=true read_only:=false allow_joint_cmd:=true`；默认两者 false/true，保持只读。
+- 语义控制（P6.2，2026-11-11）：帧类型 `0x07 JOINT_CMD` 载荷 JSON `{"motor_id","kind","deg","spd_dps"}`；参数 `allow_joint_cmd:=true` 时才转 `/arm/joint_cmd`，最终由 controller 做限幅/在线/急停安全链。`allow_can_send` 仍为 false，0x07 不直接发 CAN。网关收到 0x07 后回 `0x08 CMD_ACK`（JSON `ok/error/motor_id`），只表示网关已收/已转，**不代表 controller 已执行**。启动示例：`telemetry:=true read_only:=false allow_joint_cmd:=true`；默认两者 false/true，保持只读。
 - 发布节流（2026-11-10 实测）：controller 只在样本变化时发布 MotorState，静止时 1 s 心跳；轮询 500 ms 下每台每周期约 2 个角度样本（约 4 Hz），不再按 10 Hz 重复推同一值。
 - 读超时 ≠ 断开（2026-09-06 修复）：客户端静默 >1s 曾被踢下线（界面设零节奏 0x64 后停 1s → 0x76 永远发不出，真机 03:16 事故）——现纯静默超时抛 TimeoutError 上层 continue，仅半帧超时/对端关闭才断开；回归测试 4 条在 `test/test_frames.py`

@@ -53,7 +53,7 @@
 - `tcp_gateway` 新增帧类型 **0x07 JOINT_CMD**（JSON：`motor_id/kind/deg/spd_dps`）；默认 `allow_joint_cmd=false`，只有显式打开才转 `/arm/joint_cmd`。
 - 指令不直接发 CAN：`allow_can_send` 仍为 false；controller 负责限幅、在线、急停与 0x81 安全链，拒绝时不落总线。
 - 启动：`ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true ...`；默认 `read_only=true`、`allow_joint_cmd=false`，即仍只读。
-- Windows 桥 `real_bridge.py` 默认只读；只有 `--allow-commands` 才接受 `POST /cmd`。已实测 stop-hold 通路；9999° 越限被 controller 拦截。
+- Windows 桥 `real_bridge.py` 默认只读；只有 `--allow-commands` 才接受 `POST /cmd`。网关回 `0x08 CMD_ACK`（只表示已转 `/arm/joint_cmd`，不代表已执行）。已实测 stop-hold 通路与 ACK；9999° 越限被 controller 拦截。
 - 回滚基线：本地 `D:\CodexCache\backups\arm-go2\2026-11-11-p62\`；Jetson `~/backups/2026-11-11-p62/`。
 
 ## 通信冻结（2026-11-11）
