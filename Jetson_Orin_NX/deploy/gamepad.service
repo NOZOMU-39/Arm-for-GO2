@@ -1,0 +1,17 @@
+[Unit]
+Description=Jetson gamepad -> /arm/joint_cmd (js0)
+After=network.target arm-telemetry.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=nvidia
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/nvidia/ROS2/arm_ws/install/setup.bash; exec /usr/bin/python3 /home/nvidia/gamepad/gamepad_node.py'
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

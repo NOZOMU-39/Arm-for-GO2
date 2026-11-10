@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import rclpy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -149,7 +150,11 @@ class ArmControllerNode(Node):
         self._last_pub_ts = {}
         self._jog_until = {}          # mid -> (deadline, seq)：速度点动看门狗
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
-        self.sub_cmd = self.create_subscription(JointCmd, "/arm/joint_cmd", self._on_joint_cmd, Q())
+        # JointCmd 用互斥回调组串行处理：MultiThreadedExecutor 下若并发进入
+        # _on_joint_cmd，stop 与 jog 可能乱序（表现为某台不响应/停不下来）。
+        self._cmd_group = MutuallyExclusiveCallbackGroup()
+        self.sub_cmd = self.create_subscription(
+            JointCmd, "/arm/joint_cmd", self._on_joint_cmd, Q(), callback_group=self._cmd_group)
         self.pub_cmd_result = self.create_publisher(String, "/arm/cmd_result", Q())
         self.pub_tx = self.create_publisher(CanFrame, "/arm/can/tx", Q())
 

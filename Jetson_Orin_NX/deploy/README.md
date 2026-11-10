@@ -10,6 +10,8 @@
 | `jetson-performance.service` | `/etc/systemd/system/` | 在 `nvpmodel.service` 之后、IMU/臂栈之前把 CPU governor 设成 `performance`；oneshot |
 | `imu-daemon.service` | `/etc/systemd/system/` | 双路 IMU 1000 Hz 常驻采集（串口唯一主人），崩溃自动拉起 |
 | `imu-ros.service` | `/etc/systemd/system/` | `/imu/<role>/data_raw` 200 Hz + `/imu/<role>/status` 5 Hz |
+| `gamepad.service` | `/etc/systemd/system/` | Jetson 手柄读 `/dev/input/js0` → `/arm/joint_cmd`；只 `After=arm-telemetry`，**不要加 `Wants`**（否则手动 motion 栈运行时启动手柄会把只读栈一起拉起，抢 pcan/8888） |
+| `input-map-sync.service` | `/etc/systemd/system/` | 界面映射推送到 8899，落盘 `~/.config/armgo2/input-map.json`；独立于臂栈 |
 | `arm-stack.service` | `/etc/systemd/system/` | **旧界面主模式（can0/netdev）**；2026-11-11 起 `disable`，chardev 下等不到 can0，不要与 `arm-telemetry` 同时开 |
 | `arm-ip.sh` | `/usr/local/bin/arm-ip` | 查 Jetson 当前 IP + 控制栈状态（野外填界面 IP 用） |
 | `arm-net-watch.sh` | `~/.local/bin/` | 网络哨兵：双无（无有线无 WiFi）时桌面提醒；恢复提醒 |
@@ -24,7 +26,8 @@
 ## 安装（在 Jetson 上跑 `install.sh`，需要 sudo 密码）
 
 ```bash
-# 先把本 deploy 目录拷到 Jetson 任意位置, 然后:
+# 把整个 Jetson_Orin_NX 目录拷到 Jetson（install.sh 还要读 ../tools/gamepad 与 ../tools/input_map_sync）
+cd ~/Jetson_Orin_NX/deploy
 ./install.sh
 ```
 
@@ -32,9 +35,11 @@
 
 ```bash
 arm-ip                                  # 查 IP/栈状态(野外第一步)
-systemctl status arm-telemetry imu-daemon imu-ros jetson-performance
+systemctl status arm-telemetry imu-daemon imu-ros jetson-performance gamepad input-map-sync
 systemctl restart arm-telemetry         # 重启只读臂栈
 systemctl restart imu-ros               # 重启 IMU 发布节点
+systemctl restart gamepad                # 手柄节点（无 js0 时会等）
+systemctl restart input-map-sync         # 映射同步服务
 journalctl -u arm-telemetry -n 50       # 臂栈日志
 journalctl -u imu-daemon -n 50          # IMU 采集日志
 systemctl --user status arm-net-watch   # 网络哨兵状态
@@ -51,4 +56,5 @@ systemctl --user status arm-net-watch   # 网络哨兵状态
 - 重启后 IMU 服务可能短暂显示 `activating (auto-restart)`，那是在等 CH340/设备枚举；服务每 5 s 重试，`imu-ros` 启动前会等 daemon socket（最多 120 s），不要手工再起一份。
 - `imu_ros_node` 的 subscribe 应答和二进制流可能同包：节点已按第一个换行切并保留 rest（2026-11-11 修复），不要再改回 `endswith` 写法。
 - CH340 刚枚举时第一条 LOG VERSION 可能丢，daemon 会把设备降级成 `usb_path:...` 并记成 `unassigned`；`daemon.py` 现对弱身份多问两次 UUID，`imu-daemon.service` 也会等两个 `/dev/ttyUSB*` 后 settle 2 s。
+- 手柄/映射服务：源码在 `Jetson_Orin_NX/tools/gamepad/gamepad_node.py` 与 `tools/input_map_sync/server.py`，`install.sh` 会装到 `~/gamepad/` 并复制两个 unit。手柄接收器插 Jetson 后才有 `/dev/input/js0`；没有设备时服务保持运行、每 2 s 重试打开，不要反复重启。
 - 改服务文件后：`sudo systemctl daemon-reload && sudo systemctl restart <unit>`。

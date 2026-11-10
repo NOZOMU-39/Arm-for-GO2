@@ -20,7 +20,7 @@
     /* 低频心跳，证明总线在跑（不刷屏） */
     setInterval(function () {
       var on = APP.mock.motors.filter(function (m) { return m.online; }).length;
-      log.tx("心跳：在线 " + on + "/" + APP.mock.motors.length + " 台，总线 " + APP.mock.framesPerSec + " 帧/秒，界面 " + APP.store.cfg.rates.uiPushHz + " Hz");
+      log.tx("心跳：在线 " + on + "/" + APP.mock.motors.length + " 台，总线 " + APP.mock.framesPerSec + " 帧/秒，界面 " + APP.store.cfg.rates.uiPushMs + " ms");
     }, 15000);
 
     bus.on("motor-cfg-changed", function () { APP.ui.renderSidebar(); });
