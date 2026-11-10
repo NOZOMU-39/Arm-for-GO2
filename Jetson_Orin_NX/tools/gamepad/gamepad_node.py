@@ -60,6 +60,8 @@ DEFAULT_MAP = {
 
 JS_EVENT = struct.Struct("=IhBB")
 JS_BUTTON, JS_AXIS, JS_INIT = 0x01, 0x02, 0x00
+# 同一根摇杆的轴配对（Linux js 轴号）：0/1=左杆 X/Y，3/4=右杆 X/Y；2/5 是扳机，不配对
+AXIS_PAIR = {0: 1, 1: 0, 3: 4, 4: 3}
 
 
 def load_map():
@@ -201,6 +203,24 @@ class GamepadNode(Node):
     def _binding(self, action):
         return self._cfg().get(action)
 
+    def _axis_allowed(self, idx):
+        """斜推判定：同一根摇杆 X/Y 都过死区时，只让幅度大的那个轴生效。
+
+        推右上角时 X 和 Y 同时过门槛，旧逻辑会同时触发「点动+」和「切换↓」；
+        相等时优先纵向(Y)，宁可点动也不要误切电机。
+        """
+        pair = AXIS_PAIR.get(int(idx))
+        if pair is None:
+            return True
+        dz = self._deadzone()
+        a = abs(float(self.js.axes.get(int(idx), 0.0)))
+        b = abs(float(self.js.axes.get(pair, 0.0)))
+        if a <= dz or b <= dz:
+            return True
+        if abs(a - b) < 1e-9:
+            return int(idx) in (1, 4)
+        return a > b
+
     def _pressed(self, action):
         b = self._binding(action)
         if not isinstance(b, dict):
@@ -211,6 +231,9 @@ class GamepadNode(Node):
         if b.get("type") == "axis":
             idx = BROWSER_AXIS_TO_LINUX.get(int(b.get("index", -1)))
             if idx is None:
+                return False
+            if not self._axis_allowed(idx):
+                self.axis_down[action] = False
                 return False
             val = float(self.js.axes.get(idx, 0.0))
             sign = 1.0 if int(b.get("dir", 1)) >= 0 else -1.0

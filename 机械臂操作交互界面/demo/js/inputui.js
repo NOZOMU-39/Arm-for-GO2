@@ -196,7 +196,7 @@
     };
     dzRow.appendChild(dzIn); dzRow.appendChild(dzOut);
     card1.appendChild(dzRow);
-    card1.appendChild(U.el("div", "inp-note", "死区越大越不灵敏：推过死区才算按下，退回死区的六成才算松开。Jetson 手柄同样生效，改完约 1 秒同步到板上；切换电机另有 180ms 冷却。"));
+    card1.appendChild(U.el("div", "inp-note", "死区越大越不灵敏：推过死区才算按下，退回死区的六成才算松开。斜推时只认幅度大的主方向，不会同时点动和切换。Jetson 手柄同样生效，改完约 1 秒同步到板上；切换电机另有 180ms 冷却。"));
     right.appendChild(card1);
 
     /* 手柄测试 */

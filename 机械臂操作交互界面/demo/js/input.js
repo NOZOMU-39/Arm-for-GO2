@@ -302,6 +302,18 @@
 
   /* ---------- 动作判定 ---------- */
   var axisHold = {};
+  function axisAllowed(pad, index) {
+    /* 同一根摇杆斜推时只认主方向：0/1=左杆 X/Y，2/3=右杆 X/Y；相等时优先纵向 */
+    var pairMap = { 0: 1, 1: 0, 2: 3, 3: 2 };
+    var pair = pairMap[index];
+    if (pair == null) return true;
+    var dz = Number(cfg().gamepad.deadzone) || 0.35;
+    var a = Math.abs((pad.axes && pad.axes[index]) || 0);
+    var b = Math.abs((pad.axes && pad.axes[pair]) || 0);
+    if (a <= dz || b <= dz) return true;
+    if (Math.abs(a - b) < 1e-9) return index === 1 || index === 3;
+    return a > b;
+  }
   function sourceActive(device, binding, pad, key) {
     if (binding == null) return false;
     if (device === "keyboard") return !!pressedKeys[binding];
@@ -309,8 +321,9 @@
     if (device === "gamepad") {
       if (!pad) return false;
       if (binding.type === "button") return !!(pad.buttons[binding.index] && pad.buttons[binding.index].pressed);
+      if (!axisAllowed(pad, binding.index)) return false;
       var v = pad.axes[binding.index] || 0;
-      var dz = Number(cfg().gamepad.deadzone) || 0.28;
+      var dz = Number(cfg().gamepad.deadzone) || 0.35;
       var off = dz * 0.6;   /* 回差：比死区再往回退 40% 才算松开，防止在门槛上来回抖 */
       var k = key || ("pad:" + binding.index + ":" + binding.dir);
       var on = !!axisHold[k];
