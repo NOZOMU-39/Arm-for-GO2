@@ -12,7 +12,7 @@
 - **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。测完是否回只读由用户决定；本会话按用户要求保持 motion-enabled。
 - **四台电机**：1 基座云台Yaw（约 0.42°）、2 大臂Pitch（约 94.01°，error=2 为上限锁存；已进入 demo 限幅报警，需反向回限幅内）、3 小臂Pitch（约 -167.99°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -5.30°）。部分「无响应」还要看方向；#2 上限 94°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
-- **最近提交**：`f5db4ee`（上电位置核对 + 手柄松手阈值纠正）、`693a8dc`（Jetson 文档）；此前 `b7862b8`（速率栏 + 键鼠点动链路）。
+- **最近提交**：`982f04c`（限位落盘 + 手柄点动 10 Hz + 状态回传 30 Hz）、`c0c6e0c`（文档）；此前 `f5db4ee`（上电位置核对 + 手柄松手阈值纠正）、`b7862b8`（速率栏 + 键鼠点动链路）。
 
 ## 2. 文件地图
 
