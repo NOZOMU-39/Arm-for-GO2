@@ -366,9 +366,10 @@ class GamepadNode(Node):
             sign = 1.0 if int(b.get("dir", 1)) >= 0 else -1.0
             v = val * sign
             dz = self._deadzone()
-            # 松开门槛必须比按下门槛低得多：否则摇杆轻微漂移/回中不到位时会一直发速度。
-            # 0.55 死区时旧门槛是 0.33，现在 0.19；0.3 死区时是 0.12。
-            rel = max(0.12, dz * 0.35)
+            # 松开门槛 = 死区的 80%（0.55→0.44，0.35→0.28），不能低于回中漂移值。
+            # 2026-11-11 修正：此前改成 0.35 倍（0.55→0.19）反而更粘——摇杆停在 0.2 时
+            # 仍被锁存为按下，表现为 #3 一直动、双击回默认被当成手动点动清掉。
+            rel = max(0.20, dz * 0.8)
             prev = bool(self.axis_down.get(action, False))
             if v > dz:
                 down = True

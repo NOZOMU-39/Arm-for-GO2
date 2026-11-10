@@ -97,16 +97,16 @@ window.APP = window.APP || {};
     motors: [
       { id: 1, name: "基座云台Yaw", proto: "V3", note: "X8-Pro 旧拨盘电机", gear: 6, dir: -1,
         E0: -92.97, E0Date: "2026-08-20", E4: 0, limMinDeg: -91, limMaxDeg: 91,
-        defaultPosDeg: 0, restDeg: null, restDegDate: null, restStale: false, online: true },
+        defaultPosDeg: 0, restDeg: null, restDegDate: null, restStale: false, turnDeg: null, online: true },
       { id: 2, name: "大臂Pitch", proto: "V43", note: "X6-40 新 V2 电机", gear: 1, dir: 1,
         E0: null, E4: 170.01, limMinDeg: -40, limMaxDeg: 94, defaultPosDeg: 83,
-        restDeg: 93.76, restDegDate: "2026-11-07", restStale: false, online: true },
+        restDeg: 93.76, restDegDate: "2026-11-07", restStale: false, turnDeg: 10, online: true },
       { id: 3, name: "小臂Pitch", proto: "V43", note: "X6-40 新 V2 电机", gear: 1, dir: 1,
         E0: null, E4: 0, limMinDeg: -171.5, limMaxDeg: 77, defaultPosDeg: -166,
-        restDeg: -171.46, restDegDate: "2026-11-07", restStale: false, online: true },
+        restDeg: -171.46, restDegDate: "2026-11-07", restStale: false, turnDeg: 10, online: true },
       { id: 4, name: "手腕Pitch", proto: "V44", note: "X2-7 新 V4 电机", gear: 1, dir: 1,
         E0: null, E4: -0.01, limMinDeg: -124, limMaxDeg: 85, defaultPosDeg: -6.99,
-        restDeg: 21.91, restDegDate: "2026-11-07", restStale: false, online: true }
+        restDeg: 21.91, restDegDate: "2026-11-07", restStale: false, turnDeg: 12.78, online: true }
     ],
     imus: [
       { id: "base", name: "基座 IMU", model: "HI12S2-MI1-000", uuid: "24B4EB573C480701",
@@ -670,6 +670,10 @@ window.APP = window.APP || {};
         m.E4 = v - m.raw / m.gear * m.dir;
       }
       log.ok("标定完成：" + m.name + " 的当前位置定义为 " + U.fmt(v, 2) + "°" + (v === 0 ? "（零点）" : "（偏移）"));
+      if (m.restDeg != null) {
+        m.restStale = true;
+        log.warn("上电位置档案已失效：" + m.name + " 的零点/偏移变了，参考位显示角随之改变；请把臂摆回上电参考位后重新记录。");
+      }
       bus.emit("motor-cfg-changed", m);
     },
     setLimits: function (id, min, max, maxSpd, maxIq) {
@@ -697,6 +701,7 @@ window.APP = window.APP || {};
       m.restDeg = m.angle();
       m.restDegDate = new Date().toISOString().slice(0, 10);
       m.restStale = false;
+      if (!m.turnDeg) m.turnDeg = (m.proto === "V44") ? 12.78 : (m.proto === "V43" ? 10 : null);
       log.ok("已记为上电位置：" + m.name + " " + U.fmt(m.restDeg, 2) + "°");
       bus.emit("motor-cfg-changed", m);
     },
@@ -744,11 +749,51 @@ window.APP = window.APP || {};
         m.restDeg = snap.angles[m.id];
         m.restDegDate = snap.date.slice(0, 10);
         m.restStale = false;
+        if (!m.turnDeg) m.turnDeg = (m.proto === "V44") ? 12.78 : (m.proto === "V43" ? 10 : null);
       });
       log.ok("已记录整机上电位置（一组关节角，" + this.motors.length + " 个）：" + snap.date);
       bus.emit("motors-changed");
       bus.emit("pose-changed");
     },
+
+    /* 上电位置核对（2026-11-11；旧版 autoCalibRest 的只核对版）
+       仅比较「当前显示角」与 restDeg 的差是否 ≈ N×turnDeg；不写 E4、不发运动命令。
+       真正的 E4 修正必须走 Jetson rest_calib.py --apply（demo 只显示 Jetson 已换算的角，
+       在 demo 里改 E4 只会让显示和实机脱节）。 */
+    checkRest: function () {
+      var results = [], self = this;
+      this.motors.forEach(function (m) {
+        if (m.proto === "V3" || m.restDeg == null) return;
+        var turn = Number(m.turnDeg);
+        if (!isFinite(turn) || turn <= 0) turn = (m.proto === "V44") ? 12.78 : 10.0;
+        var ang = m.angle();
+        var short = Number(m.restDeg) - ang;
+        var N = Math.round(short / turn);
+        var resid = short - N * turn;
+        var ok = Math.abs(resid) <= 2.0;
+        results.push({ id: m.id, name: m.name, rest: Number(m.restDeg), angle: ang,
+          short: short, turn: turn, N: N, resid: resid, ok: ok, stale: !!m.restStale });
+      });
+      if (!results.length) {
+        log.warn("上电位置核对：没有可核对的 V4 档案，先点「记录上电位置」");
+      } else {
+        results.forEach(function (r) {
+          var txt;
+          if (r.stale) txt = "档案已失效（设零后需重标）";
+          else if (r.ok && r.N === 0) txt = "正常（差 " + U.fmt(r.short, 2) + "°）";
+          else if (r.ok) txt = "疑似" + (r.N > 0 ? "少" : "多") + Math.abs(r.N) + "圈（差 " + U.fmt(r.short, 2) + "°，残差 " + U.fmt(r.resid, 2) + "°）";
+          else txt = "差 " + U.fmt(r.short, 2) + "°（非整圈；可能不在上电位置）";
+          r.text = "#" + r.id + " " + r.name + "：" + txt;
+        });
+        var bad = results.filter(function (r) { return !r.ok || r.N !== 0 || r.stale; });
+        if (!bad.length) log.ok("上电位置核对：各台与档案一致");
+        else log.warn("上电位置核对：" + bad.map(function (r) { return r.text; }).join("；") +
+          "。若臂确实在上电参考位，请用 Jetson rest_calib.py 校正 E4；demo 不自动改。");
+      }
+      bus.emit("rest-check", { results: results });
+      return results;
+    },
+
     setDefaultAll: function () {
       var snap = this.snapshot();
       store.cfg.poses = store.cfg.poses || {};

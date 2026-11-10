@@ -334,7 +334,7 @@
       if (!axisAllowed(pad, binding.index)) return false;
       var v = pad.axes[binding.index] || 0;
       var dz = Number(cfg().gamepad.deadzone) || 0.35;
-      var off = Math.max(0.12, dz * 0.35);   /* 松开门槛要明显低于按下门槛；0.6 的死区回差会让回中不到位时一直发速度 */
+      var off = Math.max(0.20, dz * 0.8);   /* 2026-11-11 修正：0.35 倍太低，摇杆停在 0.2 仍锁存；改为死区 80% */
       var k = key || ("pad:" + binding.index + ":" + binding.dir);
       var on = !!axisHold[k];
       if (binding.dir < 0) { if (v < -dz) on = true; else if (v > -off) on = false; }
