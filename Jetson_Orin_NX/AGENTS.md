@@ -55,6 +55,7 @@
 - 启动：`ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true ...`；默认 `read_only=true`、`allow_joint_cmd=false`，即仍只读。
 - Windows 桥 `real_bridge.py` 默认只读；只有 `--allow-commands` 才接受 `POST /cmd`。网关回 `0x08 CMD_ACK`（只表示已转 `/arm/joint_cmd`，不代表已执行）。已实测 stop-hold 通路与 ACK；9999° 越限被 controller 拦截。
 - P6.3：`/arm/cmd_result`（`std_msgs/String` JSON `motor_id/kind/ok/reason`）随遥测回界面，区分“网关 ACK”与“controller 最终放行/拒绝”；实测 read_only 下 `ok:false reason=read_only=true`。
+- **2026-11-11 00:48 首次真实小运动通过**：#4 手腕Pitch `-6.67° → -3.66°`（3.01°，5°/s），再回 `-6.67°`，最后 stop-hold；全程 ACK `ok:true`、controller 放行、遥测 deg 与目标一致、err=0。**副作用坑**：0x07 短连接也会被网关当普通 TCP 客户端收到 CAN 推送帧，桥原实现读到第一帧不是 0x08 就报“ACK 类型异常”；已改为循环跳过非 0x08 帧直到 ACK。
 - 回滚基线：本地 `D:\CodexCache\backups\arm-go2\2026-11-11-p62\`；Jetson `~/backups/2026-11-11-p62/`。
 
 ## 通信冻结（2026-11-11）
