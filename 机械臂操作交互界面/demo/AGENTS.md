@@ -6,13 +6,13 @@
 
 ## 1. 当前状态（2026-11-11）
 
-- **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；下一步桌面启动器/打包，再往后使能（kind=7 ENABLE）；手柄待接收器插上后实测。
-- **机械臂**：`arm_controller read_only=true`；`gamepad.service` 已运行但没有 `/dev/input/js0`（接收器未插）；机械臂不接受运动指令。
-- **Jetson 当前栈**：由 systemd 自启，重启/崩溃后自动拉起——`arm-telemetry.service`（`ros2 launch arm_bringup ... telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`）、`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 200 Hz + status 5 Hz）；另有 `gamepad.service`（`/home/nvidia/gamepad/gamepad_node.py`，等 js0）与 `input-map-sync.service`（8899，界面推映射）。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。`can0` 不存在；旧 `arm-stack.service` 已 disable（can0 模式，chardev 下等不到）。
+- **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动），Windows 手柄待测；下一步桌面启动器/打包，再往后使能（kind=7 ENABLE）。
+- **机械臂**：`arm_controller read_only=true`；`gamepad.service` 已运行，`/dev/input/js0` 已打开（Flydigi Dune Fox）；机械臂不接受运动指令。
+- **Jetson 当前栈**：由 systemd 自启，重启/崩溃后自动拉起——`arm-telemetry.service`（`ros2 launch arm_bringup ... telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`）、`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 200 Hz + status 5 Hz）；另有 `gamepad.service`（`/home/nvidia/gamepad/gamepad_node.py`，`/dev/input/js0` 已打开，Flydigi Dune Fox）与 `input-map-sync.service`（8899，界面推映射）。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。`can0` 不存在；旧 `arm-stack.service` 已 disable（can0 模式，chardev 下等不到）。
 - **Windows 桥**：`real_bridge.py` 当前以只读方式（不带 `--allow-commands`）运行，127.0.0.1:8899；`/health` link_up=true、4 电机。实机运动测试时才临时加 `--allow-commands`，并同时开 controller 的 `read_only:=false allow_joint_cmd:=true`。
-- **四台电机**：1 基座云台Yaw（约 0.97°）、2 大臂Pitch（约 93.52°，error=2 为上限锁存，已反向退回）、3 小臂Pitch（约 -169.47°，软下限 -171.5°）、4 手腕Pitch（约 -2.86°）。部分「无响应」是方向/限位，不是通信；#2 上限 94°、#3 下限 -171.5°。
+- **四台电机**：1 基座云台Yaw（约 0.97°）、2 大臂Pitch（约 93.52°，error=2 为上限锁存，已反向退回）、3 小臂Pitch（约 -169.47°，软下限 -171.5°）、4 手腕Pitch（约 -0.05°）。部分「无响应」是方向/限位，不是通信；#2 上限 94°、#3 下限 -171.5°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
-- **最近提交**：`16bb076`（IMU 真数据进 demo）；本轮速率栏/控制链路的提交见 git log。
+- **最近提交**：`b7862b8`（速率栏 + 键鼠点动链路）；本文件与 README 的手柄实测补充见后续提交。
 
 ## 2. 文件地图
 
@@ -62,7 +62,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 | 速率与预算 | 完成：真机/虚拟分组，显示与界面间隔用 ms（最少 50），数据年龄；真机顶栏不再显示 24 帧/秒 |
 | 曲线 | 电机位置/速度/电流真机；IMU 姿态/角速度真机（20 Hz 显示，设备仍 1000 Hz） |
 | 三维、场景树、关节/连杆/传感器编辑器 | 完成代理几何与 FK；SLDPRT 未导入，STL 只在内存 |
-| 输入映射 | 界面完成，键鼠可用；输入映射同步服务已常驻；Jetson 手柄节点已做成服务，等 `/dev/input/js0` 后实测 |
+| 输入映射 | 界面完成，键鼠可用；输入映射同步服务已常驻；Jetson 手柄已实测（切换/日志/#4 点动），Windows 手柄待测 |
 | IMU 面板 | 完成：真机姿态/角速度/加计/温度/质量位/UUID；掉线或 >2 s 无新样本显示「—」 |
 | 录制 | 只有界面和模拟会话；真机 IMU 录制没接进界面 |
 | 桌面启动器、正式打包、并入旧界面 | 未做 |
@@ -84,8 +84,8 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **Windows 桥常驻命令连接**：`real_bridge.py` 的 `_cmd_sock/_cmd_reader/_cmd_connect`；`send_joint_cmd` 写入即返回，不等网关 ACK（ACK 只用于错误日志，执行结果看 `/arm/cmd_result`）；`_run_once` 遥测连上后预热命令连接。短连接每条 20–100 ms，常驻后典型 6–13 ms；第一条约 66 ms（预热/首包）。
 - **网关整帧发送锁**：`tcp_gateway/gateway_node.py` 的 `_send_lock` + `_send(conn,data)`；遥测线程和命令线程不能交叉写同一客户端 socket，否则帧交错会表现为 ACK 慢/命令丢。
 - **controller 回调组**：`controller_node.py` 的 `/arm/joint_cmd` 订阅挂 `MutuallyExclusiveCallbackGroup`，stop/jog 串行，避免 MultiThreadedExecutor 乱序。
-- **实测**（2026-11-11，用户批准、手放急停）：#4 手腕 2°/s×0.8 s，-7.81°→-6.33°（+1.48°，期望 1.6°）；键盘 E 按住 300 ms（5°/s），-4.38°→-2.86°（+1.52°，无多余停止行程）；#1 +1°（0.42→0.97）、#2 反向 -1°（94.12→93.52，error 仍 2）、#3 +1°（-170.49→-169.47），均 queue 0、err=0（#2 为锁存）。
-- **手柄**：`gamepad.service` 常驻但当前无 `/dev/input/js0`；插上接收器后节点每 2 s 重试打开。`input-map-sync.service` 常驻 8899，界面改键位自动落盘 `~/.config/armgo2/input-map.json`，节点按 mtime 重载。接收器插 Jetson 时界面只显示/绑定/记日志，执行权归节点；插 Windows 时走浏览器 Gamepad API + 同一 `/cmd` 链路。
+- **实测**（2026-11-11，用户批准、手放急停）：#4 手腕 2°/s×0.8 s，-7.81°→-6.33°（+1.48°，期望 1.6°）；键盘 E 按住 300 ms（5°/s），-4.38°→-2.86°（+1.52°，无多余停止行程）；#1 +1°（0.42→0.97）、#2 反向 -1°（94.12→93.52，error 仍 2）、#3 +1°（-170.49→-169.47），均 queue 0、err=0（#2 为锁存）；Jetson 手柄选中 #4 后左摇杆向上短推，-2.98°→-0.05°（+2.93°），err=0。
+- **手柄（2026-11-11 实测）**：`gamepad.service` 常驻，接收器插 Jetson 后 `/dev/input/js0` 打开（Flydigi Dune Fox）；左摇杆左右切换选中电机，界面 `APP.ui.sel` 跟着变、日志出现「手柄：切换电机 #N」，实测 #2→#3→#4 正常。选中 #4 后左摇杆向上短推，实测 #4 从 -2.98° 到 -0.05°（+2.93°，用户推得略长于 0.3 s），err=0；测完已回只读。`input-map-sync.service` 常驻 8899，界面改键位自动落盘 `~/.config/armgo2/input-map.json`，节点按 mtime 重载。接收器插 Jetson 时界面只显示/绑定/记日志，执行权归节点；插 Windows 时走浏览器 Gamepad API + 同一 `/cmd` 链路，Windows 路径待测。
 
 ## 6. 安全与操作纪律
 
