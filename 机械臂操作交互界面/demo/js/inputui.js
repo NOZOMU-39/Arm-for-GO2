@@ -182,7 +182,23 @@
     numRow("步长", ci.jog.stepDeg, "0.1", function (v) { ci.jog.stepDeg = Math.max(0.01, v); store.save(); }, "°");
     numRow("连发频率", ci.jog.rateHz, "1", function (v) { ci.jog.rateHz = Math.max(1, v); store.save(); }, "Hz");
     numRow("加速倍率", ci.jog.fastMul, "0.5", function (v) { ci.jog.fastMul = Math.max(1, v); store.save(); }, "×");
-    numRow("手柄死区", (ci.gamepad && ci.gamepad.deadzone) || 0.15, "0.05", function (v) { ci.gamepad.deadzone = Math.max(0.02, Math.min(0.6, v)); store.save(); });
+    /* 摇杆死区：滑杆实时生效，越大越不灵敏 */
+    var dzRow = U.el("div", "row");
+    dzRow.appendChild(U.el("label", null, "摇杆死区"));
+    var dzIn = U.el("input", "inp-range"); dzIn.type = "range"; dzIn.min = "0.05"; dzIn.max = "0.60"; dzIn.step = "0.01";
+    var dzVal = (ci.gamepad && ci.gamepad.deadzone) || 0.28;
+    dzIn.value = dzVal;
+    var dzOut = U.el("span", "inp-unit", Number(dzVal).toFixed(2));
+    dzIn.oninput = function () {
+      ci.gamepad = ci.gamepad || {};
+      ci.gamepad.deadzone = Math.max(0.05, Math.min(0.6, parseFloat(dzIn.value) || 0.28));
+      dzOut.textContent = ci.gamepad.deadzone.toFixed(2);
+      store.save();
+      if (IN.syncSchedule) IN.syncSchedule();
+    };
+    dzRow.appendChild(dzIn); dzRow.appendChild(dzOut);
+    card1.appendChild(dzRow);
+    card1.appendChild(U.el("div", "inp-note", "死区越大越不灵敏：摇杆推过死区才算按下，回到死区的六成才算松开。"));
     right.appendChild(card1);
 
     /* 手柄测试 */
