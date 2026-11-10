@@ -20,6 +20,8 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 
+from std_msgs.msg import String
+
 from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState
 
 from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RTC,
@@ -61,6 +63,7 @@ class GatewayNode(Node):
         # 遥测: 处理好的电机状态/臂状态(订阅后才推, 只读, 不参与 CAN 发送)
         self.sub_state = self.create_subscription(MotorState, "/arm/motor_states", self._on_motor_state, Q())
         self.sub_arm = self.create_subscription(ArmStatus, "/arm/status", self._on_arm_status, Q())
+        self.sub_cmd_result = self.create_subscription(String, "/arm/cmd_result", self._on_cmd_result, Q())
         self._rx_frames: list[tuple[int, bool, int, bytes]] = []
         self._rx_lock = threading.Lock()
         self._tcp_clients: set[socket.socket] = set()
@@ -100,6 +103,18 @@ class GatewayNode(Node):
             "online_ids": [int(x) for x in msg.online_ids],
             "tx": int(msg.tx_frames), "rx": int(msg.rx_frames),
             "alarm": str(msg.last_alarm)})
+
+    def _on_cmd_result(self, msg: String):
+        """controller 级最终结果：是否真正放行并落总线，与 0x08 网关 ACK 区分。"""
+        try:
+            obj = json.loads(msg.data)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(obj, dict):
+            return
+        obj = dict(obj)
+        obj["type"] = "cmd_result"
+        self._broadcast_telemetry(obj)
 
     def _broadcast_telemetry(self, obj: dict):
         if not any(self._telemetry_flags.values()):
