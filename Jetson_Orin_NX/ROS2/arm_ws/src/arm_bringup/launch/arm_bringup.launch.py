@@ -25,7 +25,12 @@ def _stack(context):
     tele = LaunchConfiguration("telemetry").perform(context) == "true"
     poll_ms = LaunchConfiguration("poll_ms").perform(context)
     gap_ms = LaunchConfiguration("gap_ms").perform(context)
-    actions = [ExecuteProcess(cmd=["can_bridge"], name="can_bridge", output="screen")]
+    backend = LaunchConfiguration("backend").perform(context)
+    chardev = LaunchConfiguration("chardev_dev").perform(context)
+    actions = [ExecuteProcess(cmd=["can_bridge", "--ros-args",
+                                   "-p", f"backend:={backend}",
+                                   "-p", f"chardev_dev:={chardev}"],
+                              name="can_bridge", output="screen")]
     if tele:
         actions += [
             LogInfo(msg="遥测模式: can_bridge + arm_controller + tcp_gateway(只读, "
@@ -63,5 +68,9 @@ def generate_launch_description():
                               description="controller 轮询周期(ms); 30=31Hz/台但会触发pcan Oops, 100=保守安全档"),
         DeclareLaunchArgument("gap_ms", default_value="5.0",
                               description="帧间隔下限(ms); 只读实测 1.5ms 起零丢, 默认 5.0 保守"),
+        DeclareLaunchArgument("backend", default_value="socketcan",
+                              description="can_bridge 后端: socketcan(netdev) 或 chardev(PCAN字符设备)"),
+        DeclareLaunchArgument("chardev_dev", default_value="/dev/pcanusb32",
+                              description="chardev 后端设备节点"),
         OpaqueFunction(function=_stack),
     ])

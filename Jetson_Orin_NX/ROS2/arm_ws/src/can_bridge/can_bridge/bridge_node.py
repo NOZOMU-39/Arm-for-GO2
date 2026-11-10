@@ -17,6 +17,7 @@ from rclpy.qos import HistoryPolicy, QoSProfile
 from arm_interfaces.msg import CanFrame
 
 from .can_socket import CanError, CanSocket
+from .pcan_chardev import PcanChardev
 
 
 class CanBridgeNode(Node):
@@ -28,7 +29,11 @@ class CanBridgeNode(Node):
         self.declare_parameter("tx_topic", "/arm/can/tx")
         self.declare_parameter("recv_timeout_s", 0.05)
         self.declare_parameter("retry_sec", 2.0)
+        # backend: socketcan=netdev pcan(默认); chardev=PCAN 字符设备(绕过 netdev Oops)
+        self.declare_parameter("backend", "socketcan")
+        self.declare_parameter("chardev_dev", "/dev/pcanusb32")
 
+        backend = self.get_parameter("backend").value
         iface = self.get_parameter("iface").value
         # rx 广播（可能多订阅者：controller/记录），tx 直通（低延迟）；depth 100 容轮询突发
         qos = QoSProfile(depth=100, history=HistoryPolicy.KEEP_LAST)
@@ -37,7 +42,10 @@ class CanBridgeNode(Node):
         self._sub_tx = self.create_subscription(
             CanFrame, self.get_parameter("tx_topic").value, self._on_tx, qos)
 
-        self._can = CanSocket(iface)
+        if backend == "chardev":
+            self._can = PcanChardev(self.get_parameter("chardev_dev").value)
+        else:
+            self._can = CanSocket(iface)
         self._retry_sec = self.get_parameter("retry_sec").value
         self._recv_timeout = self.get_parameter("recv_timeout_s").value
         self._stop = threading.Event()
@@ -52,9 +60,9 @@ class CanBridgeNode(Node):
         # (2026-09-08 容错修复:此前无保护直接抛异常致进程退出,开机后插 PCAN 栈半残)
         try:
             self._open()
-        except CanError as e:
+        except (CanError, OSError) as e:
             self._err_count += 1
-            self.get_logger().warn(f"can0 初始连接失败,进入后台重试: {e}")
+            self.get_logger().warn(f"CAN 初始连接失败({backend}),进入后台重试: {e}")
         self._rx_thread.start()
 
     # ---------------- 底层 ----------------
@@ -62,12 +70,12 @@ class CanBridgeNode(Node):
     def _open(self):
         self._can.open()
         self._open_count += 1
-        self.get_logger().info(f"can0 已打开(第 {self._open_count} 次) @ {self._can.iface}")
+        self.get_logger().info(f"CAN 已打开(第 {self._open_count} 次) @ {self._can.iface}")
 
     def _reopen(self):
         try:
             self._open()
-        except CanError as e:
+        except (CanError, OSError) as e:
             self._err_count += 1
             now = self.get_clock().now().nanoseconds
             if now - self._last_warn > 5e9:  # 每 5s 至多一条告警
@@ -80,7 +88,7 @@ class CanBridgeNode(Node):
         while not self._stop.is_set():
             try:
                 got = self._can.recv(timeout=self._recv_timeout)
-            except CanError:
+            except (CanError, OSError):
                 self._close_and_retry()
                 continue
             if got is None:
@@ -105,7 +113,7 @@ class CanBridgeNode(Node):
                 self._can.open()
                 self.get_logger().info("can0 已重建")
                 return
-            except CanError as e:
+            except (CanError, OSError) as e:
                 self._err_count += 1
                 self.get_logger().warn(f"重连失败({self._err_count}): {e}")
 
@@ -116,7 +124,7 @@ class CanBridgeNode(Node):
             self._can.send(msg.can_id, bytes(msg.data[:msg.dlc]))
             self._tx_count += 1
             self.get_logger().debug(f"TX id=0x{msg.can_id:03X} {bytes(msg.data[:msg.dlc]).hex(' ').upper()}")
-        except CanError as e:
+        except (CanError, OSError) as e:
             self._err_count += 1
             self.get_logger().error(f"发送失败: {e}")
 
