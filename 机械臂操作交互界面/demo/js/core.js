@@ -834,7 +834,7 @@ window.APP = window.APP || {};
         if (APP.ui && APP.ui.pushRealSample) APP.ui.pushRealSample(obj);
       } else if (obj.type === "cmd_result") {
         REAL.lastCmd = obj;
-        var head = "控制器 #" + obj.motor_id + " kind=" + obj.kind;
+        var head = "控制器 seq=" + (obj.seq == null ? "?" : obj.seq) + " #" + obj.motor_id + " kind=" + obj.kind;
         if (obj.ok) log.ok("控制器放行：" + head + "（" + (obj.reason || "已下发") + "）");
         else log.warn("控制器拒绝：" + head + "（" + (obj.reason || "未知原因") + "）");
       } else if (obj.type === "status") {

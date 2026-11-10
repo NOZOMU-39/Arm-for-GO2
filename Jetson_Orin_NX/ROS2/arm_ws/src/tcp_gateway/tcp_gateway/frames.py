@@ -41,7 +41,7 @@ JOINT_KINDS = (1, 2, 3, 4, 5)   # 与 arm_interfaces/JointCmd.msg 一致
 
 
 def decode_joint_cmd(payload: bytes) -> dict | None:
-    """0x07 载荷 → {motor_id, kind, deg, spd_dps}；字段非法返回 None。
+    """0x07 载荷 → {seq, motor_id, kind, deg, spd_dps}；字段非法返回 None。
 
     只做协议层校验，不在这里判断限位/在线/急停——那是 controller 的安全链。
     """
@@ -52,17 +52,20 @@ def decode_joint_cmd(payload: bytes) -> dict | None:
     if not isinstance(obj, dict):
         return None
     try:
+        seq = int(obj.get("seq", 0))
         motor_id = int(obj.get("motor_id", 0))
         kind = int(obj.get("kind", 0))
         deg = float(obj.get("deg", 0.0))
         spd = float(obj.get("spd_dps", 0.0))
     except (TypeError, ValueError):
         return None
+    if not (0 <= seq <= 0xFFFFFFFF):
+        return None
     if not (1 <= motor_id <= 32) or kind not in JOINT_KINDS:
         return None
     if not math.isfinite(deg) or not math.isfinite(spd):
         return None
-    return {"motor_id": motor_id, "kind": kind, "deg": deg, "spd_dps": spd}
+    return {"seq": seq, "motor_id": motor_id, "kind": kind, "deg": deg, "spd_dps": spd}
 
 
 # ---------- 解码(收) ----------

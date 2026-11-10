@@ -10,6 +10,7 @@
 # 速度/力矩模式后续按需扩 kind（枚举可扩展）。
 
 std_msgs/Header header
+uint32 seq                # 前端命令序号（0~2^32-1，用于 ACK/最终结果对号）
 int8 motor_id             # 电机号 1~32
 uint8 kind                # 指令类型（见上）
 float32 deg               # kind=1 目标角 / kind=2 增量角（显示语义）；其余忽略

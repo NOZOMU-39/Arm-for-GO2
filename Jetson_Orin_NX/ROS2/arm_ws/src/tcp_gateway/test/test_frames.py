@@ -61,8 +61,8 @@ def test_decode_can_block():
 
 
 def test_decode_joint_cmd():
-    p = json.dumps({"motor_id": 2, "kind": 1, "deg": 12.5, "spd_dps": 20}).encode()
-    assert decode_joint_cmd(p) == {"motor_id": 2, "kind": 1, "deg": 12.5, "spd_dps": 20.0}
+    p = json.dumps({"seq": 7, "motor_id": 2, "kind": 1, "deg": 12.5, "spd_dps": 20}).encode()
+    assert decode_joint_cmd(p) == {"seq": 7, "motor_id": 2, "kind": 1, "deg": 12.5, "spd_dps": 20.0}
 
 
 def test_decode_joint_cmd_rejects_bad():
@@ -70,6 +70,7 @@ def test_decode_joint_cmd_rejects_bad():
     assert decode_joint_cmd(b'{"motor_id":99,"kind":1}') is None
     assert decode_joint_cmd(b'{"motor_id":1,"kind":9}') is None
     assert decode_joint_cmd(b'{"motor_id":1,"kind":1,"deg":"NaN"}') is None
+    assert decode_joint_cmd(b'{"seq":-1,"motor_id":1,"kind":1}') is None
 
 
 def test_negotiate_command_payload():

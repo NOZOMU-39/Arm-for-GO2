@@ -269,25 +269,26 @@ class ArmControllerNode(Node):
         return next((x for x in self.motors if x["id"] == mid), None)
 
     # ---------------- JointCmd 命令通道(第 5 步: 意图→限幅校验→帧) ----------------
-    def _cmd_result(self, motor_id: int, kind: int, ok: bool, why: str):
+    def _cmd_result(self, seq: int, motor_id: int, kind: int, ok: bool, why: str):
         """controller 级最终结果：0x08 网关 ACK 之外，真正说明是否放行/落总线。"""
-        body = {"motor_id": int(motor_id), "kind": int(kind), "ok": bool(ok), "reason": str(why)}
+        body = {"seq": int(seq), "motor_id": int(motor_id), "kind": int(kind),
+                "ok": bool(ok), "reason": str(why)}
         out = String()
         out.data = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
         self.pub_cmd_result.publish(out)
 
     def _on_joint_cmd(self, msg: JointCmd):
-        mid, kind = int(msg.motor_id), int(msg.kind)
+        mid, kind, seq = int(msg.motor_id), int(msg.kind), int(msg.seq)
         if self._read_only:
             why = "read_only=true"
             self.get_logger().warn(f"只读模式: 拒绝 JointCmd #{mid} kind={kind}")
-            self._cmd_result(mid, kind, False, why)
+            self._cmd_result(seq, mid, kind, False, why)
             return
         m = self._motor(mid)
         if m is None:
             why = "不在注册表"
             self.get_logger().warn(f"JointCmd 拒绝: #{mid} 不在注册表")
-            self._cmd_result(mid, kind, False, why)
+            self._cmd_result(seq, mid, kind, False, why)
             return
         v = self.views.get(int(msg.motor_id))
         cur_angle = v.last_angle if v and isinstance(v.last_angle, (int, float)) else None
@@ -295,7 +296,7 @@ class ArmControllerNode(Node):
         if self.supervisor.mode == MODE_LOCKED and kind in (1, 2, 5):
             why = "整臂 LOCKED，运动指令不放行"
             self.get_logger().error(f"JointCmd 拒绝: {why}, #{m['name']}")
-            self._cmd_result(mid, kind, False, why)
+            self._cmd_result(seq, mid, kind, False, why)
             return
         v3_ready = self.tracks.of(int(msg.motor_id)).lastEnc is not None if m["proto"] == "V3" else True
         ok, why, frame = plan_command(m, v.alarm if v else None, int(msg.kind),
@@ -304,11 +305,11 @@ class ArmControllerNode(Node):
         if not ok:
             self._last_alarm = f"JointCmd 拦截 #{m['name']}: {why}"
             self.get_logger().warn(self._last_alarm)
-            self._cmd_result(mid, kind, False, why)
+            self._cmd_result(seq, mid, kind, False, why)
             return
         self._send(mid, frame)
         self.get_logger().info(f"JointCmd #{m['name']} kind={kind}: {why}")
-        self._cmd_result(mid, kind, True, why)
+        self._cmd_result(seq, mid, kind, True, why)
 
     # ---------------- 发布 ----------------
     def _publish_states(self):

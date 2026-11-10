@@ -81,6 +81,7 @@ class Hub:
         self.status: dict | None = None
         self.last_rx_t: float = 0.0
         self.rx_count = 0
+        self.cmd_seq = 0
 
     # ---------- 订阅 ----------
     def subscribe(self) -> queue.Queue:
@@ -160,6 +161,13 @@ class Hub:
         """发一条语义关节指令(0x07 JSON)，等网关 0x08 ACK；短连接，不干扰遥测 SSE。"""
         if not self.allow_commands:
             raise PermissionError("real_bridge 未开启 --allow-commands")
+        if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
+            raise PermissionError("遥测链路超时，拒绝命令")
+        with self._lock:
+            self.cmd_seq = (self.cmd_seq + 1) & 0xFFFFFFFF
+            seq = self.cmd_seq
+        obj = dict(obj)
+        obj["seq"] = seq
         payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         body = bytes([FRAME_JOINT_CMD]) + payload
         with socket.create_connection((self.jetson, self.port), timeout=3) as s:
@@ -187,6 +195,8 @@ class Hub:
                     raise OSError("网关 ACK 解析失败") from exc
                 if not isinstance(res, dict):
                     raise OSError("网关 ACK 不是对象")
+                if int(res.get("seq", -1)) != seq:
+                    raise OSError(f"ACK 序号不匹配: 期望 {seq}, 收到 {res.get('seq')}")
                 return res
             raise OSError("网关 ACK 超时，且未收到 0x08")
 
