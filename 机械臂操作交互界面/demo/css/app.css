@@ -2,7 +2,7 @@
   --bg:#0f1216; --panel:#161b22; --panel2:#1b222b; --border:#232a33;
   --text:#d7dee8; --muted:#8b98a8; --accent:#3ea6ff; --ok:#3ecf8e;
   --warn:#f5a524; --danger:#ff5c5c;
-  --sideW:520px; --ctxW:300px; --stageH:38%; --logH:170px;
+  --sideW:480px; --ctxW:300px; --stageH:38%; --logH:170px;
   --radius:6px;
 }
 *{box-sizing:border-box}
@@ -39,8 +39,8 @@ input[type=checkbox]{width:auto;vertical-align:-2px}
 #layout{display:grid;grid-template-columns:var(--sideW) 5px 1fr 5px var(--ctxW);height:calc(100% - 46px - var(--logH))}
 #sidebar,#context{background:var(--panel);overflow:hidden;display:flex;flex-direction:column}
 /* 侧栏内容保持可读宽度：拉得比这窄时只切掉右边，不压缩控件 */
-#sidebarBody{min-width:520px}
-#sidebarBody .inp{min-width:500px}
+#sidebarBody{min-width:480px}
+#sidebarBody .inp{min-width:460px}
 #center{display:grid;grid-template-rows:var(--stageH) 5px 1fr;min-width:0;background:var(--bg)}
 .splitter{background:transparent;position:relative;z-index:5}
 .splitter.v{cursor:col-resize}
@@ -287,7 +287,7 @@ body.col-chart #chartPanel{overflow:hidden}
 .inp-right{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;align-items:start}
 .inp-right .inp-btns{grid-column:1 / -1}
 .inp-grid{display:flex;flex-direction:column;gap:2px}
-.inp-hrow,.inp-row{display:grid;grid-template-columns:minmax(0,1fr) 78px 78px 94px;gap:5px;align-items:center}
+.inp-hrow,.inp-row{display:grid;grid-template-columns:minmax(0,1fr) 76px 76px 92px;gap:5px;align-items:center}
 .inp-hrow{font-size:11px;color:#7f95aa;padding:0 2px 4px;border-bottom:1px solid #1d2a37}
 .inp-hcell{text-align:center}
 .inp-group{margin:8px 0 2px;font-size:11px;color:#7f95aa;letter-spacing:.5px}

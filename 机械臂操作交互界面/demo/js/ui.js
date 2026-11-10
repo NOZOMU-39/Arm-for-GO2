@@ -41,7 +41,7 @@
   function applyLayout() {
     var b = document.body.classList, root = document.documentElement;
     function v(n, d) { return (root.style.getPropertyValue(n) || "").trim() || d; }
-    var sideW = b.contains("col-side") ? "30px" : v("--sideW", "520px");
+    var sideW = b.contains("col-side") ? "30px" : v("--sideW", "480px");
     var ctxW = b.contains("col-ctx") ? "30px" : v("--ctxW", "320px");
     U.$("#layout").style.gridTemplateColumns = sideW + " 5px 1fr 5px " + ctxW;
     var stageCollapsed = b.contains("col-stage"), chartCollapsed = b.contains("col-chart");
@@ -69,7 +69,7 @@
 
   function resetLayout() {
     var root = document.documentElement;
-    root.style.setProperty("--sideW", "520px");
+    root.style.setProperty("--sideW", "480px");
     root.style.setProperty("--ctxW", "320px");
     root.style.setProperty("--stageH", "62%");
     root.style.setProperty("--logH", "150px");
