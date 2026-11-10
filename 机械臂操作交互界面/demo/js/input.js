@@ -270,7 +270,7 @@
     for (var i = 0; i < pads.length; i++) { if (pads[i] && pads[i].connected) { pad = pads[i]; break; } }
     if (!pad && remotePad.connected) {
       /* 无本地手柄时用 Jetson 推来的原始状态；按钮/轴索引已按浏览器布局转换 */
-      pad = { id: remotePad.id, connected: true, buttons: remotePad.buttons, axes: remotePad.axes };
+      pad = { id: remotePad.id, connected: true, remote: true, buttons: remotePad.buttons, axes: remotePad.axes };
     }
     if (!pad) {
       if (padState.connected) { padState.connected = false; padState.id = ""; padState.buttons = []; padState.axes = []; log.warn("手柄已断开"); }
@@ -302,17 +302,24 @@
 
   /* ---------- 动作判定 ---------- */
   var axisHold = {};
+  var axisLatch = {};
   function axisAllowed(pad, index) {
-    /* 同一根摇杆斜推时只认主方向：0/1=左杆 X/Y，2/3=右杆 X/Y；相等时优先纵向 */
+    /* 同一根摇杆 X/Y 互斥，且必须回正后才能换方向：0/1=左杆，2/3=右杆 */
     var pairMap = { 0: 1, 1: 0, 2: 3, 3: 2 };
     var pair = pairMap[index];
     if (pair == null) return true;
+    var key = Math.min(index, pair);
     var dz = Number(cfg().gamepad.deadzone) || 0.35;
     var a = Math.abs((pad.axes && pad.axes[index]) || 0);
     var b = Math.abs((pad.axes && pad.axes[pair]) || 0);
-    if (a <= dz || b <= dz) return true;
-    if (Math.abs(a - b) < 1e-9) return index === 1 || index === 3;
-    return a > b;
+    if (a <= dz * 0.4 && b <= dz * 0.4) { delete axisLatch[key]; return true; }
+    var latched = axisLatch[key];
+    if (latched == null) {
+      if (Math.max(a, b) <= dz) return true;
+      latched = Math.abs(a - b) < 1e-9 ? (index === 1 || index === 3 ? index : pair) : (a > b ? index : pair);
+      axisLatch[key] = latched;
+    }
+    return index === latched;
   }
   function sourceActive(device, binding, pad, key) {
     if (binding == null) return false;
@@ -320,6 +327,9 @@
     if (device === "mouse") return !!pressedMouse[binding];
     if (device === "gamepad") {
       if (!pad) return false;
+      /* 手柄接收器在 Jetson 上时，执行归 gamepad_node，界面只做显示/绑定；
+         否则界面和 node 会各执行一遍，切电机/点动互相打架。 */
+      if (pad.remote) return false;
       if (binding.type === "button") return !!(pad.buttons[binding.index] && pad.buttons[binding.index].pressed);
       if (!axisAllowed(pad, binding.index)) return false;
       var v = pad.axes[binding.index] || 0;

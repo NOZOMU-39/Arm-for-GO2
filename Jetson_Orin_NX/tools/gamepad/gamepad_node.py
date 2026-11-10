@@ -155,6 +155,7 @@ class GamepadNode(Node):
         self.fast = False
         self.axis_prev = {}
         self.axis_down = {}
+        self.stick_latch = {}
         self.last_switch = 0.0
         self.stop_queue = []
         self.home_queue = []
@@ -204,22 +205,34 @@ class GamepadNode(Node):
         return self._cfg().get(action)
 
     def _axis_allowed(self, idx):
-        """斜推判定：同一根摇杆 X/Y 都过死区时，只让幅度大的那个轴生效。
+        """同一根摇杆的 X/Y 互斥，且必须回正后才能换方向。
 
-        推右上角时 X 和 Y 同时过门槛，旧逻辑会同时触发「点动+」和「切换↓」；
-        相等时优先纵向(Y)，宁可点动也不要误切电机。
+        一旦某个方向过死区，就锁住这个方向：从上直接转到右不会触发切换，
+        只有 X/Y 都回到死区 40% 以内（回正）才解锁。这样遥控没有线性映射，
+        也不会出现斜推同时点动+切换。
         """
         pair = AXIS_PAIR.get(int(idx))
         if pair is None:
             return True
+        key = min(int(idx), pair)
         dz = self._deadzone()
         a = abs(float(self.js.axes.get(int(idx), 0.0)))
         b = abs(float(self.js.axes.get(pair, 0.0)))
-        if a <= dz or b <= dz:
+        # 回正：两个轴都退到死区 40% 以内，才允许下一次换方向
+        if a <= dz * 0.4 and b <= dz * 0.4:
+            self.stick_latch.pop(key, None)
             return True
-        if abs(a - b) < 1e-9:
-            return int(idx) in (1, 4)
-        return a > b
+        latched = self.stick_latch.get(key)
+        if latched is None:
+            if max(a, b) <= dz:
+                return True
+            # 主方向：幅度大的；相等时优先纵向(Y=1/4)，宁可点动不误切
+            if abs(a - b) < 1e-9:
+                latched = int(idx) if int(idx) in (1, 4) else pair
+            else:
+                latched = int(idx) if a > b else pair
+            self.stick_latch[key] = latched
+        return int(idx) == latched
 
     def _pressed(self, action):
         b = self._binding(action)
