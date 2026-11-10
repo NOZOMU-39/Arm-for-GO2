@@ -121,9 +121,15 @@
     var hostIn = U.el("input"); hostIn.placeholder = "IP（留空自动发现）"; hostIn.value = cfg.transport.host || "";
     hostIn.onchange = function () { cfg.transport.host = hostIn.value.trim(); store.save(); };
     var cbtn = U.el("button", "primary", "连接");
-    cbtn.onclick = function () { cfg.mode === "mock" ? log.ok("虚拟模式：已连接模拟总线（" + mock.motors.length + " 台电机）") : APP.real.start(); };
+    cbtn.onclick = function () {
+      UI.connected = true;
+      bus.emit("conn-changed", { connected: true, host: cfg.transport.host || "" });
+      if (cfg.mode === "mock") log.ok("虚拟模式：已连接模拟总线（" + mock.motors.length + " 台电机）");
+      else { APP.real.start(); }
+      log.info("已连接；输入映射会随改动自动同步到 Jetson（端口 " + ((cfg.inputs.sync && cfg.inputs.sync.port) || 8899) + "）");
+    };
     var dbtn = U.el("button", "ghost", "断开");
-    dbtn.onclick = function () { log.warn("已断开（虚拟模式无副作用）"); };
+    dbtn.onclick = function () { UI.connected = false; bus.emit("conn-changed", { connected: false }); log.warn("已断开（虚拟模式无副作用）"); };
     var b1 = U.el("div", "btnrow"); b1.appendChild(cbtn); b1.appendChild(dbtn);
     host.appendChild(section("连接", cfg.mode === "mock" ? "虚拟" : "真机", [
       row("方式", sel), row("地址", hostIn), b1,

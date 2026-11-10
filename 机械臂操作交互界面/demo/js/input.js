@@ -35,14 +35,14 @@
   /* 动作表与型号无关：点动只分正反，作用在「当前选中电机」；换电机另有动作 */
   function actions() {
     var list = [];
-    list.push({ id: "jog:+", label: "正转", desc: "当前电机沿正方向连续转", group: "点动" });
-    list.push({ id: "jog:-", label: "反转", desc: "当前电机沿反方向连续转", group: "点动" });
-    list.push({ id: "fast", label: "加速", desc: "按住时步长 × 加速倍率", group: "速度" });
-    list.push({ id: "estop", label: "急停", desc: "锁住全部电机，保持当前位置", group: "安全" });
-    list.push({ id: "estopReset", label: "解除急停", desc: "解锁，允许再次运动", group: "安全" });
-    list.push({ id: "stopAll", label: "全部停止", desc: "对所有电机发停止指令", group: "安全" });
-    list.push({ id: "nextMotor", label: "下一台电机", desc: "切换当前电机到下一台", group: "选择" });
-    list.push({ id: "prevMotor", label: "上一台电机", desc: "切换当前电机到上一台", group: "选择" });
+    list.push({ id: "jog:+", label: "点动+", desc: "当前电机正方向连续转", group: "动作" });
+    list.push({ id: "jog:-", label: "点动-", desc: "当前电机反方向连续转", group: "动作" });
+    list.push({ id: "fast", label: "加速", desc: "按住时步长乘倍率", group: "动作" });
+    list.push({ id: "nextMotor", label: "切换↑", desc: "当前电机换下一台", group: "动作" });
+    list.push({ id: "prevMotor", label: "切换↓", desc: "当前电机换上一台", group: "动作" });
+    list.push({ id: "estop", label: "急停", desc: "锁住电机保持位置", group: "动作" });
+    list.push({ id: "estopReset", label: "解除", desc: "解除急停锁", group: "动作" });
+    list.push({ id: "stopAll", label: "全停", desc: "所有电机停止", group: "动作" });
     return list;
   }
   function actionById(id) { return actions().filter(function (a) { return a.id === id; })[0]; }
@@ -83,12 +83,13 @@
     if (/^F[0-9]+$/.test(code)) return code;
     return code;
   }
-  function padBtnName(i) { return "手柄 " + (PAD_BTN[i] || ("按钮" + i)); }
-  function padAxisName(i) { return "手柄 " + (PAD_AXIS[i] || ("轴" + i)); }
+  /* 列头已经写了「手柄」，键帽里不再重复这两个字 */
+  function padBtnName(i) { return PAD_BTN[i] || ("按钮" + i); }
+  function padAxisName(i) { return PAD_AXIS[i] || ("轴" + i); }
   function padLabel(b) {
     if (!b) return "未绑定";
     if (b.type === "button") return padBtnName(b.index);
-    return padAxisName(b.index) + (b.dir < 0 ? " 负向" : " 正向");
+    return padAxisName(b.index) + (b.dir < 0 ? " −" : " +");
   }
   function mouseLabel(b) { return b == null ? "未绑定" : ("鼠标 " + ({ 1: "中键", 3: "侧键 1", 4: "侧键 2" }[b] || ("按钮" + b))); }
   function bindingText(actionId) {
@@ -343,21 +344,30 @@
   var syncState = { ok: null, msg: "未同步", at: 0 };
   function syncCfg() {
     var c = cfg();
-    if (!c.sync) c.sync = { url: "http://192.168.31.114:8899", auto: true };
+    if (!c.sync) c.sync = { port: 8899 };
+    if (c.sync.port == null) c.sync.port = 8899;
     return c.sync;
+  }
+  /* 地址 = 连接页里填的 Jetson 地址 + 同步端口；没连上就不推 */
+  function syncUrl() {
+    var host = (APP.store.cfg.transport && APP.store.cfg.transport.host || "").trim();
+    if (!host) return null;
+    if (APP.ui && APP.ui.connected === false) return null;
+    if (!APP.ui || APP.ui.connected !== true) return null;
+    return "http://" + host + ":" + (syncCfg().port || 8899);
   }
   function syncEmit() { bus.emit("input-sync", syncState); syncLive(); }
   function pushMap() {
-    var sc = syncCfg();
-    if (!sc.url) { syncState = { ok: false, msg: "没填 Jetson 地址", at: Date.now() }; syncEmit(); return; }
+    var base0 = syncUrl();
+    if (!base0) { syncState = { ok: null, msg: "未连接 Jetson", at: Date.now() }; syncEmit(); return; }
     syncState = { ok: null, msg: "同步中…", at: Date.now() }; syncEmit();
-    var url = sc.url.replace(/\/+$/, "") + "/api/input-map";
+    var url = base0 + "/api/input-map";
     var body = JSON.stringify(snapshotMap());
     fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: body })
       .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
       .then(function () {
         syncState = { ok: true, msg: "已同步到 Jetson（" + new Date().toLocaleTimeString() + "）", at: Date.now() };
-        log.ok("输入映射已推送到 Jetson：" + sc.url);
+        log.ok("输入映射已自动同步到 Jetson：" + base0);
         syncEmit();
       })
       .catch(function (e) {
@@ -367,11 +377,14 @@
       });
   }
   function schedulePush() {
-    var sc = syncCfg();
-    if (!sc.auto) return;
+    if (!syncUrl()) return;
     if (syncTimer) clearTimeout(syncTimer);
     syncTimer = setTimeout(pushMap, 400);
   }
+
+  bus.on("conn-changed", function (e) {
+    if (e && e.connected) { if (syncTimer) clearTimeout(syncTimer); syncTimer = setTimeout(pushMap, 300); }
+  });
 
   var MAP_SCHEMA = "armgo2.input-map.v1";
   function snapshotMap() {

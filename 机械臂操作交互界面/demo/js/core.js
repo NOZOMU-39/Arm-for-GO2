@@ -155,8 +155,8 @@ window.APP = window.APP || {};
       jog: { rateHz: 30, stepDeg: 0.5, fastMul: 5 },
       /* 动作 → 绑定的映射表，首次运行由 js/input.js 生成默认值 */
       map: null,
-      /* 映射同步到 Jetson：Jetson 上跑 tools/input_map_sync/server.py，这里改键位会自动推过去 */
-      sync: { url: "http://192.168.31.114:8899", auto: true }
+      /* 映射同步到 Jetson：连上后自动推，端口是 Jetson 上同步服务的端口 */
+      sync: { port: 8899 }
     }
   };
 
