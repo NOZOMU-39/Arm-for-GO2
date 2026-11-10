@@ -27,6 +27,7 @@ def _stack(context):
     gap_ms = LaunchConfiguration("gap_ms").perform(context)
     schedule = LaunchConfiguration("schedule").perform(context)
     same_gap = LaunchConfiguration("same_motor_gap_ms").perform(context)
+    poll_order = LaunchConfiguration("poll_order").perform(context)
     backend = LaunchConfiguration("backend").perform(context)
     chardev = LaunchConfiguration("chardev_dev").perform(context)
     actions = [ExecuteProcess(cmd=["can_bridge", "--ros-args",
@@ -41,7 +42,8 @@ def _stack(context):
                                "-p", f"poll_interval_ms:={poll_ms}",
                                "-p", f"frame_gap_min_ms:={gap_ms}",
                                "-p", f"schedule:={schedule}",
-                               "-p", f"same_motor_gap_ms:={same_gap}"],
+                               "-p", f"same_motor_gap_ms:={same_gap}",
+                               "-p", f"poll_order:={poll_order}"],
                            name="arm_controller", output="screen"),
             ExecuteProcess(cmd=["tcp_gateway", "--ros-args", "-p", "allow_can_send:=false"],
                            name="tcp_gateway", output="screen"),
@@ -52,7 +54,8 @@ def _stack(context):
             ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", f"poll_interval_ms:={poll_ms}",
                                            "-p", f"frame_gap_min_ms:={gap_ms}",
                                            "-p", f"schedule:={schedule}",
-                                           "-p", f"same_motor_gap_ms:={same_gap}"],
+                                           "-p", f"same_motor_gap_ms:={same_gap}",
+                               "-p", f"poll_order:={poll_order}"],
                            name="arm_controller", output="screen"),
         ]
     else:
@@ -78,6 +81,8 @@ def generate_launch_description():
                               description="serial=逐台连发3条(旧); interleaved=跨电机交错, 同台间隔由 same_motor_gap_ms 控制"),
         DeclareLaunchArgument("same_motor_gap_ms", default_value="2.0",
                               description="interleaved 下同一台电机的命令间隔(ms); 实测 1.5 零丢、1.0 偶发丢, 2.0 保守"),
+        DeclareLaunchArgument("poll_order", default_value="",
+                              description="轮询顺序, 逗号分隔电机 ID; 空=按档案顺序, 未列出的电机追加到末尾"),
         DeclareLaunchArgument("backend", default_value="chardev",
                               description="can_bridge 后端: chardev(PCAN字符设备, 当前默认) 或 socketcan(netdev)"),
         DeclareLaunchArgument("chardev_dev", default_value="/dev/pcanusb32",
