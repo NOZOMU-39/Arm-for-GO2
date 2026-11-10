@@ -47,15 +47,13 @@
     grid.appendChild(hdr);
 
     var cells = [];
-    var groups = ["关节", "速度", "安全", "选择"];
+    var groups = [{ id: "点动", label: "点动（作用于当前选中电机）" }, { id: "速度", label: "速度" }, { id: "安全", label: "安全" }, { id: "选择", label: "选择" }];
     var acts = IN.actions();
-    groups.forEach(function (g) {
-      var rows = acts.filter(function (a) {
-        if (g === "关节") return a.group === "关节点动";
-        return a.group === g;
-      });
+    groups.forEach(function (gg) {
+      var g = gg.id;
+      var rows = acts.filter(function (a) { return a.group === g; });
       if (!rows.length) return;
-      var gh = U.el("div", "inp-group", g === "关节" ? "关节点动" : g);
+      var gh = U.el("div", "inp-group", gg.label);
       grid.appendChild(gh);
       rows.forEach(function (a) {
         var row = U.el("div", "inp-row");
@@ -121,6 +119,30 @@
 
     var right = U.el("div", "inp-right");
 
+    /* 配置文件：本界面只做配置，执行交给 Jetson 侧独立程序 */
+    var card0 = U.el("div", "inp-card");
+    card0.appendChild(U.el("div", "inp-cardtitle", "配置文件"));
+    card0.appendChild(U.el("div", "inp-note", "本面板只负责配置。手柄接收器插在 Jetson 上时，由 Jetson 侧独立程序直接读手柄控臂，不依赖这个界面；把下面这份 JSON 拷过去即可。"));
+    var expBtn = U.el("button", "ghost", "导出映射 JSON");
+    expBtn.onclick = function () { IN.exportMap(); };
+    var impBtn = U.el("button", "ghost", "导入映射 JSON");
+    var fileIn = document.createElement("input");
+    fileIn.type = "file"; fileIn.accept = ".json,application/json"; fileIn.style.display = "none";
+    fileIn.onchange = function () {
+      var f = fileIn.files && fileIn.files[0];
+      if (!f) return;
+      IN.importMap(f, function (res) {
+        if (!res.ok) { log.error("导入失败：" + res.error); return; }
+        refreshCells();
+      });
+      fileIn.value = "";
+    };
+    impBtn.onclick = function () { fileIn.click(); };
+    var cbtn = U.el("div", "inp-btns"); cbtn.appendChild(expBtn); cbtn.appendChild(impBtn);
+    card0.appendChild(cbtn);
+    card0.appendChild(fileIn);
+    right.appendChild(card0);
+
     /* 点动参数 */
     var card1 = U.el("div", "inp-card");
     card1.appendChild(U.el("div", "inp-cardtitle", "点动参数"));
@@ -151,6 +173,7 @@
     /* 实时 */
     var card3 = U.el("div", "inp-card");
     card3.appendChild(U.el("div", "inp-cardtitle", "实时状态"));
+    var motorLine = U.el("div", "inp-line"); motorLine.setAttribute("data-input-live", "motor"); card3.appendChild(motorLine);
     var liveLine = U.el("div", "inp-line"); liveLine.setAttribute("data-input-live", "active"); card3.appendChild(liveLine);
     var capLine = U.el("div", "inp-line wait"); capLine.setAttribute("data-input-live", "capture"); card3.appendChild(capLine);
     right.appendChild(card3);

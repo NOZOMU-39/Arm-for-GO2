@@ -32,12 +32,11 @@
   function motors() { return mock.motors.slice(); }
 
   /* ---------- 动作表 ---------- */
+  /* 动作表与型号无关：点动只分正反，作用在「当前选中电机」；换电机另有动作 */
   function actions() {
     var list = [];
-    motors().forEach(function (m) {
-      list.push({ id: "jog:" + m.id + ":+", label: "#" + m.id + " " + m.name + " 正转", group: "关节点动", motorId: m.id, dir: 1 });
-      list.push({ id: "jog:" + m.id + ":-", label: "#" + m.id + " " + m.name + " 反转", group: "关节点动", motorId: m.id, dir: -1 });
-    });
+    list.push({ id: "jog:+", label: "点动 · 正转", group: "点动" });
+    list.push({ id: "jog:-", label: "点动 · 反转", group: "点动" });
     list.push({ id: "fast", label: "加速（按住）", group: "速度" });
     list.push({ id: "estop", label: "急停（保持）", group: "安全" });
     list.push({ id: "estopReset", label: "解除急停", group: "安全" });
@@ -50,31 +49,27 @@
 
   /* ---------- 默认映射 ---------- */
   function defaultMap() {
-    var kb = { estop: "Space", estopReset: "KeyX", stopAll: "KeyC", fast: "ShiftLeft", nextMotor: "KeyN", prevMotor: "KeyB" };
-    var ms = motors();
-    var km = ["KeyE", "KeyW", "KeyR", "KeyT"];
-    var kn = ["KeyQ", "KeyS", "KeyF", "KeyG"];
-    ms.forEach(function (m, i) {
-      kb["jog:" + m.id + ":+"] = km[i] || ("Digit" + (i + 1));
-      kb["jog:" + m.id + ":-"] = kn[i] || ("F" + (i + 1));
-    });
-    var gp = { estop: { type: "button", index: 9, dir: 1 }, estopReset: { type: "button", index: 8, dir: 1 } };
-    var bt1 = [0, 2, 5, 7], bt2 = [1, 3, 4, 6];
-    ms.forEach(function (m, i) {
-      if (i < 3) {
-        gp["jog:" + m.id + ":+"] = { type: "button", index: bt1[i], dir: 1 };
-        gp["jog:" + m.id + ":-"] = { type: "button", index: bt2[i], dir: 1 };
-      } else {
-        gp["jog:" + m.id + ":+"] = { type: "axis", index: 5, dir: 1 };
-        gp["jog:" + m.id + ":-"] = { type: "axis", index: 2, dir: -1 };
-      }
-    });
-    return { keyboard: kb, gamepad: gp, mouse: {} };
+    return {
+      keyboard: { "jog:+": "KeyE", "jog:-": "KeyQ", fast: "ShiftLeft", estop: "Space", estopReset: "KeyX", stopAll: "KeyC", nextMotor: "KeyN", prevMotor: "KeyB" },
+      gamepad: {
+        "jog:+": { type: "button", index: 0, dir: 1 },
+        "jog:-": { type: "button", index: 1, dir: 1 },
+        fast: { type: "button", index: 10, dir: 1 },
+        estop: { type: "button", index: 9, dir: 1 },
+        estopReset: { type: "button", index: 8, dir: 1 },
+        nextMotor: { type: "button", index: 5, dir: 1 },
+        prevMotor: { type: "button", index: 4, dir: 1 }
+      },
+      mouse: {}
+    };
   }
 
   function ensureMap() {
     var c = cfg();
-    if (!c.map || !c.map.keyboard || !c.map.gamepad || !c.map.mouse) { c.map = defaultMap(); store.save(); }
+    var bad = !c.map || !c.map.keyboard || !c.map.gamepad || !c.map.mouse;
+    /* 旧版按电机逐条绑定的映射（键名 jog:1:+）不再适用：换电机 + 正反通用动作 */
+    if (!bad && !c.map.keyboard["jog:+"]) bad = true;
+    if (bad) { c.map = defaultMap(); store.save(); }
     return c.map;
   }
   if (APP.store && APP.store.cfg) ensureMap();   /* 脚本先于 store 装载时先跳过，init 时还会补 */
@@ -281,9 +276,9 @@
     var per = dt * rate;
     Object.keys(act).forEach(function (a) {
       if (a.indexOf("jog:") !== 0) return;
-      var parts = a.split(":");
-      var mid = Number(parts[1]);
-      var dir = parts[2] === "+" ? 1 : -1;
+      var mid = currentMotorId();
+      if (mid == null) return;
+      var dir = a === "jog:+" ? 1 : -1;
       jogAcc[a] = (jogAcc[a] || 0) + per;
       var n = Math.floor(jogAcc[a]);
       if (n <= 0) return;
@@ -297,11 +292,19 @@
       } else if (res === "offline") {
         if (!jogLogged["off" + mid]) { log.error("电机 #" + mid + " 离线，点动无效"); jogLogged["off" + mid] = true; }
       } else if (!jogLogged[key]) {
-        log.info("点动中：#" + mid + " " + (dir > 0 ? "正转" : "反转") + "，每步 " + (step * mul).toFixed(2) + "°，" + rate + " Hz");
+        log.info("点动中：电机 #" + mid + " " + (dir > 0 ? "正转" : "反转") + "，每步 " + (step * mul).toFixed(2) + "°，" + rate + " Hz");
         jogLogged[key] = true;
       }
     });
     if (!Object.keys(act).some(function (a) { return a.indexOf("jog:") === 0; })) jogLogged = {};
+  }
+
+  /* 点动作用在「当前选中电机」：没选就用第一台 */
+  function currentMotorId() {
+    var ms = motors();
+    if (!ms.length) return null;
+    if (typeof APP.ui.sel === "number" && mock.find(APP.ui.sel)) return APP.ui.sel;
+    return ms[0].id;
   }
 
   /* ---------- 实时状态刷新（面板在就更新） ---------- */
@@ -316,6 +319,10 @@
         n.textContent = ["LX", "LY", "RX", "RY", "LT", "RT"].map(function (nm, i) {
           return nm + " " + (a[i] == null ? 0 : a[i]).toFixed(2);
         }).join("   ");
+      } else if (k === "motor") {
+        var mid = currentMotorId();
+        var m = mid == null ? null : mock.find(mid);
+        n.textContent = m ? ("当前电机：#" + m.id + " " + m.name) : "当前电机：（未选）";
       } else if (k === "active") {
         var ids = Object.keys(activeSet);
         n.textContent = ids.length ? ids.map(function (id) { var a2 = actionById(id); return a2 ? a2.label : id; }).join("  +  ") : "（无）";
@@ -324,6 +331,51 @@
         n.textContent = capturing ? ("正在等输入：" + (a3 ? a3.label : capturing.actionId) + "，Esc 取消") : "";
       }
     });
+  }
+
+  var MAP_SCHEMA = "armgo2.input-map.v1";
+  function snapshotMap() {
+    var c = cfg();
+    return {
+      schema: MAP_SCHEMA,
+      savedAt: new Date().toISOString(),
+      jog: { stepDeg: c.jog.stepDeg, rateHz: c.jog.rateHz, fastMul: c.jog.fastMul },
+      gamepad: { enabled: c.gamepad.enabled !== false, deadzone: c.gamepad.deadzone },
+      keyboard: { enabled: c.keyboard.enabled !== false },
+      mouse: { enabled: c.mouse.enabled !== false },
+      map: ensureMap()
+    };
+  }
+  function exportMap() {
+    var data = snapshotMap();
+    var blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "armgo2-input-map.json";
+    document.body.appendChild(a); a.click(); a.remove();
+    log.ok("输入映射已导出：armgo2-input-map.json（给 Jetson 侧独立程序用，与本界面无关也能执行）");
+    return data;
+  }
+  function importMap(file, cb) {
+    var rd = new FileReader();
+    rd.onload = function () {
+      var data = null;
+      try { data = JSON.parse(rd.result); } catch (e) { cb({ ok: false, error: "不是合法 JSON" }); return; }
+      if (!data || data.schema !== MAP_SCHEMA || !data.map || !data.map.keyboard) { cb({ ok: false, error: "不是本界面的输入映射文件（schema=" + (data && data.schema) + "）" }); return; }
+      var c = cfg();
+      c.jog = Object.assign({}, c.jog, data.jog || {});
+      if (data.gamepad) { c.gamepad.enabled = data.gamepad.enabled !== false; c.gamepad.deadzone = data.gamepad.deadzone; }
+      if (data.keyboard) c.keyboard.enabled = data.keyboard.enabled !== false;
+      if (data.mouse) c.mouse.enabled = data.mouse.enabled !== false;
+      c.map = data.map;
+      ensureMap();
+      store.save();
+      bus.emit("input-changed", { imported: true });
+      log.ok("输入映射已导入（" + (data.map.keyboard ? Object.keys(data.map.keyboard).length : 0) + " 个键盘绑定）");
+      cb({ ok: true });
+    };
+    rd.onerror = function () { cb({ ok: false, error: "读取文件失败" }); };
+    rd.readAsText(file);
   }
 
   var IN = APP.input = {
@@ -344,6 +396,9 @@
     padState: function () { return padState; },
     active: function () { return activeSet; },
     state: function () { return { pad: padState, active: Object.keys(activeSet), capture: capturing, map: ensureMap(), jog: cfg().jog }; },
+    snapshotMap: snapshotMap,
+    exportMap: exportMap,
+    importMap: importMap,
     testHold: function (ids, seconds) {
       var act = {};
       (ids || []).forEach(function (id) { act[id] = true; });
