@@ -41,8 +41,8 @@
     list.push({ id: "jog:+", label: "点动+", desc: "当前电机正方向连续转", group: "动作" });
     list.push({ id: "jog:-", label: "点动-", desc: "当前电机反方向连续转", group: "动作" });
     list.push({ id: "fast", label: "加速", desc: "按住时步长乘倍率", group: "动作" });
-    list.push({ id: "nextMotor", label: "切换↑", desc: "当前电机换下一台", group: "动作" });
-    list.push({ id: "prevMotor", label: "切换↓", desc: "当前电机换上一台", group: "动作" });
+    list.push({ id: "prevMotor", label: "切换↑", desc: "当前电机换上一台（ID 从大到小）", group: "动作" });
+    list.push({ id: "nextMotor", label: "切换↓", desc: "当前电机换下一台（ID 从小到大）", group: "动作" });
     list.push({ id: "estopToggle", label: "紧急停止(保持)/解除停止", desc: "短按双击切换：双击进入保持停止，再双击解除（其它安全锁导致的保持也一并解除）", group: "动作" });
     list.push({ id: "stopDisable", label: "停止(失能)", desc: "短按双击：全部电机失能", group: "动作" });
     list.push({ id: "goDefault", label: "回到默认位置", desc: "按电机编号从后往前依次回到默认位置", group: "动作" });
@@ -211,7 +211,9 @@
     }
     if (isTyping(e)) return;
     pressedKeys[e.code] = true;
-    if (e.code === "Space") e.preventDefault();
+    // 被映射到动作的键要吃掉浏览器默认行为（左右键滚动、空格翻页等）；
+    // 没被映射的键不拦，输入框里也照常打字。
+    if (e.code === "Space" || actionsForInput("keyboard", e.code).length) e.preventDefault();
     if (!e.repeat) edgeFromInput("keyboard", e.code);
   }, true);
   window.addEventListener("keyup", function (e) {
