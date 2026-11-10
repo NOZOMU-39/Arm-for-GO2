@@ -147,6 +147,7 @@ class GamepadNode(Node):
         self.js.open()
         self.motor_ids = []
         self.selected = None
+        self.selected_auto = True   # 初始选中由最小 ID 决定；用户左/右切过之后不再自动改
         self.estop = False
         self.seq = 0
         self.jog_dir = 0
@@ -194,6 +195,12 @@ class GamepadNode(Node):
             print("[info] 发现电机 #%d，当前可选 %s" % (mid, self.motor_ids), flush=True)
         if self.selected is None:
             self.selected = mid
+        elif self.selected_auto and mid < self.selected:
+            # 控制器实际先回哪台不确定（实测先发现 #2），初始选中必须取最小 ID，
+            # 否则连接后第一次右推会从 #2 跳到 #3，看着像“每次都切到 3”。
+            self.selected = mid
+            self._event("初始选中 #%d" % mid, motor_id=mid, action="select")
+            print("[info] 初始选中 #%d" % mid, flush=True)
 
     def _cfg(self):
         return self.map_cfg.get("map", {}).get("gamepad", {}) if isinstance(self.map_cfg, dict) else {}
@@ -300,8 +307,9 @@ class GamepadNode(Node):
         ids = self._ids()
         if not ids:
             return
+        self.selected_auto = False
         if self.selected not in ids:
-            self.selected = ids[0]
+            self.selected = min(ids)
         i = (ids.index(self.selected) + step) % len(ids)
         self.selected = ids[i]
         self._event("切换电机 #%d（%d/%d）" % (self.selected, i + 1, len(ids)), motor_id=self.selected, action="select")
