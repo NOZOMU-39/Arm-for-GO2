@@ -10,7 +10,7 @@
 - **机械臂**：`arm_controller read_only=false allow_joint_cmd=true`；`gamepad.service` 已运行，`/dev/input/js0` 已打开（Flydigi Dune Fox）；机械臂可动，操作时手放急停旁。
 - **Jetson 当前栈**：`arm-telemetry.service` 已 stop；tmux `ops:motion` 手动栈运行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 200 Hz + status 5 Hz）、`gamepad.service`、`input-map-sync.service`（8899）常驻。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。Jetson 重启后 systemd 仍会拉起只读 `arm-telemetry`；需要运动时按上面的手动栈覆盖。`can0` 不存在；旧 `arm-stack.service` 已 disable。
 - **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。测完是否回只读由用户决定；本会话按用户要求保持 motion-enabled。
-- **四台电机**：1 基座云台Yaw（约 0.42°）、2 大臂Pitch（约 94.01°，error=2 为上限锁存；已进入 demo 限幅报警，需反向回限幅内）、3 小臂Pitch（约 -167.99°，已从下限 -171.5° 附近移开；复测前不要再往负方向推到底）、4 手腕Pitch（约 -5.30°）。部分「无响应」是方向/限位，不是通信；#2 上限 94°、#3 下限 -171.5°。
+- **四台电机**：1 基座云台Yaw（约 0.42°）、2 大臂Pitch（约 94.01°，error=2 为上限锁存；已进入 demo 限幅报警，需反向回限幅内）、3 小臂Pitch（约 -167.99°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -5.30°）。部分「无响应」还要看方向；#2 上限 94°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
 - **最近提交**：`f5db4ee`（上电位置核对 + 手柄松手阈值纠正）、`693a8dc`（Jetson 文档）；此前 `b7862b8`（速率栏 + 键鼠点动链路）。
 
@@ -60,7 +60,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 | 电机列表、状态、设置、安全限位、标定、原始页 | 界面完成；真机已过 stop/失能/#4 小运动，#1/#2/#3 各 1° 小点动也通过 |
 | 连接、电机遥测 | 完成：0x06→SSE→界面 |
 | 速率与预算 | 完成：真机/虚拟分组，显示与界面间隔用 ms（最少 50），数据年龄；真机顶栏不再显示 24 帧/秒 |
-| 曲线 | 电机位置/速度/电流真机；IMU 姿态/角速度真机（20 Hz 显示，设备仍 1000 Hz） |
+| 曲线 | 电机位置/速度/电流真机，电机状态回传 30 Hz（`STATE_HZ=30`，2026-11-11 由 10 Hz 提高）；IMU 姿态/角速度真机（20 Hz 显示，设备仍 1000 Hz） |
 | 三维、场景树、关节/连杆/传感器编辑器 | 完成代理几何与 FK；SLDPRT 未导入，STL 只在内存 |
 | 输入映射 | 界面完成，键鼠可用；输入映射同步服务已常驻；Jetson 手柄已实测（切换/日志/#4 点动），Windows 手柄待测 |
 | IMU 面板 | 完成：真机姿态/角速度/加计/温度/质量位/UUID；掉线或 >2 s 无新样本显示「—」 |
@@ -98,7 +98,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 
 ## 5.3 手柄通信与安全状态联动（2026-11-11）
 
-- **刷新率**：`gamepad_node.py` 现在读映射里的 `jog.rateHz`（默认 30 Hz）发 `kind=6`，不再写死 100 ms；松手 stop-hold 仍重发 5 次。
+- **刷新率**：`gamepad_node.py` 读映射里的 `jog.rateHz`，当前/默认 **10 Hz**（100 ms，与旧界面键盘一致）；2026-11-11 曾试 30 Hz，实测反而更卡，已回退。松手 stop-hold 仍重发 5 次。
 - **回差**：松开阈值改为 `max(0.20, deadzone*0.8)`（0.55 死区→0.44，0.35→0.28）。2026-11-11 曾错误地降到 `max(0.12, dz*0.35)`：阈值越低越难松手，摇杆停在 0.2 仍锁存，反而造成一直动；现已纠正。浏览器手柄路径 `input.js` 同步。
 - **双击**：`gamepad_node` 双击窗口 0.42→0.60 s；demo `input.js` 420→600 ms。`goDefault` 双击后，只有摇杆持续过死区 0.18 s 才取消回默认队列，防漂移误清。
 - **回默认可观测**：`gamepad_node` 订阅 `/arm/cmd_result`；kind=5 被 controller 拒绝时写日志并发 `home_fail` 事件，不再静默。
@@ -140,3 +140,5 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - bridge 现在写入即返回：`/cmd` 的 `ok:true` 只表示「已写给网关」，不代表 controller 执行；执行结果看 `/arm/cmd_result` 日志。需要确认网关 ACK 时看 bridge stdout 的「网关拒绝命令」。
 - #2 的 `error=2` 是上限锁存，反向点动后角度已回 93.52° 但锁存位不一定自动清；不要把这当成「电机没响应」。
 - 真机点动的停止尾巴现在很小：键盘 E 按住 300 ms（5°/s）实测走 1.52°，与 1.5° 理论值基本一致；如果又出现明显超走，先查 UI 命令队列是否卡住和 bridge 命令连接是否在重连。
+- 限位/设零/默认位置改了但刷新回旧值：根因是 `Motor` 运行态与 `store.cfg.motors` 落盘态是两份对象；`setLimits/setZero/setDefault/markRest/applyMotorCfg` 现在统一走 `persistMotors()`。若仍有，先看保存日志和 `localStorage["armgo2.demo.cfg.v1"]`。
+- 界面限幅只拦界面发出的命令；手柄插 Jetson 时 `gamepad_node` 直发 controller，最终闸门是 **Jetson registry 的 limMin/limMax/limMaxSpd**。要让手柄也受界面新限幅，需把限幅同步到 controller（当前未做，见 01 待办）。
