@@ -32,7 +32,8 @@ def spin_until(t):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--scenario", choices=["id1", "id2", "id3", "id4", "all4"], required=True)
+    ap.add_argument("--scenario", choices=["id1", "id2", "id3", "id4", "all4", "custom"], required=True)
+    ap.add_argument("--ids", default="", help="自定义电机顺序，如 3,2；优先级=先后")
     ap.add_argument("--gap-ms", type=float, default=0.5)
     ap.add_argument("--duration", type=float, default=5.0)
     ap.add_argument("--round-period-ms", type=float, default=0.0,
@@ -40,7 +41,7 @@ def main():
     ap.add_argument("--dev", default="/dev/pcanusb32")
     args = ap.parse_args()
     sys.setswitchinterval(0.0005)
-    ids = [1, 2, 3, 4] if args.scenario == "all4" else [int(args.scenario[2:])]
+    ids = [int(x) for x in args.ids.split(",") if x.strip()] if args.ids else ([1, 2, 3, 4] if args.scenario == "all4" else [int(args.scenario[2:])])
     gap = args.gap_ms / 1000.0
     c = PcanChardev(args.dev)
     c.open()
@@ -69,10 +70,16 @@ def main():
                 for mid in ids:
                     c.send(0x140 + mid, bytes([cmd, 0, 0, 0, 0, 0, 0, 0]))
                     sent[mid] += 1
+                    now = time.perf_counter()
+                    if t < now:
+                        t = now
                     t += gap
                     spin_until(t)
             rounds += 1
             if args.round_period_ms > 0:
+                now = time.perf_counter()
+                if t < now:
+                    t = now
                 t = max(t, round_start + args.round_period_ms / 1000.0)
                 spin_until(t)
     finally:
@@ -80,7 +87,7 @@ def main():
         th.join(timeout=1.0)
         c.close()
     dur = time.perf_counter() - t_start
-    print(f"scenario={args.scenario} gap={args.gap_ms}ms duration={dur:.2f}s rounds={rounds} ({rounds/dur:.1f}/s)")
+    print(f"scenario={args.scenario} ids={ids} gap={args.gap_ms}ms duration={dur:.2f}s rounds={rounds} ({rounds/dur:.1f}/s)")
     def motor_of(cid):
         if 0x141 <= cid <= 0x144:
             return cid - 0x140
