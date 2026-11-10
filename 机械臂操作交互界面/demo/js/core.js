@@ -673,8 +673,10 @@ window.APP = window.APP || {};
     disable: function (id) {
       var m = this.find(id);
       if (!m) return;
-      /* 取消正在跑的点动定时器，再发 0x80；否则定时器下一帧又发 kind=6 把电机推起来。 */
-      if (JOG.id === Number(id)) jogStop(id);
+      /* 取消正在跑的点动定时器，再发 0x80；否则定时器下一帧又发 kind=6 把电机推起来。
+         jogStop 会在 1 s 内排 5 次 0x81 stop-hold；失能必须在它之后发 0x80，
+         且要用 stopToken 取消这些 0x81，否则 0x80 后又被 0x81 重新施力。 */
+      if (JOG.id === Number(id)) { jogStop(id); JOG.stopToken++; }
       m.targetOut = m.angle();
       m.current = 0;
       sendRealCmd(id, 4, 0, 0);
