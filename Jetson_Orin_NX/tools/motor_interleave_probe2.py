@@ -17,8 +17,17 @@ CMDS = (0x9A, 0x9C, 0x92)
 
 
 def spin_until(t):
-    while time.perf_counter() < t:
-        pass
+    # 关键修复：原实现纯 Python 忙等会一直持有 GIL，接收线程被饿死，
+    # PCAN 缓冲区溢出后表现为「随机 70~99% 丢包」。这里分段 sleep 释放 GIL，
+    # 最后 200us 再自旋保证精度。
+    while True:
+        remain = t - time.perf_counter()
+        if remain <= 0:
+            return
+        if remain > 0.0002:
+            time.sleep(min(remain - 0.0001, 0.0005))
+        else:
+            time.sleep(0)
 
 
 def main():
@@ -30,6 +39,7 @@ def main():
                     help="每轮结束后的最小周期(ms); 0=连续不等, 20=50Hz/台")
     ap.add_argument("--dev", default="/dev/pcanusb32")
     args = ap.parse_args()
+    sys.setswitchinterval(0.0005)
     ids = [1, 2, 3, 4] if args.scenario == "all4" else [int(args.scenario[2:])]
     gap = args.gap_ms / 1000.0
     c = PcanChardev(args.dev)
