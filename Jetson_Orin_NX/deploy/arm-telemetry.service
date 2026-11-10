@@ -11,7 +11,7 @@ Environment=PYTHONUNBUFFERED=1
 # 确保 chardev 模块已加载（root 执行；失败不阻断，主命令仍会等设备）
 ExecStartPre=+/bin/sh -c 'modprobe pcan || true'
 # 等 chardev 设备出现；缺失时安静等待，不崩、不刷屏
-ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/nvidia/ROS2/arm_ws/install/setup.bash; until [ -e /dev/pcanusb32 ]; do sleep 2; done; exec ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4'
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/nvidia/ROS2/arm_ws/install/setup.bash; until [ -e /dev/pcanusb32 ]; do sleep 2; done; exec ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5'
 Restart=always
 RestartSec=5
 KillSignal=SIGINT

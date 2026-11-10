@@ -7,7 +7,7 @@
 ## 系统部署件（2026-09-06 安装，源码归档 `Jetson_Orin_NX\deploy\`，勿忘勿乱改）
 
 - **arm-stack.service**（/etc/systemd/system，旧界面主模式，can0/netdev）：can_bridge+tcp_gateway，等 can0 容错（缺失安静等待不崩）。**2026-11-11 起已 `disable`**：chardev 默认下 can0 不存在，它会永远等；运维见 `deploy/README.md`，不要与 `arm-telemetry` 同时开。
-- **只读遥测自启（2026-11-11）**：`arm-telemetry.service` + `imu-daemon.service` + `imu-ros.service` + `jetson-performance.service`，四个都已 enable；Jetson 重启/崩溃后自动拉起。`jetson-performance` 在 `nvpmodel.service` 之后、IMU/臂栈之前把 governor 切 `performance`（nvpmodel 会把 governor 拉回 schedutil）。`arm-telemetry` 等 `/dev/pcanusb32`，执行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`；`imu-daemon` 常驻采集；`imu-ros` 发两路 `data_raw` 200 Hz 与 `status` 5 Hz。源码在 `Jetson_Orin_NX\deploy\`，`install.sh` 安装只读四单元 + `gamepad`/`input-map-sync` 两单元，并 disable 旧 arm-stack。运维：`systemctl status arm-telemetry imu-daemon imu-ros`、`journalctl -u arm-telemetry -n 50`。
+- **只读遥测自启（2026-11-11）**：`arm-telemetry.service` + `imu-daemon.service` + `imu-ros.service` + `jetson-performance.service`，四个都已 enable；Jetson 重启/崩溃后自动拉起。`jetson-performance` 在 `nvpmodel.service` 之后、IMU/臂栈之前把 governor 切 `performance`（nvpmodel 会把 governor 拉回 schedutil）。`arm-telemetry` 等 `/dev/pcanusb32`，执行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5`（不再写 `poll_order`）；`imu-daemon` 常驻采集；`imu-ros` 发两路 `data_raw` 200 Hz 与 `status` 5 Hz。源码在 `Jetson_Orin_NX\deploy\`，`install.sh` 安装只读四单元 + `gamepad`/`input-map-sync` 两单元，并 disable 旧 arm-stack。运维：`systemctl status arm-telemetry imu-daemon imu-ros`、`journalctl -u arm-telemetry -n 50`。
 - **遥测模式（2026-11-10，P6.1 只读）**：正常由 `arm-telemetry.service` 自启（见上）；手动调试时才 `systemctl stop arm-telemetry` 后 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true` → can_bridge + arm_controller（总线主）+ tcp_gateway（`allow_can_send=false`，丢弃一切 CAN 发送；controller 以 `read_only:=true` 只发 9A/9C/92 查询帧，不发 0x81、拒绝任何 JointCmd）+ imu_ros_node（2026-11-11 起一并起，IMU 遥测经网关进界面）。界面侧经 Windows 的 `机械臂操作交互界面/real_bridge.py` 订阅 0x06 遥测帧（SSE，127.0.0.1:8899），只读看图；**此时界面绝不能再用旧轮询通道连**（会双主）。测完按旧 can0/netdev 模式可 `systemctl start arm-stack` 还原；**当前 chardev 默认下 arm-stack 等不到 can0，不要用它还原，仍用 `arm-telemetry`**。
 - **arm-ip**（/usr/local/bin）：查 Jetson 当前 IP+栈状态（野外第一步）；界面连哪个 IP 以它为准（DHCP 会变）
 - **arm-net-watch**（用户自启服务）：网络三档策略哨兵——有线优先（NM 默认）/没线连 NOZOMU 热点（autoconnect）/双无桌面提醒。状态文件 /tmp/claude/net_state
@@ -78,8 +78,8 @@
 
 ## 通信冻结（2026-11-11）
 
-- 当前生产：**chardev + serial + poll_ms=20 + gap_ms=1.5 + poll_order 配置**；/arm/status 实测 553 帧/s ≈ **45.5 样本/s/台**，按“50Hz 档”使用，不追精确 50。
-- `arm_controller` 新增参数 **poll_order**（逗号分隔电机 ID，空=档案顺序；未列出的 ID 自动追加，不丢电机）；`arm_bringup.launch.py` 同名参数透传。当前样机配置 `poll_order:=3,2,1,4`，由通用自动搜索得出，代码不写死任何 ID。
+- 当前生产：**chardev + serial + poll_ms=20 + gap_ms=1.5，poll_order 不写死（默认档案顺序）**；/arm/status 实测 553 帧/s ≈ **45.5 样本/s/台**，按“50Hz 档”使用，不追精确 50。
+- `arm_controller` 有参数 **poll_order**（逗号分隔电机 ID，空=档案顺序；未列出的 ID 自动追加，不丢电机），`arm_bringup.launch.py` 透传；**当前部署不传该参数**。历史 `poll_order:=3,2,1,4` 是把 #3 提到最前、用轮询顺序掩盖 #3 并发丢包的样机特例，用户 2026-11-11 明确指为地雷，已从 service/文档撤下。以后若做顺序优化，必须由通用自动搜索生成并只作实验参数，不得按电机 ID 把特例写进部署。
 - **100Hz + 每台 1 控制帧未通过**（最差单台约 31.6% 丢包）；暂停通信优化，回 demo 实装。恢复时先做“每候选 5~10s、重复 3 次取中位数”，并接真实控制槽位，不再用哑帧结论定案。
 - 50Hz + 哑控制帧 30s 实测：四台 1467 轮，单台最差 4399/4401（0.05%），可作当前保底。
 
