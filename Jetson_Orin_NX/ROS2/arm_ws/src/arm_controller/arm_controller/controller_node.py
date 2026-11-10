@@ -30,6 +30,7 @@ from arm_interfaces.srv import (GetRegistry, RemoveRegistryEntry, SafetyReset,
 from arm_protocol import angles as arm_angles
 from arm_protocol import build as arm_build
 from arm_protocol import parse as arm_parse
+from arm_protocol.bytes_ops import pad8
 
 from .commands import plan_command
 from .registry import RegistryStore, load_list
@@ -146,6 +147,7 @@ class ArmControllerNode(Node):
         # 状态变化才发布: 只在轮询拿到新样本时推遥测, 同一值不按 10 Hz 重复刷(保真); 1 s 兜底心跳判在线
         self._last_pub = {}
         self._last_pub_ts = {}
+        self._jog_until = {}          # mid -> (deadline, seq)：速度点动看门狗
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
         self.sub_cmd = self.create_subscription(JointCmd, "/arm/joint_cmd", self._on_joint_cmd, Q())
         self.pub_cmd_result = self.create_publisher(String, "/arm/cmd_result", Q())
@@ -156,6 +158,7 @@ class ArmControllerNode(Node):
             self._poll_thread.start()
         self.create_timer(1.0 / STATE_HZ, self._publish_states)
         self.create_timer(1.0 / STATUS_HZ, self._publish_status)
+        self.create_timer(0.05, self._jog_watchdog)
         _sched = str(self.get_parameter("schedule").value)
         if _sched == "interleaved":
             _n = max(len(self.motors), 1)
@@ -226,6 +229,19 @@ class ArmControllerNode(Node):
             el = time.monotonic() - t0
             if el < period_ms / 1000.0:
                 self._stop.wait((period_ms / 1000.0) - el)
+
+    def _jog_watchdog(self):
+        """速度点动看门狗：超过 350ms 没刷新就发 0x81。"""
+        now = time.monotonic()
+        for mid, (deadline, _seq) in list(self._jog_until.items()):
+            if now < deadline:
+                continue
+            self._jog_until.pop(mid, None)
+            try:
+                self._send(mid, pad8(bytes([0x81])))
+                self.get_logger().error(f"JOG 看门狗 #{mid}: 350ms 无刷新，已发 0x81 停止")
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().error(f"JOG 看门狗 #{mid} 停车失败: {exc}")
 
     def _send(self, mid: int, data: bytes, silent: bool = False):
         if not silent:
@@ -302,6 +318,7 @@ class ArmControllerNode(Node):
             return
         if kind == 6:
             # 连续速度点动：与旧界面 0xA2 同语义；刷新只维持速度，松手由 kind=3 发 0x81。
+            # 看门狗：350ms 没收到刷新就自动 0x81，防浏览器卡死/松手事件丢失后一直转。
             if cur_angle is None or not math.isfinite(float(cur_angle)):
                 why = "角度未知，不能进入速度模式"
                 self.get_logger().warn(f"JointCmd 拒绝 #{m['name']}: {why}")
@@ -329,9 +346,11 @@ class ArmControllerNode(Node):
             rot = arm_angles.out2rot(spd, m)
             frame = arm_build.BUILD_V3["SPEED"](rot) if m["proto"] == "V3" else arm_build.BUILD_V44["SPEED"](50, rot)
             self._send(mid, frame)
+            self._jog_until[mid] = (time.monotonic() + 0.35, seq)
             self.get_logger().info(f"JOG #{m['name']} {spd:+.2f}°/s")
             self._cmd_result(seq, mid, kind, True, f"jog {spd:+.2f}°/s")
             return
+        self._jog_until.pop(mid, None)   # 位置/停止/失能/回位命令都撤销速度看门狗
         v3_ready = self.tracks.of(int(msg.motor_id)).lastEnc is not None if m["proto"] == "V3" else True
         ok, why, frame = plan_command(m, v.alarm if v else None, int(msg.kind),
                                       float(msg.deg), float(msg.spd_dps),

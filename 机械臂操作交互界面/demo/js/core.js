@@ -849,7 +849,7 @@ window.APP = window.APP || {};
   };
 
   /* ---------- 按住点动：真机用相对增量，松开立即 stop-hold ---------- */
-  var JOG = { timer: null, id: 0, dir: 0, speedDps: 5, rateHz: 10 };
+  var JOG = { timer: null, id: 0, dir: 0, speedDps: 5, rateHz: 10, stopToken: 0 };
 
   function jogTick() {
     if (!JOG.id || !JOG.dir) return;
@@ -866,6 +866,7 @@ window.APP = window.APP || {};
     if (mock.estop) { log.error("急停保持中：已拒绝点动（先解除急停）"); return false; }
     if (!m.online) { log.error(m.name + " 离线，点动未发送"); return false; }
     if (JOG.timer) jogStop(JOG.id);
+    JOG.stopToken++;                  // 取消上一轮尚未发完的停止重发
     JOG.id = Number(id); JOG.dir = dir > 0 ? 1 : -1;
     jogTick();
     JOG.timer = setInterval(jogTick, Math.round(1000 / JOG.rateHz));
@@ -878,9 +879,19 @@ window.APP = window.APP || {};
     if (!JOG.id) return;
     var m = mock.find(JOG.id);
     if (id != null && Number(id) !== JOG.id) return;
-    if (APP.real && APP.real.active) sendRealCmd(JOG.id, 3, 0, 0);
-    else mock.stop(JOG.id);
-    log.warn("点动停止：" + (m ? m.name : ("#" + JOG.id)) + " 已发 stop-hold");
+    var sid = JOG.id;
+    var token = ++JOG.stopToken;
+    if (APP.real && APP.real.active) {
+      sendRealCmd(sid, 3, 0, 0);
+      // 速度模式松手停不能只发一次：旧界面同样在 1s 内重发 5 次 0x81，
+      // 防偶发丢一帧后电机一直转（2026-11-11 真机反馈“偶尔一直运动”）。
+      for (var i = 1; i <= 5; i++) setTimeout(function () {
+        if (JOG.stopToken === token) sendRealCmd(sid, 3, 0, 0);
+      }, i * 200);
+    } else {
+      mock.stop(sid);
+    }
+    log.warn("点动停止：" + (m ? m.name : ("#" + sid)) + " 已发 stop-hold（含重发）");
     JOG.id = 0; JOG.dir = 0;
   }
 
