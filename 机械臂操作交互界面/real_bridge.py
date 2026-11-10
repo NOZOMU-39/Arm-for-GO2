@@ -18,6 +18,7 @@
 浏览器端：
   EventSource("http://127.0.0.1:8899/events")  # 遥测
   POST http://127.0.0.1:8899/cmd              # {"motor_id":1,"kind":1,"deg":10,"spd_dps":20}
+  -> 网关 0x08 ACK: {"ok":true,"error":"","motor_id":1}（只表示网关已转，不代表已执行）
 
 依赖：仅标准库（http.server / socket / queue / threading）。
 """
@@ -34,6 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FRAME_TELEMETRY = 0x06
 FRAME_JOINT_CMD = 0x07
+FRAME_CMD_ACK = 0x08
 FRAME_CMD_REQ = 0x01
 CMD_TELEMETRY = 0x0A20
 MAX_FRAME = 4096
@@ -153,15 +155,31 @@ class Hub:
                 self.status = obj
             self._broadcast(obj)
 
-    def send_joint_cmd(self, obj: dict) -> None:
-        """发一条语义关节指令(0x07 JSON)；短连接，不干扰遥测 SSE 的长连接。"""
+    def send_joint_cmd(self, obj: dict) -> dict:
+        """发一条语义关节指令(0x07 JSON)，等网关 0x08 ACK；短连接，不干扰遥测 SSE。"""
         if not self.allow_commands:
             raise PermissionError("real_bridge 未开启 --allow-commands")
         payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         body = bytes([FRAME_JOINT_CMD]) + payload
         with socket.create_connection((self.jetson, self.port), timeout=3) as s:
+            s.settimeout(2)
             s.sendall(struct.pack(">H", len(body)) + body)
-            s.shutdown(socket.SHUT_WR)
+            head = recv_exact(s, 2)
+            if head is None:
+                raise OSError("网关未返回 ACK")
+            total = struct.unpack(">H", head)[0]
+            if total == 0 or total > MAX_FRAME:
+                raise OSError(f"ACK 帧长异常 {total}")
+            ack = recv_exact(s, total)
+            if ack is None or not ack or ack[0] != FRAME_CMD_ACK:
+                raise OSError("网关 ACK 类型异常")
+            try:
+                res = json.loads(ack[1:].decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise OSError("网关 ACK 解析失败") from exc
+            if not isinstance(res, dict):
+                raise OSError("网关 ACK 不是对象")
+            return res
 
     def snapshot_events(self) -> list[dict]:
         with self._lock:
@@ -238,9 +256,9 @@ class Handler(BaseHTTPRequestHandler):
             cmd = {"motor_id": mid, "kind": kind,
                    "deg": float(obj.get("deg", 0.0)),
                    "spd_dps": float(obj.get("spd_dps", 0.0))}
-            self.hub.send_joint_cmd(cmd)
-            body = json.dumps({"ok": True}, ensure_ascii=False).encode()
-            code = 200
+            res = self.hub.send_joint_cmd(cmd)
+            body = json.dumps(res, ensure_ascii=False).encode()
+            code = 200 if res.get("ok") else 409
         except PermissionError as exc:
             body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
             code = 403

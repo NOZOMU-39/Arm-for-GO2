@@ -5,6 +5,7 @@
   类型:   0x01 CMD_REQ(PC→设备) / 0x02 CMD_RESP / 0x03 CAN_PUSH 单帧(未协商)
           0x04 CAN_SEND(PC→设备) / 0x05 CAN_BATCH 批帧推送(协商后)
           0x06 TELEMETRY(设备→PC JSON) / 0x07 JOINT_CMD(PC→设备 JSON, 语义关节指令)
+          0x08 CMD_ACK(设备→PC JSON, 仅网关级收/拒应答)
   CAN 帧载荷(0x03/0x05 内帧块): [4B can_id BE][1B extd][4B timestamp_ms BE][1B dlc][data]
   0x04 发送载荷: [4B can_id BE][1B extd][data](dlc 隐式=len(data))
   批帧 0x05 载荷: [2B 帧数 BE][N × 帧块]
@@ -25,6 +26,7 @@ FRAME_CAN_SEND = 0x04
 FRAME_CAN_BATCH = 0x05
 FRAME_TELEMETRY = 0x06   # 遥测推送(JSON, 订阅后才有; 旧客户端不会收到)
 FRAME_JOINT_CMD = 0x07   # 语义关节指令(JSON) → /arm/joint_cmd, 由 controller 做限幅/安全链
+FRAME_CMD_ACK = 0x08     # 0x07 的网关级应答(JSON: ok/error/motor_id)
 
 # 命令码
 CMD_ENABLE_BATCH = 0x0A13

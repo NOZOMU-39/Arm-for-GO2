@@ -11,6 +11,7 @@
 
 QoS 与 can_bridge/arm_controller 一致(KEEP_LAST reliable)。
 """
+import json
 import socket
 import threading
 import time
@@ -23,7 +24,7 @@ from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState
 
 from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RTC,
                      CMD_SET_CAN_RATE, CMD_TELEMETRY, FRAME_CAN_PUSH, FRAME_CAN_SEND,
-                     FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_JOINT_CMD, FRAME_TELEMETRY,
+                     FRAME_CMD_ACK, FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_JOINT_CMD, FRAME_TELEMETRY,
                      decode_can_send, decode_frame, decode_joint_cmd, encode_batch_push,
                      encode_frame, encode_single_push, encode_telemetry)
 
@@ -189,10 +190,12 @@ class GatewayNode(Node):
                 elif ftype == FRAME_JOINT_CMD:
                     if not self._allow_joint_cmd:
                         self.get_logger().warn("未开启语义关节指令: 已丢弃一条 0x07(allow_joint_cmd=false)")
+                        self._joint_ack(conn, False, "allow_joint_cmd=false")
                         continue
                     cmd = decode_joint_cmd(payload)
                     if cmd is None:
                         self.get_logger().warn("0x07 载荷非法: 已丢弃")
+                        self._joint_ack(conn, False, "bad_payload")
                         continue
                     msg = JointCmd()
                     msg.header.stamp = self.get_clock().now().to_msg()
@@ -201,6 +204,7 @@ class GatewayNode(Node):
                     msg.deg = float(cmd["deg"])
                     msg.spd_dps = float(cmd["spd_dps"])
                     self.pub_joint.publish(msg)
+                    self._joint_ack(conn, True, "", msg.motor_id)
                     self.get_logger().info(
                         f"JointCmd #{msg.motor_id} kind={msg.kind} deg={msg.deg:.2f} spd={msg.spd_dps:.1f}")
                 elif ftype == FRAME_CMD_REQ:
@@ -216,6 +220,16 @@ class GatewayNode(Node):
             except OSError:
                 pass
             self.get_logger().info(f"客户端断开: {addr[0]}")
+
+    @staticmethod
+    def _joint_ack(conn: socket.socket, ok: bool, error: str = "", motor_id: int = 0) -> None:
+        """0x07 的网关级 ACK：只表示“已收/已转 /arm/joint_cmd”，不代表 controller 已执行。"""
+        body = json.dumps({"ok": bool(ok), "error": error, "motor_id": int(motor_id)},
+                          ensure_ascii=False, separators=(",", ":")).encode()
+        try:
+            conn.sendall(encode_frame(FRAME_CMD_ACK, body))
+        except OSError:
+            pass
 
     def _handle_cmd(self, conn: socket.socket, payload: bytes):
         """命令码 2B BE; 响应 0x02。兼容 wifi_can_client 会用到的命令。"""
