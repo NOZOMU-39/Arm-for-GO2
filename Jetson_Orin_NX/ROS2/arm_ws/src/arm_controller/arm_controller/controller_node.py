@@ -154,7 +154,7 @@ class ArmControllerNode(Node):
             _same = float(self.get_parameter("same_motor_gap_ms").value)
             self.get_logger().info(
                 f"轮询周期 {self.get_parameter('poll_interval_ms').value}ms, 调度 interleaved, "
-                f"同台间隔 {_same:.2f}ms -> 全局 {_interleaved_global_gap_ms(_same, _n):.2f}ms")
+                f"同台下限 {_same:.2f}ms -> 全局 {max(float(self.get_parameter('poll_interval_ms').value) / 1000.0 / (_n * len(POLL_CMDS)), _same / 1000.0 / _n) * 1000:.2f}ms")
         else:
             self.get_logger().info(
                 f"轮询周期 {self.get_parameter('poll_interval_ms').value}ms, "
@@ -173,7 +173,9 @@ class ArmControllerNode(Node):
             if schedule == "interleaved":
                 # 跨电机交错: 每条命令后隔 全局间隔, 同台间隔 = 全局 × 电机数
                 n = max(len(self.motors), 1)
-                gap = _interleaved_global_gap_ms(same_gap_ms, n) / 1000.0
+                # 均匀铺满整个周期: 全局间隔 = 周期/总帧数; 同台下限 same_motor_gap_ms 仍生效
+                gap = max(period_ms / 1000.0 / (n * len(POLL_CMDS)),
+                          same_gap_ms / 1000.0 / n)
                 paused = False
                 for cmd in POLL_CMDS:
                     if self._stop.is_set():
