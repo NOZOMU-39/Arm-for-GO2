@@ -25,6 +25,8 @@ def _stack(context):
     tele = LaunchConfiguration("telemetry").perform(context) == "true"
     poll_ms = LaunchConfiguration("poll_ms").perform(context)
     gap_ms = LaunchConfiguration("gap_ms").perform(context)
+    schedule = LaunchConfiguration("schedule").perform(context)
+    same_gap = LaunchConfiguration("same_motor_gap_ms").perform(context)
     backend = LaunchConfiguration("backend").perform(context)
     chardev = LaunchConfiguration("chardev_dev").perform(context)
     actions = [ExecuteProcess(cmd=["can_bridge", "--ros-args",
@@ -37,7 +39,9 @@ def _stack(context):
                      "丢弃一切 CAN 发送) —— Windows 界面可连, 只能看不能动"),
             ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", "read_only:=true",
                                "-p", f"poll_interval_ms:={poll_ms}",
-                               "-p", f"frame_gap_min_ms:={gap_ms}"],
+                               "-p", f"frame_gap_min_ms:={gap_ms}",
+                               "-p", f"schedule:={schedule}",
+                               "-p", f"same_motor_gap_ms:={same_gap}"],
                            name="arm_controller", output="screen"),
             ExecuteProcess(cmd=["tcp_gateway", "--ros-args", "-p", "allow_can_send:=false"],
                            name="tcp_gateway", output="screen"),
@@ -46,7 +50,9 @@ def _stack(context):
         actions += [
             LogInfo(msg="自主任模式: can_bridge + arm_controller —— Windows 界面请勿连接(单主)"),
             ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", f"poll_interval_ms:={poll_ms}",
-                                           "-p", f"frame_gap_min_ms:={gap_ms}"],
+                                           "-p", f"frame_gap_min_ms:={gap_ms}",
+                                           "-p", f"schedule:={schedule}",
+                                           "-p", f"same_motor_gap_ms:={same_gap}"],
                            name="arm_controller", output="screen"),
         ]
     else:
@@ -68,8 +74,12 @@ def generate_launch_description():
                               description="controller 轮询周期(ms); 30=31Hz/台但会触发pcan Oops, 100=保守安全档"),
         DeclareLaunchArgument("gap_ms", default_value="5.0",
                               description="帧间隔下限(ms); 只读实测 1.5ms 起零丢, 默认 5.0 保守"),
-        DeclareLaunchArgument("backend", default_value="socketcan",
-                              description="can_bridge 后端: socketcan(netdev) 或 chardev(PCAN字符设备)"),
+        DeclareLaunchArgument("schedule", default_value="serial",
+                              description="serial=逐台连发3条(旧); interleaved=跨电机交错, 同台间隔由 same_motor_gap_ms 控制"),
+        DeclareLaunchArgument("same_motor_gap_ms", default_value="2.0",
+                              description="interleaved 下同一台电机的命令间隔(ms); 实测 1.5 零丢、1.0 偶发丢, 2.0 保守"),
+        DeclareLaunchArgument("backend", default_value="chardev",
+                              description="can_bridge 后端: chardev(PCAN字符设备, 当前默认) 或 socketcan(netdev)"),
         DeclareLaunchArgument("chardev_dev", default_value="/dev/pcanusb32",
                               description="chardev 后端设备节点"),
         OpaqueFunction(function=_stack),
