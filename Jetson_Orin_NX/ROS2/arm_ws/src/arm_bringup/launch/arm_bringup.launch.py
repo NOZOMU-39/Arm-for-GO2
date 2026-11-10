@@ -7,7 +7,10 @@
 模式语义(总线单主纪律):
   - 界面主模式(默认): 总线主 = Windows 界面(经 tcp_gateway); 起 can_bridge + tcp_gateway。
   - 自主任模式(controller:=true): 总线主 = arm_controller(Jetson); 防界面误连双主, 网关不起。
-  - controller 轮询周期用其默认 500ms(需要调时直接改 controller 参数或后续加参数文件)。
+  - controller 轮询周期由 launch 参数 poll_ms 指定(默认 500ms); 遥测/自主任模式共用。
+    gap_ms 是帧间隔下限(默认 5ms); 反馈优先用 poll_ms:=40 gap_ms:=2.0。
+    直发探针实测 4 台 33ms 周期零丢包(30Hz/台), 但经 controller→ROS→can_bridge 路径
+    有固定开销, 40ms 设置实跑约 18Hz/台(2026-11-10)。
 
 ⚠️ 用 ExecuteProcess 而非 launch Node: 本栈 console_scripts 由新版 setuptools 装到
    install/*/bin/(launch Node 默认找 libexec 目录会报不存在); 命令名在 source 后的 PATH 可直跑。
@@ -21,12 +24,16 @@ from launch.substitutions import LaunchConfiguration
 def _stack(context):
     ctrl = LaunchConfiguration("controller").perform(context) == "true"
     tele = LaunchConfiguration("telemetry").perform(context) == "true"
+    poll_ms = LaunchConfiguration("poll_ms").perform(context)
+    gap_ms = LaunchConfiguration("gap_ms").perform(context)
     actions = [ExecuteProcess(cmd=["can_bridge"], name="can_bridge", output="screen")]
     if tele:
         actions += [
             LogInfo(msg="遥测模式: can_bridge + arm_controller + tcp_gateway(只读, "
                      "丢弃一切 CAN 发送) —— Windows 界面可连, 只能看不能动"),
-            ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", "read_only:=true"],
+            ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", "read_only:=true",
+                               "-p", f"poll_interval_ms:={poll_ms}",
+                               "-p", f"frame_gap_min_ms:={gap_ms}"],
                            name="arm_controller", output="screen"),
             ExecuteProcess(cmd=["tcp_gateway", "--ros-args", "-p", "allow_can_send:=false"],
                            name="tcp_gateway", output="screen"),
@@ -34,7 +41,9 @@ def _stack(context):
     elif ctrl:
         actions += [
             LogInfo(msg="自主任模式: can_bridge + arm_controller —— Windows 界面请勿连接(单主)"),
-            ExecuteProcess(cmd=["controller_node"], name="arm_controller", output="screen"),
+            ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", f"poll_interval_ms:={poll_ms}",
+                                           "-p", f"frame_gap_min_ms:={gap_ms}"],
+                           name="arm_controller", output="screen"),
         ]
     else:
         actions += [
@@ -51,5 +60,9 @@ def generate_launch_description():
                                           "false=界面主模式(v1, 起网关供界面接入)"),
         DeclareLaunchArgument("telemetry", default_value="false",
                               description="true=遥测模式: 控制器轮询 + 网关只读转发, 界面只能看不能动"),
+        DeclareLaunchArgument("poll_ms", default_value="500",
+                              description="controller 轮询周期(ms); 500=旧默认, 反馈优先可压到 40"),
+        DeclareLaunchArgument("gap_ms", default_value="5.0",
+                              description="帧间隔下限(ms); 只读实测 2.2ms 零丢包, 默认保守 5.0"),
         OpaqueFunction(function=_stack),
     ])

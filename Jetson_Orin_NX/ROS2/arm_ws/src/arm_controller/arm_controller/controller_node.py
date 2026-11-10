@@ -55,15 +55,16 @@ def _num_key(x) -> float | None:
     return None if x != x else x
 
 
-def _frame_interval(period_ms: float, n_motors: int, n_cmds: int = len(POLL_CMDS)) -> float:
-    """帧间隔(ms) = 周期 × 0.8 ÷ 每轮帧数, 下限 5ms。
+def _frame_interval(period_ms: float, n_motors: int, n_cmds: int = len(POLL_CMDS),
+                    min_gap_ms: float = 5.0) -> float:
+    """帧间隔(ms) = 周期 × 0.8 ÷ 每轮帧数, 下限 min_gap_ms(默认 5ms)。
     推导(2026-09-05): 无线时代固定 60ms 是防 ESP32 TCP 突发, 本地 CAN 实测单机 5ms 全通、
     总线总命令率 ≤200/s 全通(通信档案); 0.8 系数给"命令插队"预留 20% 周期空档;
     5ms 下限 = V4 实测全通边界留双倍余量。默认 500ms/5 电机 → 15 帧 → 间隔 ~26ms(总额 30/s)。"""
     frames = n_motors * n_cmds
     if frames <= 0:
         return 0.0
-    return max(period_ms * 0.8 / frames, 5.0)
+    return max(period_ms * 0.8 / frames, min_gap_ms)
 
 
 class ArmControllerNode(Node):
@@ -73,6 +74,8 @@ class ArmControllerNode(Node):
                                "~/ROS2/arm_ws/config/registry.json")
         self.declare_parameter("poll_interval_ms", 500)
         self.declare_parameter("poll_enable", True)
+        # 帧间隔下限(ms); 2026-11-10 只读实测 4 台×3 帧在 2.2ms 间隔下零丢包, 默认仍保守留 5ms
+        self.declare_parameter("frame_gap_min_ms", 5.0)
         # 只读模式: true 时只发查询帧(9A/9C/92), 不发 0x81 停止、不放行任何 JointCmd
         self.declare_parameter("read_only", False)
         self._read_only = bool(self.get_parameter("read_only").value)
@@ -125,7 +128,7 @@ class ArmControllerNode(Node):
         self.create_timer(1.0 / STATUS_HZ, self._publish_status)
         self.get_logger().info(
             f"轮询周期 {self.get_parameter('poll_interval_ms').value}ms, "
-            f"帧间隔 {_frame_interval(self.get_parameter('poll_interval_ms').value, len(self.motors)):.0f}ms")
+            f"帧间隔 {_frame_interval(self.get_parameter('poll_interval_ms').value, len(self.motors), min_gap_ms=float(self.get_parameter('frame_gap_min_ms').value)):.1f}ms")
 
     # ---------------- 轮询线程 ----------------
     def _poll_loop(self):
@@ -134,7 +137,8 @@ class ArmControllerNode(Node):
             if self._poll_paused:
                 self._stop.wait(0.2)
                 continue
-            interval = _frame_interval(period_ms, len(self.motors))
+            interval = _frame_interval(period_ms, len(self.motors),
+                                       min_gap_ms=float(self.get_parameter("frame_gap_min_ms").value))
             t0 = time.monotonic()
             for m in list(self.motors):
                 if self._stop.is_set():
