@@ -6,11 +6,11 @@
 
 ## 1. 当前状态（2026-11-11）
 
-- **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动），Windows 手柄待测；下一步桌面启动器/打包，再往后使能（kind=7 ENABLE）。
-- **机械臂**：`arm_controller read_only=true`；`gamepad.service` 已运行，`/dev/input/js0` 已打开（Flydigi Dune Fox）；机械臂不接受运动指令。
-- **Jetson 当前栈**：由 systemd 自启，重启/崩溃后自动拉起——`arm-telemetry.service`（`ros2 launch arm_bringup ... telemetry:=true read_only:=true allow_joint_cmd:=false backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`）、`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 200 Hz + status 5 Hz）；另有 `gamepad.service`（`/home/nvidia/gamepad/gamepad_node.py`，`/dev/input/js0` 已打开，Flydigi Dune Fox）与 `input-map-sync.service`（8899，界面推映射）。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。`can0` 不存在；旧 `arm-stack.service` 已 disable（can0 模式，chardev 下等不到）。
-- **Windows 桥**：`real_bridge.py` 当前以只读方式（不带 `--allow-commands`）运行，127.0.0.1:8899；`/health` link_up=true、4 电机。实机运动测试时才临时加 `--allow-commands`，并同时开 controller 的 `read_only:=false allow_joint_cmd:=true`。
-- **四台电机**：1 基座云台Yaw（约 0.97°）、2 大臂Pitch（约 93.52°，error=2 为上限锁存，已反向退回）、3 小臂Pitch（约 -169.47°，软下限 -171.5°）、4 手腕Pitch（约 -0.05°）。部分「无响应」是方向/限位，不是通信；#2 上限 94°、#3 下限 -171.5°。
+- **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动）；旧界面的限位/报警停止安全链与弹窗已移植进 demo；急停/失能在界面与 Jetson 手柄本地状态之间双向联动。用户 2026-11-11 明确不再切回只读；当前为 motion-enabled 手动栈。
+- **机械臂**：`arm_controller read_only=false allow_joint_cmd=true`；`gamepad.service` 已运行，`/dev/input/js0` 已打开（Flydigi Dune Fox）；机械臂可动，操作时手放急停旁。
+- **Jetson 当前栈**：`arm-telemetry.service` 已 stop；tmux `ops:motion` 手动栈运行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5 poll_order:=3,2,1,4`。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 200 Hz + status 5 Hz）、`gamepad.service`、`input-map-sync.service`（8899）常驻。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。Jetson 重启后 systemd 仍会拉起只读 `arm-telemetry`；需要运动时按上面的手动栈覆盖。`can0` 不存在；旧 `arm-stack.service` 已 disable。
+- **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。测完是否回只读由用户决定；本会话按用户要求保持 motion-enabled。
+- **四台电机**：1 基座云台Yaw（约 0.42°）、2 大臂Pitch（约 94.01°，error=2 为上限锁存；已进入 demo 限幅报警，需反向回限幅内）、3 小臂Pitch（约 -170.14°，软下限 -171.5°）、4 手腕Pitch（约 -5.30°）。部分「无响应」是方向/限位，不是通信；#2 上限 94°、#3 下限 -171.5°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
 - **最近提交**：`b7862b8`（速率栏 + 键鼠点动链路）；本文件与 README 的手柄实测补充见后续提交。
 
@@ -50,7 +50,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - 真机遥测 `type`：`motor`、`cmd_result`、`gamepad`、`gamepad_raw`、`status`、`link`、`hello`、`imu`。
 - `imu` 字段：`role`、`t`、`quat`、`gyro`（deg/s）、`acc`（g）、`euler`（deg）、`temp`、`status`、`acc_sat`、`gyr_sat`、`static`、`uuid`、`rate_hz`、`t_rx_ns`。
 - 指令下行：`core.js sendCommand（串行队列）→ real_bridge /cmd（常驻命令连接，写完即返回）→ tcp_gateway 0x07（整帧发送锁）→ /arm/joint_cmd（controller 回调组串行）→ arm_controller`；
-- 当前 bridge 只读、网关 `allow_joint_cmd=false`、controller `read_only=true`，三层都拦运动指令；实机测试时三层要同时临时开，缺一层都不会动。
+- 当前按用户要求为 motion-enabled：bridge `--allow-commands`、网关 `allow_joint_cmd=true`、controller `read_only=false`；三层缺一层都不会动。Jetson 重启后 systemd 的只读 `arm-telemetry` 会先起来，需要运动时按 §1 的手动栈覆盖。
 
 ## 4. 模块完成度
 
@@ -85,12 +85,30 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **网关整帧发送锁**：`tcp_gateway/gateway_node.py` 的 `_send_lock` + `_send(conn,data)`；遥测线程和命令线程不能交叉写同一客户端 socket，否则帧交错会表现为 ACK 慢/命令丢。
 - **controller 回调组**：`controller_node.py` 的 `/arm/joint_cmd` 订阅挂 `MutuallyExclusiveCallbackGroup`，stop/jog 串行，避免 MultiThreadedExecutor 乱序。
 - **实测**（2026-11-11，用户批准、手放急停）：#4 手腕 2°/s×0.8 s，-7.81°→-6.33°（+1.48°，期望 1.6°）；键盘 E 按住 300 ms（5°/s），-4.38°→-2.86°（+1.52°，无多余停止行程）；#1 +1°（0.42→0.97）、#2 反向 -1°（94.12→93.52，error 仍 2）、#3 +1°（-170.49→-169.47），均 queue 0、err=0（#2 为锁存）；Jetson 手柄选中 #4 后左摇杆向上短推，-2.98°→-0.05°（+2.93°），err=0。
-- **手柄（2026-11-11 实测）**：`gamepad.service` 常驻，接收器插 Jetson 后 `/dev/input/js0` 打开（Flydigi Dune Fox）；左摇杆左右切换选中电机，界面 `APP.ui.sel` 跟着变、日志出现「手柄：切换电机 #N」，实测 #2→#3→#4 正常。选中 #4 后左摇杆向上短推，实测 #4 从 -2.98° 到 -0.05°（+2.93°，用户推得略长于 0.3 s），err=0；测完已回只读。`input-map-sync.service` 常驻 8899，界面改键位自动落盘 `~/.config/armgo2/input-map.json`，节点按 mtime 重载。接收器插 Jetson 时界面只显示/绑定/记日志，执行权归节点；插 Windows 时走浏览器 Gamepad API + 同一 `/cmd` 链路，Windows 路径待测。
+- **手柄（2026-11-11 实测）**：`gamepad.service` 常驻，接收器插 Jetson 后 `/dev/input/js0` 打开（Flydigi Dune Fox）；左摇杆左右切换选中电机，界面 `APP.ui.sel` 跟着变、日志出现「手柄：切换电机 #N」，实测 #2→#3→#4 正常。选中 #4 后左摇杆向上短推，实测 #4 从 -2.98° 到 -0.05°（+2.93°，用户推得略长于 0.3 s），err=0；当时测完曾回只读；2026-11-11 用户要求后已保持 motion-enabled。`input-map-sync.service` 常驻 8899，界面改键位自动落盘 `~/.config/armgo2/input-map.json`，节点按 mtime 重载。接收器插 Jetson 时界面只显示/绑定/记日志，执行权归节点；插 Windows 时走浏览器 Gamepad API + 同一 `/cmd` 链路，Windows 路径待测。
+
+## 5.2 限位/报警安全链（2026-11-11 移植旧界面）
+
+- **数据**：每台电机 `limMinDeg`/`limMaxDeg`/`limMaxSpd`/`limMaxIq`；注册表原本只有角度，速度和电流留空 = 不检查；安全页现在四项都可填。
+- **发送前拦截**：`core.js` 的 `APP.limit.block()`；所有 `moveTo`/相对移动/回默认位置先过它，角度、速度、电流任一超限则 `log.error` + 横幅，不发送。报警锁存期间按方向放行：反向回限幅内可以动，继续向外拦。
+- **运行中监控**：`APP.limit.monitor()` 在 `mock.tick()` 和真机 `_apply` 的 motor 分支各调一次；角度/速度/电流越限先发 `kind=3`（`0x81`）停止，再 `limit-alarm` 事件；角度回到限幅内 2° 才解锁，速度/电流回到限内即清。
+- **UI**：`index.html` 顶部 `#limitBanner` + `#limitModalMask`；弹窗三按钮「失能本台 / 回默认位置 / 关闭」；顶栏 `#alarmBadge` 显示「限位告警 N」；日志区同步错误。`回默认位置` 按 ID 从高到低、间隔 0.5 s，恢复动作绕过 limitBlock（`LIMIT.bypass`），未设默认位置的台发停止保持。
+- **当前真机启动即报警**：#2 大臂在 94.01°，上限 94°，UI 真机模式第一条遥测就会触发限幅报警并自动 `0x81`；这是旧版逻辑，反向回 92° 以下后自动解锁。
+- **点动**：`jogStart` 先过 `blockJog`，`jogTick` 每 50–100 ms 检查 `jogStopReason`，到限位/锁存直接停并重发 stop-hold；点动速度受 `limMaxSpd` 限制。
+
+## 5.3 手柄通信与安全状态联动（2026-11-11）
+
+- **刷新率**：`gamepad_node.py` 现在读映射里的 `jog.rateHz`（默认 30 Hz）发 `kind=6`，不再写死 100 ms；松手 stop-hold 仍重发 5 次。
+- **回差**：松开阈值改为 `max(0.12, deadzone*0.35)`；旧值是 `deadzone*0.6`（0.55 死区时 0.33），摇杆回中不到位会一直发速度。浏览器手柄路径 `input.js` 同步改。
+- **双击**：`gamepad_node` 双击窗口 0.42→0.60 s；demo `input.js` 420→600 ms。`goDefault` 双击后，只有摇杆持续过死区 0.18 s 才取消回默认队列，防漂移误清。
+- **回默认可观测**：`gamepad_node` 订阅 `/arm/cmd_result`；kind=5 被 controller 拒绝时写日志并发 `home_fail` 事件，不再静默。
+- **急停/失能双向联动**：`input_map_sync/server.py` 新增 `GET/POST /api/gamepad-ctl`（落盘 `~/.config/armgo2/gamepad-ctl.json`）；界面急停按钮 POST `{estop:bool}`，`gamepad_node` 0.5 s 轮询本地锁存；手柄本地急停/失能发 `action=estop/disable_all` 事件，界面更新按钮/徽章。界面停止(失能)也 POST `{stopDisable:true}`。
+- **#3 待复测**：用户报告 #3 点动偶发一直动、双击回默认偶发不执行。本轮已加日志：点动开始/停止打印 axis1，controller 拒绝打印 seq/kind/原因；请复测后按 `journalctl -u gamepad -n 100` 的 axis1 判断是回中漂移还是停止帧丢失。
 
 ## 6. 安全与操作纪律
 
-- 机械臂当前只读（controller `read_only=true`、gateway `allow_joint_cmd=false`、bridge 不带 `--allow-commands`）；任何开运动前先向用户确认，手放急停旁；#3 向下接近限位，#2 已在上限 94° 附近锁存过。
-- 实机运动测试时三层要同时临时开：controller `read_only:=false allow_joint_cmd:=true`、bridge `--allow-commands`；测前先 `systemctl stop gamepad`（避免手柄误触），测完先回只读栈，不要把手动 motion 栈和 `arm-telemetry.service` 同时留着（会抢 8888 和 `/dev/pcanusb32`）。
+- 机械臂当前为 motion-enabled（用户 2026-11-11 明确不要切回只读）：controller `read_only=false`、gateway `allow_joint_cmd=true`、bridge `--allow-commands`；操作时手放急停旁；#2 在 94° 上限锁存，demo 启动会触发限幅报警，需反向回限幅内。
+- 重启 Jetson 后 systemd 只读 `arm-telemetry` 会先起来；需要运动时先 `systemctl stop arm-telemetry`，再在 tmux `ops` 起手动 motion 栈，并给 bridge 加 `--allow-commands`。不要把手动 motion 栈和 `arm-telemetry` 同时留着（会抢 8888 和 `/dev/pcanusb32`）。
 - 不碰旧 `index.html` / `main.py`；demo 是独立试验版。
 - Jetson 操作走 tmux `ops`，base64+paste；命令里不能出现 `#`；不要用 heredoc 配 `sudo -S`。
 - 出问题先记数据：命令 seq、发送/到达时间、controller result、电机反馈；不要只凭现象改代码。
@@ -109,7 +127,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - IMU 角色开机竞态：CH340 刚枚举时第一条 LOG VERSION 可能丢，设备会先按 `usb_path:...` 记成 `unassigned`（实测 base 被记成 `usb_path:1-3.2.3`，muzzle 数据被 `unassigned` 流叠加到 387 Hz）。`daemon.py` 的 `open_and_identify()` 现在对弱身份多问两次 UUID，`imu-daemon.service` 也会等两个 `/dev/ttyUSB*` 出现后再 settle 2 s。看到 `unassigned` 先 `ls -l /dev/ttyUSB*` 与 `journalctl -u imu-daemon` 的「已打开 ... -> usb_path」；必要时 `systemctl restart imu-daemon` 再识别。
 - `file://` 与 `http://` 的 localStorage 是两份配置；换启动方式会“丢配置”，先导出 JSON。
 - `real_bridge` 的 `--allow-commands` 不等于 controller 开放；看 `tcp_gateway allow_joint_cmd` 与 `read_only`。
-- 手柄问题已经证明不是“轴反了/死区”，是双执行、队列覆盖、停止单帧、回默认顺序；不要再从轴反开始猜。
+- 手柄问题已经证明不只是“轴反了”：双执行、队列覆盖、停止单帧、回默认顺序都修过；2026-11-11 又发现**松开阈值过高**（0.55 死区时 0.33）和**双击窗口 0.42 s 太短**，已分别改 `max(0.12, dz*0.35)` 与 0.60 s。若仍偶发一直动，先看 `journalctl -u gamepad` 停止行的 `axis1` 是否回中。
 - `gamepad.service` 不能写 `Wants=arm-telemetry.service`：手动 motion 栈运行时启动手柄会把只读栈一起拉起，两个 controller/can_bridge 抢 `/dev/pcanusb32`，gateway 抢 8888（`OSError: Address already in use`）。现在只保留 `After=arm-telemetry.service`，不加 `Wants`。
 - 启动只读栈前先确认手动 motion 栈的 launch/子节点全退；`kill -INT` 对 nohup 后台进程不可靠，用 `ps` 找到 PID 后 `kill -TERM`，并检查 8888 没有旧 listener。
 - bridge 现在写入即返回：`/cmd` 的 `ok:true` 只表示「已写给网关」，不代表 controller 执行；执行结果看 `/arm/cmd_result` 日志。需要确认网关 ACK 时看 bridge stdout 的「网关拒绝命令」。

@@ -334,7 +334,7 @@
       if (!axisAllowed(pad, binding.index)) return false;
       var v = pad.axes[binding.index] || 0;
       var dz = Number(cfg().gamepad.deadzone) || 0.35;
-      var off = dz * 0.6;   /* 回差：比死区再往回退 40% 才算松开，防止在门槛上来回抖 */
+      var off = Math.max(0.12, dz * 0.35);   /* 松开门槛要明显低于按下门槛；0.6 的死区回差会让回中不到位时一直发速度 */
       var k = key || ("pad:" + binding.index + ":" + binding.dir);
       var on = !!axisHold[k];
       if (binding.dir < 0) { if (v < -dz) on = true; else if (v > -off) on = false; }
@@ -382,7 +382,7 @@
     var trig = triggerOf(a);
     if (trig === "double") {
       var key = dev + ":" + a, now = performance.now();
-      if (lastPress[key] && now - lastPress[key] <= 420) { lastPress[key] = 0; fireEdge(a); }
+      if (lastPress[key] && now - lastPress[key] <= 600) { lastPress[key] = 0; fireEdge(a); }
       else lastPress[key] = now;
     } else if (trig === "hold") {
       var hk = dev + ":" + a;
@@ -663,7 +663,7 @@
     },
     computeActive: function () { return computeActive(pollPad()); },
     fire: function (actionId) { var a = actionById(actionId); if (a) fireEdge(actionId); return !!a; },
-    doubleMs: 420,
+    doubleMs: 600,
     testPress: function (actionId, on) {
       if (on) activeSet[actionId] = true; else delete activeSet[actionId];
       return Object.keys(activeSet);

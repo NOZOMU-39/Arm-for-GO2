@@ -1256,12 +1256,19 @@
     if (UI.tab === "安全") {
       var mn = U.el("input"); mn.type = "number"; mn.value = m.limMinDeg == null ? "" : m.limMinDeg;
       var mx = U.el("input"); mx.type = "number"; mx.value = m.limMaxDeg == null ? "" : m.limMaxDeg;
+      var ms = U.el("input"); ms.type = "number"; ms.placeholder = "留空 = 不检查"; ms.value = m.limMaxSpd == null ? "" : m.limMaxSpd;
+      var mi = U.el("input"); mi.type = "number"; mi.placeholder = "留空 = 不检查"; mi.value = m.limMaxIq == null ? "" : m.limMaxIq;
       var sv = U.el("button", "primary", "保存限位");
-      sv.onclick = function () { mock.setLimits(m.id, parseFloat(mn.value), parseFloat(mx.value)); UI.renderSidebar(); };
+      sv.onclick = function () {
+        if (mock.setLimits(m.id, parseFloat(mn.value), parseFloat(mx.value), ms.value, mi.value)) {
+          UI.renderSidebar(); UI.renderContext();
+        }
+      };
       var card3 = U.el("div", "card");
       card3.appendChild(U.el("h4", null, "软件限位（发送前拦截 + 运行中监控）"));
-      card3.appendChild(U.el("div", "hint", "整机只在这一处设限位，『设置』页不再重复同一组数。"));
+      card3.appendChild(U.el("div", "hint", "整机只在这一处设限位；角度、速度、电流任一越限会先停止再报警，2° 回差解锁。"));
       card3.appendChild(row("最小 °", mn)); card3.appendChild(row("最大 °", mx));
+      card3.appendChild(row("最大速度 °/s", ms)); card3.appendChild(row("最大电流 A", mi));
       var bb2 = U.el("div", "btnrow"); bb2.appendChild(sv); card3.appendChild(bb2);
       host.appendChild(card3);
     }
@@ -1320,7 +1327,9 @@
       set("live_cur", U.fmt(m.realCur != null ? m.realCur : m.current, 2) + " A");
       set("live_temp", U.fmt(m.temp, 1) + " ℃");
       set("live_lim", (m.limMinDeg == null ? "—" : m.limMinDeg) + " ~ " + (m.limMaxDeg == null ? "—" : m.limMaxDeg) + "°");
-      set("live_alarm", m.alarm || "无");
+      var alarmText = m.alarm || "";
+      if (m.realErr) alarmText += (alarmText ? "；" : "") + "驱动器告警 0x" + Number(m.realErr).toString(16).toUpperCase().padStart(4, "0");
+      set("live_alarm", alarmText || "无");
       set("live_rest", m.restDeg == null ? "未标定" : U.fmt(m.restDeg, 2) + "°（" + (m.restDegDate || "") + "）");
       set("live_def", m.defaultPosDeg == null ? "—" : U.fmt(m.defaultPosDeg, 2) + "°");
       set("cal_now", U.fmt(m.angle(), 2) + "°");
@@ -1696,6 +1705,64 @@
     });
   }
 
+
+  UI.limitModalId = null;
+  UI._limitBannerTimer = null;
+  UI.showLimitBanner = function (text, sticky) {
+    var el = U.$("#limitBanner");
+    if (!el) return;
+    el.textContent = text || "";
+    el.classList.remove("hidden");
+    clearTimeout(UI._limitBannerTimer);
+    if (!sticky) UI._limitBannerTimer = setTimeout(function () { UI.hideLimitBanner(); }, 5000);
+  };
+  UI.hideLimitBanner = function () {
+    var el = U.$("#limitBanner");
+    if (el) el.classList.add("hidden");
+  };
+  UI.syncAlarmBadge = function () {
+    var al = U.$("#alarmBadge");
+    if (!al) return;
+    var n = APP.limit ? APP.limit.activeCount() : 0;
+    if (n > 0) {
+      al.className = "badge warn";
+      al.textContent = "限位告警 " + n;
+      al.classList.remove("hidden");
+    } else if (mock.estop) {
+      al.className = "badge warn";
+      al.textContent = "急停保持";
+      al.classList.remove("hidden");
+    } else {
+      al.classList.add("hidden");
+    }
+  };
+  UI.showLimitAlarm = function (d) {
+    UI.limitModalId = d.motor_id;
+    var t = U.$("#limitModalTitle"), msg = U.$("#limitModalMsg"), mask = U.$("#limitModalMask");
+    if (t) t.textContent = "⛔ 限幅越限报警（" + (d.name || ("#" + d.motor_id)) + "）";
+    if (msg) msg.textContent = (d.text || d.detail || "限幅越限") +
+      "\n\n请选择恢复方式：\n· 🛑 失能本台：该电机失去输出力，关节可能因重力下落\n· 🏠 回默认位置：按末端→基座依次回默认位置；未设默认位置的电机停止保持\n· 关闭：保持停止与越限锁定（回到限幅内自动解锁）";
+    if (mask) mask.classList.remove("hidden");
+    UI.showLimitBanner(d.text || ("⛔ 限幅越限：" + (d.name || "")) , true);
+    UI.syncAlarmBadge();
+  };
+  UI.closeLimitModal = function () {
+    var mask = U.$("#limitModalMask");
+    if (mask) mask.classList.add("hidden");
+  };
+
+  UI.flashStopDisable = function (source) {
+    var b = U.$("#btnStopDisable");
+    if (!b) return;
+    b.classList.add("latched");
+    b.textContent = "已失能（" + (source || "输入") + "）";
+    clearTimeout(UI._disTimer);
+    UI._disTimer = setTimeout(function () {
+      b.classList.remove("latched");
+      b.textContent = "停止（失能）";
+    }, 3000);
+  };
+
   UI.init = function () {
     updateCollapseGlyphs();
     initSplitters();
@@ -1725,13 +1792,19 @@
       UI.renderChartCtl();
       setTimeout(function () { UI.chart.resize(); }, 30);
     });
+    bus.on("gamepad-disable", function (d) { UI.flashStopDisable(d && d.source); });
+    bus.on("limit-alarm", function (d) { UI.showLimitAlarm(d || {}); });
+    bus.on("limit-block", function (d) { if (d && d.msg) UI.showLimitBanner(d.msg, false); });
+    bus.on("limit-clear", function (d) {
+      if (!APP.limit || APP.limit.activeCount() === 0) UI.hideLimitBanner();
+      UI.syncAlarmBadge();
+    });
     bus.on("estop-changed", function (on) {
-      var b = U.$("#btnEStop"), r = U.$("#btnRelease"), al = U.$("#alarmBadge");
+      var b = U.$("#btnEStop"), r = U.$("#btnRelease");
       b.classList.toggle("latched", on);
       b.textContent = on ? "急停保持中" : "紧急停止（保持）";
       r.classList.toggle("hidden", !on);
-      al.classList.toggle("hidden", !on);
-      if (on) al.textContent = "急停保持";
+      UI.syncAlarmBadge();
     });
     bus.on("saved", function (at) {
       var s = document.getElementById("saveState");
@@ -1779,9 +1852,24 @@
     U.$("#btnResetLayout").onclick = resetLayout;
     U.$("#btnEStop").onclick = function () { mock.setEstop(!mock.estop); };
     U.$("#btnRelease").onclick = function () { mock.setEstop(false); };
+    U.$("#btnLimitClose").onclick = function () { UI.closeLimitModal(); };
+    U.$("#btnLimitDisable").onclick = function () {
+      var mid = UI.limitModalId;
+      UI.closeLimitModal();
+      if (mid != null) { mock.disable(mid); log.warn("限幅越限：用户选择失能 #" + mid); }
+    };
+    U.$("#btnLimitHome").onclick = function () {
+      var mid = UI.limitModalId;
+      UI.closeLimitModal();
+      if (!confirm("按末端→基座顺序回默认位置，未设默认位置的电机停止保持。\n确认移动路径上无障碍？")) return;
+      if (APP.limit) APP.limit.recoverDefault();
+      log.warn("限幅恢复：用户选择回默认位置（来源 #" + mid + "）");
+    };
     U.$("#btnStopDisable").onclick = function () {
       mock.motors.forEach(function (m) { mock.disable(m.id); });
-      log.warn("停止（失能）：全部电机已发 0x80（模拟）");
+      if (APP.real && APP.real.gamepadCtl) APP.real.gamepadCtl({ stopDisable: true });
+      UI.flashStopDisable("界面");
+      log.warn("停止（失能）：全部电机已发 0x80，手柄本地也同步失能");
     };
     U.$("#btnMarkRestAll").onclick = function () { mock.markRestAll(); UI.renderContext(); };
     U.$("#btnSetDefaultAll").onclick = function () { mock.setDefaultAll(); UI.renderContext(); };

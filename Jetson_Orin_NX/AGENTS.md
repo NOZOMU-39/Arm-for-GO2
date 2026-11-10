@@ -21,8 +21,8 @@
 - **手柄/映射服务**：`gamepad.service`（`/home/nvidia/gamepad/gamepad_node.py`，`/dev/input/js0` 已打开，Flydigi Dune Fox）与 `input-map-sync.service`（8899，`/home/nvidia/gamepad/input_map_sync/server.py`）已 enable+start；源码在 `Jetson_Orin_NX/tools/gamepad/`、`tools/input_map_sync/`，unit 在 `deploy/`。**`gamepad.service` 不能加 `Wants=arm-telemetry.service`**：手动 motion 栈运行时启动手柄会把只读栈一起拉起，两个 controller/can_bridge 抢 `/dev/pcanusb32`，gateway 抢 8888；现在只保留 `After`。
 - **Windows 桥**：`real_bridge.py` 用常驻命令连接（`_cmd_sock/_cmd_reader/_cmd_connect`），`send_joint_cmd` 写入即返回，不等 ACK；ACK 只用于错误日志，执行结果看 `/arm/cmd_result`。
 - **实测**（2026-11-11，用户批准、手放急停）：#4 手腕 2°/s×0.8 s，-7.81°→-6.33°；键盘 E 300 ms（5°/s）走 1.52°；#1 +1°、#2 反向 -1°（94.12→93.52，error=2 锁存）、#3 +1°，均 queue 0。短连接改常驻后停止命令典型 6–13 ms（原 20–100 ms）。
-- **Jetson 手柄实测（2026-11-11）**：Flydigi Dune Fox 插 Jetson，`/dev/input/js0` 打开；左摇杆左右切换 #2→#3→#4，界面选中与日志同步（`/arm/gamepad_event`/`gamepad_raw` 链路正常）；选中 #4 后左摇杆向上短推，-2.98°→-0.05°（+2.93°，用户推得略长），err=0；测后回只读。Windows 手柄路径待测。
-- **当前默认**：`arm-telemetry` 只读；实机测试需停它、起手动 motion（`read_only:=false allow_joint_cmd:=true`）并给桥加 `--allow-commands`，测完回只读，检查 8888/pcan 没有双栈。
+- **Jetson 手柄实测（2026-11-11）**：Flydigi Dune Fox 插 Jetson，`/dev/input/js0` 打开；左摇杆左右切换 #2→#3→#4，界面选中与日志同步（`/arm/gamepad_event`/`gamepad_raw` 链路正常）；选中 #4 后左摇杆向上短推，-2.98°→-0.05°（+2.93°，用户推得略长），err=0。用户随后报告 #3 点动偶发一直动、双击回默认偶发不执行；已把点动刷新改为映射 `jog.rateHz`（默认 30 Hz）、松手阈值降到 `max(0.12, deadzone*0.35)`、双击窗口 0.42→0.60 s、回默认队列改为摇杆持续过死区 0.18 s 才取消，并订阅 `/arm/cmd_result` 记录拒绝；待复测。Windows 手柄路径待测。
+- **当前状态（2026-11-11 用户要求）**：不再切回只读；`arm-telemetry` 已 stop，tmux `ops:motion` 手动栈 `read_only:=false allow_joint_cmd:=true`，Windows 桥加 `--allow-commands`。Jetson 重启后 systemd 只读栈会先起，需要运动时手动覆盖；检查 8888/pcan 没有双栈。
 
 ## 快速接入
 

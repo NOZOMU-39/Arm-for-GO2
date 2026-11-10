@@ -39,8 +39,12 @@ PORT=8899 ARMG02_INPUT_MAP=/home/nvidia/armgo2/input-map.json python3 server.py
 | GET | /api/health | 健康检查，返回保存路径与是否已有配置 |
 | GET | /api/input-map | 取回当前保存的映射 |
 | POST | /api/input-map | 写入映射，校验 schema=armgo2.input-map.v1，原子替换文件 |
+| GET | /api/gamepad-ctl | 读取界面→手柄的控制状态（急停/失能请求） |
+| POST | /api/gamepad-ctl | 写入界面→手柄控制状态；body 例 `{"estop":true}` 或 `{"stopDisable":true}` |
 
 跨域已放开（`Access-Control-Allow-Origin: *`），界面用 `file://` 直接打开也能推。
+
+`/api/gamepad-ctl` 落盘 `~/.config/armgo2/gamepad-ctl.json`，`gamepad_node.py` 每 0.5 s 检查 mtime；界面急停按钮写 `estop`，停止(失能)写 `stopDisable`。手柄本地按钮的状态也会写回同一文件，所以界面和手柄两端看到的是同一份安全状态。
 
 ## 文件内容
 
