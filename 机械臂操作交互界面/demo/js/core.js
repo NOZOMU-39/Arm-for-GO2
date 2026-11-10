@@ -167,7 +167,7 @@ window.APP = window.APP || {};
       keyboard: { enabled: true },
       mouse: { enabled: true },
       /* 按住连续点动：频率 × 步长 = 速度；加速键乘 fastMul */
-      jog: { rateHz: 30, stepDeg: 0.5, fastMul: 5 },
+      jog: { rateHz: 10, stepDeg: 0.5, fastMul: 5 },
       /* 动作 → 绑定的映射表，首次运行由 js/input.js 生成默认值 */
       map: null,
       /* 映射同步到 Jetson：连上后自动推，端口是 Jetson 上同步服务的端口 */
@@ -270,6 +270,20 @@ window.APP = window.APP || {};
     },
     reset: function () { this.cfg = this.defaults(); this.save(); return this.cfg; }
   };
+
+  /* 电机配置持久化：Motor 实例是运行态，store.cfg.motors 是落盘态；
+     两者不同步会导致“保存限位/设零/改默认后刷新又回旧值”。 */
+  function persistMotors() {
+    var keys = ["id", "name", "proto", "note", "gear", "dir", "E0", "E0Date", "E4",
+      "limMinDeg", "limMaxDeg", "limMaxSpd", "limMaxIq", "defaultPosDeg",
+      "restDeg", "restDegDate", "restStale", "turnDeg"];
+    store.cfg.motors = (APP.mock ? APP.mock.motors : []).map(function (m) {
+      var o = {};
+      keys.forEach(function (k) { if (m[k] !== undefined) o[k] = m[k]; });
+      return o;
+    });
+    return store.save();
+  }
 
   /* ---------- 电机模型（含 V3/V4 角度换算，移植自现有界面口径）---------- */
   var REAL = { active: false, es: null, status: null, link: false, bridge: "", lastTelemetryMs: 0,
@@ -618,6 +632,7 @@ window.APP = window.APP || {};
       if (patch.id != null && patch.id !== oldId) { m.id = patch.id; }
       if (patch.proto && patch.proto !== oldProto) { m.raw = m.out2rot(patch.E4 != null ? patch.E4 : 0); }
       log.ok("电机设置已更新：#" + m.id + " " + m.name + "（" + m.proto + "，减速比 " + m.gear + "，方向 " + m.dir + "）");
+      persistMotors();
       bus.emit("motors-changed");
     },
     find: function (id) {
@@ -674,6 +689,7 @@ window.APP = window.APP || {};
         m.restStale = true;
         log.warn("上电位置档案已失效：" + m.name + " 的零点/偏移变了，参考位显示角随之改变；请把臂摆回上电参考位后重新记录。");
       }
+      persistMotors();
       bus.emit("motor-cfg-changed", m);
     },
     setLimits: function (id, min, max, maxSpd, maxIq) {
@@ -692,6 +708,7 @@ window.APP = window.APP || {};
       m.alarm = "";
       if (APP.limit) APP.limit.clear(m.id);
       log.ok("限位已保存：" + m.name + " [" + lo + ", " + hi + "]°，速度 " + (sp == null ? "不限" : sp + "°/s") + "，电流 " + (iq == null ? "不限" : iq + "A"));
+      persistMotors();
       bus.emit("motor-cfg-changed", m);
       return true;
     },
@@ -702,6 +719,7 @@ window.APP = window.APP || {};
       m.restDegDate = new Date().toISOString().slice(0, 10);
       m.restStale = false;
       if (!m.turnDeg) m.turnDeg = (m.proto === "V44") ? 12.78 : (m.proto === "V43" ? 10 : null);
+      persistMotors();
       log.ok("已记为上电位置：" + m.name + " " + U.fmt(m.restDeg, 2) + "°");
       bus.emit("motor-cfg-changed", m);
     },
@@ -709,6 +727,7 @@ window.APP = window.APP || {};
       var m = this.find(id);
       if (!m) return;
       m.defaultPosDeg = m.angle();
+      persistMotors();
       log.ok("默认位置已更新：" + m.name + " " + U.fmt(m.defaultPosDeg, 2) + "°");
       bus.emit("motor-cfg-changed", m);
     },
@@ -751,6 +770,7 @@ window.APP = window.APP || {};
         m.restStale = false;
         if (!m.turnDeg) m.turnDeg = (m.proto === "V44") ? 12.78 : (m.proto === "V43" ? 10 : null);
       });
+      persistMotors();
       log.ok("已记录整机上电位置（一组关节角，" + this.motors.length + " 个）：" + snap.date);
       bus.emit("motors-changed");
       bus.emit("pose-changed");
@@ -800,6 +820,7 @@ window.APP = window.APP || {};
       store.cfg.poses.def = snap;
       store.save();
       this.motors.forEach(function (m) { m.defaultPosDeg = snap.angles[m.id]; });
+      persistMotors();
       log.ok("已设为整机默认位置（一组关节角，" + this.motors.length + " 个）：" + snap.date);
       bus.emit("motors-changed");
       bus.emit("pose-changed");
