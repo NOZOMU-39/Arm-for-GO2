@@ -23,14 +23,14 @@ def spin_until(t):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--scenario", choices=["id3", "all4"], required=True)
+    ap.add_argument("--scenario", choices=["id1", "id2", "id3", "id4", "all4"], required=True)
     ap.add_argument("--gap-ms", type=float, default=0.5)
     ap.add_argument("--duration", type=float, default=5.0)
     ap.add_argument("--round-period-ms", type=float, default=0.0,
                     help="每轮结束后的最小周期(ms); 0=连续不等, 20=50Hz/台")
     ap.add_argument("--dev", default="/dev/pcanusb32")
     args = ap.parse_args()
-    ids = [3] if args.scenario == "id3" else [1, 2, 3, 4]
+    ids = [1, 2, 3, 4] if args.scenario == "all4" else [int(args.scenario[2:])]
     gap = args.gap_ms / 1000.0
     c = PcanChardev(args.dev)
     c.open()
