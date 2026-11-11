@@ -860,45 +860,68 @@
         mock.imus.forEach(function (im) { imuOpts.push([im.id, "#" + im.id + " " + im.name]); });
         var bd = geomSel(form, "输入设备", imuOpts, store.cfg.robot.baseImuId || "base");
         var be = geomVec(form, "手动 R/P/Y °", store.cfg.robot.baseEuler || [0, 0, 0]);
-        /* IMU 轴 → 基坐标轴：map[k] 是 IMU 第 k 根轴在基坐标里指向哪根轴（含正负）。 */
-        var mapRow = U.el("div", "row");
-        mapRow.appendChild(U.el("label", null, "IMU 轴 → 基座轴"));
+        /* 基坐标的三根轴各对应 IMU 的哪根轴（就是“基坐标 X → IMU Y”这种说法）。
+           界面按基坐标列，内部仍用 IMU→基坐标 的 mountMap 存。 */
+        var AX_L = ["x", "y", "z"], AX_U = ["X", "Y", "Z"];
+        var invMap = function (mp) {
+          var out = ["+X", "+Y", "+Z"];
+          for (var j = 0; j < 3; j++) {
+            var s0 = String((mp && mp[j]) || "").trim();
+            var k0 = AX_L.indexOf(s0.replace(/^[+-]/, "").toLowerCase());
+            if (k0 >= 0) out[k0] = (s0.charAt(0) === "-" ? "-" : "+") + AX_U[j];
+          }
+          return out;
+        };
+        var fromInv = function (inv) {
+          var out = ["+x", "+y", "+z"];
+          for (var k1 = 0; k1 < 3; k1++) {
+            var s1 = String(inv[k1] || "").trim();
+            var j1 = AX_L.indexOf(s1.replace(/^[+-]/, "").toLowerCase());
+            if (j1 >= 0) out[j1] = (s1.charAt(0) === "-" ? "-" : "+") + AX_L[k1];
+          }
+          return out;
+        };
         var mapSels = [];
-        ["X", "Y", "Z"].forEach(function (nm) {
-          var s = U.el("select"); s.style.maxWidth = "80px";
-          ["+x", "-x", "+y", "-y", "+z", "-z"].forEach(function (v) {
-            var op = U.el("option", null, nm + " → " + v.toUpperCase()); op.value = v; s.appendChild(op);
+        ["X", "Y", "Z"].forEach(function (bn) {
+          var row = U.el("div", "row");
+          row.appendChild(U.el("label", null, "基坐标 " + bn + " →"));
+          var s = U.el("select"); s.style.maxWidth = "110px";
+          ["+X", "-X", "+Y", "-Y", "+Z", "-Z"].forEach(function (v) {
+            var op = U.el("option", null, "IMU " + v); op.value = v; s.appendChild(op);
           });
-          mapSels.push(s); mapRow.appendChild(s);
+          row.appendChild(s); mapSels.push(s); form.appendChild(row);
         });
-        form.appendChild(mapRow);
         var liveHint = hint(""); liveHint.id = "base_live"; form.appendChild(liveHint);
         var curImu = function () {
           return mock.imus.filter(function (x) { return x.id === bd.value; })[0];
         };
         var syncMap = function () {
           var im = curImu(), mp = (im && im.mountMap) || ["+x", "+y", "+z"];
-          mapSels.forEach(function (s, k) { s.value = mp[k]; });
-          var on = bs.value === "input";
-          mapRow.style.display = on ? "" : "none";
+          var inv = invMap(mp), on = bs.value === "input";
+          mapSels.forEach(function (s, k2) { s.value = inv[k2]; s.parentNode.style.display = on ? "" : "none"; });
           liveHint.style.display = on ? "" : "none";
         };
-        /* 改一根时自动把冲突的那根让开（保持三根轴一一对应），
-           若因此成了左手系（镜像），就把刚改这根取反——真机装不出镜像。 */
-        var axOf = function (v) { return String(v).replace(/^[+-]/, ""); };
-        var sgnOf = function (v) { return String(v).charAt(0) === "-" ? "-" : "+"; };
+        /* 改一根就把它挤走的那根换过来；若成了镜像（真机装不出来），
+           让被挤走的那根换符号，用户刚选的那一格保持不动。 */
         mapSels.forEach(function (s) {
           s.onchange = function () {
             var im = curImu(); if (!im) return;
-            var mp = (im.mountMap || ["+x", "+y", "+z"]).slice();
-            var k = mapSels.indexOf(s), v = s.value, old = mp[k], j = -1;
-            for (var i = 0; i < 3; i++) { if (i !== k && axOf(mp[i]) === axOf(v)) j = i; }
-            mp[k] = v;
-            if (j >= 0) mp[j] = sgnOf(mp[j]) + axOf(old);
-            if (!APP.view3d.mapValid(mp)) mp[k] = (sgnOf(v) === "-" ? "+" : "-") + axOf(v);
-            if (!APP.view3d.mapValid(mp)) { log.warn("这组轴映射用不了，请换一根试试"); syncMap(); return; }
-            mock.setImuMap(im.id, mp);
-            log.ok("IMU 轴 → 基座轴：" + mp.map(function (x, i) { return "XYZ"[i] + x.toUpperCase(); }).join(" "));
+            var inv = invMap(im.mountMap || ["+x", "+y", "+z"]);
+            var k3 = mapSels.indexOf(s), v = s.value, old = inv[k3], clash = -1;
+            for (var i2 = 0; i2 < 3; i2++) { if (i2 !== k3 && inv[i2].replace(/^[+-]/, "") === v.replace(/^[+-]/, "")) clash = i2; }
+            inv[k3] = v;
+            if (clash >= 0) {
+              var oldAx = old.replace(/^[+-]/, "");
+              inv[clash] = inv[clash].charAt(0) + oldAx;
+              if (!APP.view3d.mapValid(fromInv(inv))) inv[clash] = (inv[clash].charAt(0) === "-" ? "+" : "-") + oldAx;
+            } else if (!APP.view3d.mapValid(fromInv(inv))) {
+              log.warn("单独改符号会变成镜像，真机装不出来，已保持原值");
+              syncMap(); return;
+            }
+            var mp2 = fromInv(inv);
+            if (!APP.view3d.mapValid(mp2)) { log.warn("这组对应用不了，请换一根"); syncMap(); return; }
+            mock.setImuMap(im.id, mp2);
+            log.ok("轴对应已保存：" + inv.map(function (v2, i3) { return "基坐标 " + AX_U[i3] + " → IMU " + v2; }).join(" ｜ "));
             syncMap();
           };
         });
