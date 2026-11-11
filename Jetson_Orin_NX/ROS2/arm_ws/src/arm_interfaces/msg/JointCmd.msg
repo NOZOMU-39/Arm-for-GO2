@@ -8,6 +8,7 @@
 #   4=DISABLE   失能（0x80；deg/spd 忽略）
 #   5=HOME      回默认位置（用注册表 default_pos_deg；deg/spd 忽略）
 #   6=JOG_SPEED 连续速度（spd_dps 带符号，deg 忽略；0x81 停；与旧界面 0xA2 同语义）
+#   7=ENABLE    使能（0x88；失能后运动前必须先发；无回复，速度清零）
 # 速度/力矩模式后续按需扩 kind（枚举可扩展）。
 
 std_msgs/Header header

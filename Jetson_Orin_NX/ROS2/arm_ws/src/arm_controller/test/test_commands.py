@@ -96,6 +96,11 @@ def test_disable_direct():
     assert ok and frame[0] == 0x80
 
 
+def test_enable_direct():
+    ok, _, frame = plan_command(V4, {"ang": True, "spd": False, "iq": False}, 7, 0, 0)
+    assert ok and frame[0] == 0x88
+
+
 # ---------- 锁定态方向性 ----------
 
 def test_locked_same_dir_blocked():

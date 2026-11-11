@@ -326,7 +326,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("body must be object")
             mid = int(obj.get("motor_id", 0))
             kind = int(obj.get("kind", 0))
-            if not (1 <= mid <= 32) or kind not in (1, 2, 3, 4, 5, 6):
+            if not (1 <= mid <= 32) or kind not in (1, 2, 3, 4, 5, 6, 7):
                 raise ValueError("motor_id/kind 非法")
             cmd = {"motor_id": mid, "kind": kind,
                    "deg": float(obj.get("deg", 0.0)),

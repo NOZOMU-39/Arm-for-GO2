@@ -293,6 +293,7 @@ window.APP = window.APP || {};
     Object.assign(this, cfg);
     this.raw = this.initialRaw();
     this.online = cfg.online !== false;
+    this.disabled = false;   // 0x80 后为 true；必须显式「使能」(0x88) 才允许运动
     this.current = 0;
     this.velDps = 0;
     this._lastAngle = null;
@@ -648,6 +649,7 @@ window.APP = window.APP || {};
       var m = this.find(id);
       if (!m) return;
       if (this.estop) { log.error("急停保持中：已拦截运动指令（先解除急停）"); return; }
+      if (m.disabled) { log.error(m.name + " 已失能，先点顶部「使能」再运动"); return; }
       if (!force && APP.limit && !APP.limit.block(m, { deg: Number(deg) })) return;
       if (!force && !m.inLimit(deg)) { log.error("移动到 " + U.fmt(deg) + "° 被拦截：" + m.name + " 超出软限位 [" + m.limMinDeg + ", " + m.limMaxDeg + "]"); return; }
       if (!m.online) { log.error(m.name + " 离线，命令未发送"); return; }
@@ -679,8 +681,24 @@ window.APP = window.APP || {};
       if (JOG.id === Number(id)) { jogStop(id); JOG.stopToken++; }
       m.targetOut = m.angle();
       m.current = 0;
+      m.disabled = true;                       // 0x80 后禁止 UI 再发运动；限幅监控也跳过
+      if (APP.limit) APP.limit.clear(id);      // 清掉旧限幅锁存，避免它事后补发 0x81
       sendRealCmd(id, 4, 0, 0);
       log.tx("TX 0x80 " + m.name + " 失能（掉力）");
+    },
+    enable: function (id) {
+      var m = this.find(id);
+      if (!m) return;
+      if (this.estop) { log.error("急停保持中：先解除急停再使能"); return; }
+      sendRealCmd(id, 7, 0, 0);                // kind=7 → 0x88
+      m.disabled = false;
+      log.tx("TX 0x88 " + m.name + " 使能");
+    },
+    enableAll: function () {
+      if (this.estop) { log.error("急停保持中：先解除急停再使能"); return; }
+      var self = this;
+      this.motors.forEach(function (m) { if (m.online) self.enable(m.id); });
+      log.warn("整机使能：已向在线电机发 0x88（无回复，运动仍受 controller 限幅/LOCKED 约束）");
     },
     setZero: function (id, x) {
       var m = this.find(id);
@@ -1047,6 +1065,8 @@ window.APP = window.APP || {};
         if (obj.action === "estop" && typeof obj.estop === "boolean") {
           mock.setEstop(obj.estop, { fromGamepad: true });
         } else if (obj.action === "disable_all") {
+          /* 手柄已经直接发过 0x80；界面只同步「已失能」状态，禁止限幅监控事后补 0x81。 */
+          mock.motors.forEach(function (m) { m.disabled = true; if (APP.limit) APP.limit.clear(m.id); });
           bus.emit("gamepad-disable", { source: "手柄" });
         }
         if (obj.motor_id != null && (obj.action === "select" || obj.action === "jog" || obj.action === "jog_stop") && APP.ui) {
@@ -1119,6 +1139,7 @@ window.APP = window.APP || {};
     if (!JOG.id || !JOG.dir) return;
     var m = mock.find(JOG.id);
     if (!m) { jogStop(JOG.id); return; }
+    if (m.disabled) { jogStop(JOG.id); return; }
     if (APP.limit) {
       var why = APP.limit.jogStopReason(m, JOG.dir);
       if (why) {
@@ -1136,6 +1157,7 @@ window.APP = window.APP || {};
   function jogStart(id, dir, speedDps) {
     var m = mock.find(id); if (!m) return false;
     if (mock.estop) { log.error("急停保持中：已拒绝点动（先解除急停）"); return false; }
+    if (m.disabled) { log.error(m.name + " 已失能，先点顶部「使能」再点动"); return false; }
     if (!m.online) { log.error(m.name + " 离线，点动未发送"); return false; }
     var sp = Number(speedDps);
     if (!isFinite(sp) || sp <= 0) sp = 10;
@@ -1217,6 +1239,7 @@ window.APP = window.APP || {};
     /* 发送前拦截；返回 false 表示不要下发 */
     block: function (m, vals) {
       if (!m || this.bypass) return true;
+      if (m.disabled) return this._blockMsg(m, "⛔ " + m.name + " 已失能，先点顶部「使能」再运动。");
       vals = vals || {};
       var st = this.alarms[m.id];
       var lo = this._d(m, "limMinDeg"), hi = this._d(m, "limMaxDeg");
@@ -1326,7 +1349,7 @@ window.APP = window.APP || {};
 
     /* 运行中监控：越限先停再报警；回差 2° 解锁 */
     monitor: function (m) {
-      if (!m || !m.online || this.bypass) return;
+      if (!m || !m.online || this.bypass || m.disabled) return;
       if (REAL.active && m.realDeg == null) return;
       var lo = this._d(m, "limMinDeg"), hi = this._d(m, "limMaxDeg");
       var limSpd = this._d(m, "limMaxSpd"), limIq = this._d(m, "limMaxIq");
