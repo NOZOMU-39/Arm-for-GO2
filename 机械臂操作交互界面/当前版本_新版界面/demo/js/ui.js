@@ -1980,12 +1980,6 @@
         log.warn("限幅恢复：用户选择回默认位置（来源 #" + mid + "）");
       });
     };
-    U.$("#btnEnable").onclick = function () {
-      if (mock.estop) { log.error("急停保持中：先解除急停，再使能"); return; }
-      UI.confirm("使能四台电机", "确认整臂周围无人、运动路径无障碍，再恢复全部电机输出？", "使能", false).then(function (ok) {
-        if (ok) mock.enableAll();
-      });
-    };
     U.$("#btnStopDisable").onclick = function () {
       mock.motors.forEach(function (m) { mock.disable(m.id); });
       if (APP.real && APP.real.gamepadCtl) APP.real.gamepadCtl({ stopDisable: true });
@@ -2037,7 +2031,7 @@
         log.error("启动器：真机连接启动失败（浏览器不支持 EventSource？）");
       } else {
         UI.connected = true;
-        log.info("启动器：已固定真机模式，等待 real_bridge 遥测；运动前先点「使能」");
+        log.info("启动器：已固定真机模式，等待 real_bridge 遥测；首次运动自动停止保持恢复上力");
       }
       updateTopMode(); UI.renderSidebar();
     }

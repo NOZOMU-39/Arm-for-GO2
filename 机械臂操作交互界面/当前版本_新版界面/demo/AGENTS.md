@@ -6,9 +6,9 @@
 
 ## 1. 当前状态（2026-11-11）
 
-- **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动）；旧界面的限位/报警停止安全链与弹窗已移植进 demo；急停/失能在界面与 Jetson 手柄本地状态之间双向联动。2026-11-11 19:25 起为恢复真实遥测，`arm-telemetry.service` 以只读模式重新启动（controller read_only=true、gateway allow_joint_cmd=false/allow_can_send=false）；未使能、未发运动命令。电机当天一直上电。
-- **机械臂（2026-11-11 19:25 只读遥测）**：四台在线；真实角度约 #1 **0.355°**、#2 **93.82°**、#3 **-170.54°**、#4 **-4.72°**；速度/电流 0。四台是否仍 0x80 失能未重新发命令确认，只读栈不使能。`gamepad.service` 仍 **stop**。**任何运动前先由用户现场确认、再切 motion 栈并使能**；#1 实际姿态仍需现场核实/重标。
-- **Jetson 当前栈（2026-11-11 19:25 起）**：`arm-telemetry.service` **active**（只读遥测：can_bridge + controller read_only=true + gateway allow_joint_cmd=false/allow_can_send=false）；tmux `ops:motion` 手动栈**已停**，无运动栈。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` **1000 Hz** + status 5 Hz）常驻；`input-map-sync.service`（8899）常驻；`gamepad.service` 已 stop（事故后）。`can0` 不存在；旧 `arm-stack.service` 已 disable。恢复运动前先停只读 `arm-telemetry`、确认 8888/pcan 无旧进程，再按 §6 起手动 motion 栈。
+- **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动）；旧界面的限位/报警停止安全链与弹窗已移植进 demo；急停/失能在界面与 Jetson 手柄本地状态之间双向联动。2026-11-11 19:25 起为恢复真实遥测，`arm-telemetry.service` 以只读模式重新启动（controller read_only=true、gateway allow_joint_cmd=false/allow_can_send=false）；未发运动命令，#3 当前保持使能见下。电机当天一直上电。
+- **机械臂（2026-11-11 23:1x 只读遥测）**：四台在线；真实角度约 #1 **0.118°**、#2 **93.72°**、#3 **-133.38°**、#4 **-0.11°**；速度/电流 0。**#3 保持使能、cur≈0.61、err 0，处于高势能位置，未发 kind=4，不要失能/断电。**`gamepad.service` **active**。**任何运动前先由用户现场确认、再切 motion 栈；界面已无「使能」按钮，首次运动自动发停止保持恢复上力。**#1 实际姿态仍需现场核实/重标。
+- **Jetson 当前栈（2026-11-11 19:25 起）**：`arm-telemetry.service` **active**（只读遥测：can_bridge + controller read_only=true + gateway allow_joint_cmd=false/allow_can_send=false）；tmux `ops:motion` 手动栈**已停**，无运动栈。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` **1000 Hz** + status 5 Hz）常驻；`input-map-sync.service`（8899）常驻；`gamepad.service` **active**（23:12:34 恢复，`/dev/input/js0` 已打开）。`can0` 不存在；旧 `arm-stack.service` 已 disable。恢复运动前先停只读 `arm-telemetry`、确认 8888/pcan 无旧进程，再按 §6 起手动 motion 栈。
 - **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。但 Jetson 侧 gateway `allow_joint_cmd=false`，最终闸门仍禁发；不要只看 bridge 的 `allow_commands=true` 就认为可以运动。
 - **四台电机**：1 基座云台Yaw（约 0.355°）、2 大臂Pitch（约 93.82°；界面限位 95°，静态姿态不再自动 0x81）、3 小臂Pitch（约 -170.54°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -4.72°）。部分「无响应」还要看方向；#2 上限 95°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量约 1.04 GB / 2 GB，`quota_removed=0`（会话减少是用户自己删测试）。
@@ -72,7 +72,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 | 真机无遥测显示 | 完成（2026-11-11）：真机模式超过 2 s 无新电机帧时，角度/原始值/电流/温度/告警/标定当前值显示「—」，在线状态显示「未连接」；不再把 Motor 默认 0 当成真实角度 |
 | 录制 | 真机已接并短录验证：0x09 → gateway → imu_daemon ctl.sock；开始/停止/会话/保留/导出/删除；会话来自 ~/imu_data。界面勾选只作标记，daemon 始终录两路 1000 Hz 原始流；「下载」弹 Windows 原生「另存为」，一次选文件夹/文件名/保存类型（CSV/JSON/JSONL/TXT/BIN zip）；导出由 bridge 从 Jetson input-map-sync(8899) 流式读取并转换，不占 8888；「删除」录制中拒绝 |
 | 桌面启动器 | 完成：`demo_launcher.py` + `启动Demo.bat` + `demo_app.spec`；固定真机、隐藏虚拟开关、复用/启动 real_bridge；onedir exe 已生成并实测（开窗/`--bridge` 子进程/关窗回收桥） |
-| 使能（enable） | 已部署并验证：界面顶部「使能」→ kind=7 → controller 0x88；失能后运动被 UI 拦截，必须先在界面使能。2026-11-11 在真机模式的实际界面点「使能」→ 四台 CAN tx 首字节 136（0x88），点「停止（失能）」→ 四台 128（0x80），0x80 后无 0x81；界面默认按失能态进入 |
+| 停止保持 / 失能（无使能按钮） | 2026-11-11 23:2x 起顶部「使能」按钮已删除；失能后首次运动由 UI/手柄先发 kind=3（stop-hold，0x81），controller 允许并恢复上力；kind=7 协议仍保留但无界面入口。停止保持不是失能，仍有主动保持力矩；真机停止重发 50ms×10 已验证 |
 
 ## 5. IMU 实装（2026-11-11 完成）
 
@@ -119,11 +119,11 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 
 - **事故链**：界面“按键绑定”捕获手柄时，旧逻辑直接取“当前第一个非零轴”；Flydigi 的扳机静止值是 -1，于是 **点动+ 和点动- 被同时绑成 LT−**。`gamepad_node` 的 `_pressed("jog:+")`/`_pressed("jog:-")` 因此常为真，选中的 #3 会持续收到 kind=6 速度帧。用户按失能后，0x80 本应关闭输出，但 `_stop_disable` 未清 `stop_queue`/`jog_dir`，之前排队的 `_stop_hold`（0x81）仍会在 0x80 后发出。**0x81 是“停下并保持、有主动保持力矩”**，电机被重新施力，所以用户感到很大主动力；日志中没有失能后的 kind=6，主动力不是新速度命令，也不是单纯重力。
 - **必须区分**：失能 = 掉力，不是抱闸；#3 小臂和 #1 基座在负载下会掉/被反驱。急停/失能后应有人扶住或先到低势能位；不要把“失能”当“停止保持”。
-- **失能后的 UI 闸门（2026-11-11）**：`core.js` 的 `Motor.disabled` 在 0x80 后置 true；`moveTo/jogStart/jogTick/limit.block/limit.monitor` 全部跳过或拦截，防止限幅监控事后补 0x81；顶部「使能」发 kind=7（0x88）后清除。手柄本地失能也通过 `disable_all` 事件把 UI 各台标为 disabled。
-- **controller 侧失能闩锁与回显确认（2026-11-11 20:35 部署/真机验证）**：kind=4 后 controller 记 `_armed=false`，0x80 单发并等回显（0x244，约 2 ms；120 ms 超时重发 ≤3 次）；成功才回 `cmd_result ok=true “失能回显确认”`，失败回 `ok=false “失能未回显（已重发 3 次）”`。失能后 kind=3/6/1/2/5 被 controller 直接拒绝（reason “已失能，需先使能”），不再依赖界面/手柄自觉；kind=7 才恢复。真机验证：0x80 后 kind=3/6 无 0x81/0xA2 上总线；重复失能也回显，不会误报。界面已把 kind=4 失败改红字「失能没有成功…请立即急停并检查总线」；2026-11-11 20:50 加常驻失败横幅并无头 Edge 验证（失败弹出、6.5 s 不自动消失、点击收起、成功不弹，限幅解除不误藏）；真机界面待现场看一次。
+- **失能后的 UI 行为（2026-11-11 23:2x 起）**：`core.js` 的 `Motor.disabled` 在 0x80 后置 true；不再有「使能」按钮。`moveTo/jogStart` 遇到 disabled 会先发一次 kind=3（stop-hold）再发运动帧；`stop`/`setEstop(true)` 也清 disabled；`limit.block` 不再按 disabled 拦截运动（改由 controller 的 armed/限位门负责）。手柄本地失能仍通过 `disable_all` 事件把 UI 各台标为 disabled，下一次手柄停止保持/点动同样走恢复上力。
+- **controller 侧失能闩锁与回显确认（2026-11-11 20:35 部署/真机验证）**：kind=4 后 controller 记 `_armed=false`，0x80 单发并等回显（0x244，约 2 ms；120 ms 超时重发 ≤3 次）；成功才回 `cmd_result ok=true “失能回显确认”`，失败回 `ok=false “失能未回显（已重发 3 次）”`。失能后 kind=6/1/2/5 被 controller 直接拒绝；kind=3 允许并恢复上力（reason “停止保持”），kind=7 也可恢复；不再依赖界面/手柄自觉。越限锁定态下 kind=6 同向拦截余量由 1° 放大到 2°，反向退出仍放行。旧版真机验证过：0x80 后 kind=3/6 无 0x81/0xA2 上总线；2026-11-11 23:2x 改成 kind=3 可恢复后，**尚未重新做真机运动验证**，下次起 motion 栈先静态/低速确认。重复失能仍回显，不会误报。界面已把 kind=4 失败改红字「失能没有成功…请立即急停并检查总线」；2026-11-11 20:50 加常驻失败横幅并无头 Edge 验证（失败弹出、6.5 s 不自动消失、点击收起、成功不弹，限幅解除不误藏）；真机界面待现场看一次。
 - **已修**：`input.js` 捕获改为“先取基线，只接受从基线发生的按键/轴变化，取变化最大的轴”，并拒绝把 jog 绑到 LT/RT（轴 4/5）；`ensureMap` 检测到扳机或同轴同向映射会恢复手柄默认；`bind` 拒绝同轴同向。`inputui.js` 的加速倍率改完立即 `syncSchedule()`，不再等刷新。`core.js` 的 `setEstop`/`disable` 先 `jogStop`，`jogTick` 在急停中直接停，避免 0x81/0x80 后定时器继续发 kind=6；`disable` 还在 `jogStop` 后立即 `JOG.stopToken++`，取消它排的 1 s 内 5 次 0x81 重发，确保 0x80 是最后一条。`gamepad_node.py` 失能时清 jog/stop 队列并 `jog_locked=True`，必须等摇杆回中才允许再点动；映射加载时校验扳机/同轴同向，不安全直接禁点动。
-- **当前状态（2026-11-11 08:1x 部署重启后）**：`gamepad.service` 仍 **stop**；controller 重启后 `mode=1 normal`、`lock_reason=0`（LOCKED 被这次重启清掉，不是 SafetyReset）。四台仍 0x80 失能，CAN 回显确认过；**0x80 后没有 0x81**。当前 #1≈0.32°、#2≈93.55°、#3≈-170.79°、#4≈-5.68°，速度 0、电流 0。已实测 kind=7 使能四台 `0x88`、再 kind=4 `0x80`、全程无 `0x81`。**未重启 gamepad**；#1 现场确认前不要使能运动。
-- **恢复顺序**：现场确认/扶住臂 → 检查 #1 是否真的偏 60°（桥/界面可能显示旧帧，以 `/arm/motor_states` 为准）→ 需要复位时 `ros2 service call /arm/safety_reset arm_interfaces/srv/SafetyReset "{}"` → 确认点动映射为左摇杆、扳机未绑 jog → 再 `systemctl start gamepad`。不要在未确认姿态时直接复位/使能。
+- **历史状态（2026-11-11 08:1x 部署重启后）**：`gamepad.service` 当时 **stop**；controller 重启后 `mode=1 normal`、`lock_reason=0`（LOCKED 被这次重启清掉，不是 SafetyReset）。当时四台仍 0x80 失能，CAN 回显确认过；**0x80 后没有 0x81**。当时 #1≈0.32°、#2≈93.55°、#3≈-170.79°、#4≈-5.68°，速度 0、电流 0。已实测 kind=7 使能四台 `0x88`、再 kind=4 `0x80`、全程无 `0x81`。**当前状态见 §1；#1 现场确认前不要运动。**
+- **恢复顺序**：现场确认/扶住臂 → 检查 #1 是否真的偏 60°（桥/界面可能显示旧帧，以 `/arm/motor_states` 为准）→ 需要复位时 `ros2 service call /arm/safety_reset arm_interfaces/srv/SafetyReset "{}"` → 确认点动映射为左摇杆、扳机未绑 jog → 再 `systemctl start gamepad`。不要在未确认姿态时直接复位/恢复上力。
 
 ## 5.5 手柄↔电机变化诊断日志（2026-11-11）
 
@@ -150,7 +150,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 
 ## 6. 安全与操作纪律
 
-- 当前是只读遥测栈：controller `read_only=true`、gateway `allow_joint_cmd=false`；bridge 进程虽带 `--allow-commands`，但最终闸门禁发。任何运动前必须由用户现场确认姿态、停只读栈、起 motion 栈，再在界面「使能」。先按 §5.6 现场确认，再决定 #1 重标/复位。
+- 当前是只读遥测栈：controller `read_only=true`、gateway `allow_joint_cmd=false`；bridge 进程虽带 `--allow-commands`，但最终闸门禁发。任何运动前必须由用户现场确认姿态、停只读栈、起 motion 栈；界面已无「使能」按钮，首次运动自动发停止保持恢复上力。先按 §5.6 现场确认，再决定 #1 重标/复位。
 - 重启 Jetson 后 systemd 只读 `arm-telemetry` 会先起来；需要运动时先 `systemctl stop arm-telemetry`，再在 tmux `ops` 起手动 motion 栈，并给 bridge 加 `--allow-commands`。不要把手动 motion 栈和 `arm-telemetry` 同时留着（会抢 8888 和 `/dev/pcanusb32`）。
 - 不碰旧 `index.html` / `main.py`；demo 是独立试验版。
 - Jetson 操作走 tmux `ops`，base64+paste；命令里不能出现 `#`；不要用 heredoc 配 `sudo -S`。

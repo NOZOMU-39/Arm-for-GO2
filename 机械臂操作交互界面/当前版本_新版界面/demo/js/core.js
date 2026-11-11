@@ -339,7 +339,7 @@ window.APP = window.APP || {};
     Object.assign(this, cfg);
     this.raw = this.initialRaw();
     this.online = cfg.online !== false;
-    this.disabled = false;   // 0x80 后为 true；必须显式「使能」(0x88) 才允许运动
+    this.disabled = false;   // 0x80 后为 true；首次运动自动发 stop-hold 恢复，不再要求点「使能」
     this.current = 0;
     this.velDps = 0;
     this._lastAngle = null;
@@ -396,6 +396,15 @@ window.APP = window.APP || {};
     if (!(APP.real && APP.real.active)) return false;
     return APP.real.sendCommand({ motor_id: Number(id), kind: Number(kind),
       deg: Number(deg) || 0, spd_dps: Number(spd) || 0 });
+  }
+
+  /* 失能后不再要求点「使能」：首次运动先发一次 stop-hold(kind=3)，
+     controller 把 0x81 当作恢复上力；随后正常发运动帧。 */
+  function rearmStopHold(m) {
+    if (!m || !m.disabled) return;
+    if (APP.real && APP.real.active) sendRealCmd(m.id, 3, 0, 0);
+    m.disabled = false;
+    log.warn(m.name + " 已失能：先发停止保持恢复上力，再执行运动");
   }
 
   /* ---------- 虚拟总线 ---------- */
@@ -771,6 +780,8 @@ window.APP = window.APP || {};
       if (on) {
         /* 急停必须同时停掉本页的点动定时器，否则 kind=6 速度帧会在 0x81 之后继续发。 */
         if (JOG.id) jogStop(JOG.id);
+        /* 急停本身发 kind=3(stop-hold)，等于恢复上力；界面不再要求另行点「使能」。 */
+        this.motors.forEach(function (m) { m.disabled = false; });
         if (!fromGamepad) {
           this.motors.forEach(function (m) { m.targetOut = m.angle(); sendRealCmd(m.id, 3, 0, 0); });
         }
@@ -804,7 +815,7 @@ window.APP = window.APP || {};
       var m = this.find(id);
       if (!m) return;
       if (this.estop) { log.error("急停保持中：已拦截运动指令（先解除急停）"); return; }
-      if (m.disabled) { log.error(m.name + " 已失能，先点顶部「使能」再运动"); return; }
+      if (m.disabled) rearmStopHold(m);
       if (!force && APP.limit && !APP.limit.block(m, { deg: Number(deg) })) return;
       if (!force && !m.inLimit(deg)) { log.error("移动到 " + U.fmt(deg) + "° 被拦截：" + m.name + " 超出软限位 [" + m.limMinDeg + ", " + m.limMaxDeg + "]"); return; }
       if (!m.online) { log.error(m.name + " 离线，命令未发送"); return; }
@@ -826,6 +837,7 @@ window.APP = window.APP || {};
       if (!m) return;
       m.targetOut = m.angle();
       sendRealCmd(id, 3, 0, 0);
+      m.disabled = false;          // stop-hold 即恢复上力；界面不再提供「使能」按钮
       log.tx("TX 停止 " + m.name);
     },
     disable: function (id) {
@@ -841,20 +853,6 @@ window.APP = window.APP || {};
       if (APP.limit) APP.limit.clear(id);      // 清掉旧限幅锁存，避免它事后补发 0x81
       sendRealCmd(id, 4, 0, 0);
       log.tx("TX 失能 " + m.name + "（掉力）");
-    },
-    enable: function (id) {
-      var m = this.find(id);
-      if (!m) return;
-      if (this.estop) { log.error("急停保持中：先解除急停再使能"); return; }
-      sendRealCmd(id, 7, 0, 0);                // kind=7 → 0x88
-      m.disabled = false;
-      log.tx("TX 使能 " + m.name);
-    },
-    enableAll: function () {
-      if (this.estop) { log.error("急停保持中：先解除急停再使能"); return; }
-      var self = this;
-      this.motors.forEach(function (m) { if (m.online) self.enable(m.id); });
-      log.warn("整机使能：已向在线电机发使能（运动仍受 controller 限幅/LOCKED 约束）");
     },
     setZero: function (id, x) {
       var m = this.find(id);
@@ -1085,13 +1083,13 @@ window.APP = window.APP || {};
       REAL.lastTelemetryMs = 0;
       REAL.bridge = realUrl();
       /* 默认按失能态进入真机：0x80 后界面的 Motor.disabled 不跨刷新保存，
-         重开页面时不能假装电机还带力；必须由用户点顶部「使能」再运动。 */
+         重开页面时不能假装电机还带力；首次运动先发 stop-hold 恢复上力，不再要求点「使能」。 */
       mock.motors.forEach(function (m) {
         m.disabled = true;
         m.alarm = "";
         if (APP.limit) APP.limit.clear(m.id);
       });
-      log.warn("真机连接：四台按「已失能」处理，运动前请先点顶部「使能」");
+      log.warn("真机连接：四台按「已失能」处理；首次运动会先发停止保持恢复上力");
       if (mock.rec) { mock.rec.real = true; mock.rec.sessions = []; mock.rec.active = false; mock.rec._sig = ""; }
       /* 真机模式: 第一条 IMU 真数据到达前，界面显示“—”，不把上一轮模拟值当实时值 */
       (mock.imus || []).forEach(function (im) {
@@ -1351,7 +1349,7 @@ window.APP = window.APP || {};
   function jogStart(id, dir, speedDps) {
     var m = mock.find(id); if (!m) return false;
     if (mock.estop) { log.error("急停保持中：已拒绝点动（先解除急停）"); return false; }
-    if (m.disabled) { log.error(m.name + " 已失能，先点顶部「使能」再点动"); return false; }
+    if (m.disabled) rearmStopHold(m);
     if (!m.online) { log.error(m.name + " 离线，点动未发送"); return false; }
     var sp = Number(speedDps);
     if (!isFinite(sp) || sp <= 0) sp = 10;
@@ -1433,7 +1431,6 @@ window.APP = window.APP || {};
     /* 发送前拦截；返回 false 表示不要下发 */
     block: function (m, vals) {
       if (!m || this.bypass) return true;
-      if (m.disabled) return this._blockMsg(m, "⛔ " + m.name + " 已失能，先点顶部「使能」再运动。");
       vals = vals || {};
       var st = this.alarms[m.id];
       var lo = this._d(m, "limMinDeg"), hi = this._d(m, "limMaxDeg");
