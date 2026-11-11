@@ -340,7 +340,7 @@ window.APP = window.APP || {};
   /* ---------- 电机模型（含 V3/V4 角度换算，移植自现有界面口径）---------- */
   var REAL = { active: false, es: null, status: null, link: false, bridge: "", lastTelemetryMs: 0,
                cmdQueue: [], cmdBusy: false, jetsonHost: "", gamepadCtlBusy: false,
-               disableWatch: {}, disableDone: {}, lastMotion: {}, rearmAt: {} };
+               disableWatch: {}, disableDone: {}, lastMotion: {}, rearmAt: {}, armedKnown: {} };
 
   function Motor(cfg) {
     Object.assign(this, cfg);
@@ -418,6 +418,21 @@ window.APP = window.APP || {};
     if (APP.real && APP.real.active) sendRealCmd(m.id, 3, 0, 0);
     m.disabled = false;
     log.warn(m.name + " 已失能：先发停止保持恢复上力，再执行运动");
+  }
+
+  /* 真机每一条运动之前先补一帧停止保持(kind=3)：控制器把 0x81 当作"恢复上力"，
+     失能过的台会被重新施力。界面刷新、别处失能、或控制器只认自己闩锁时，
+     第一条运动常被拒（用户 2026-11-12 报"切电机后第一次推杆必被拒"），缺的就是这一步。
+     控制器收到紧随其后的运动帧会取消 0x81 的重发，不会互相打架。 */
+  function preArm(m) {
+    if (!m || !(APP.real && APP.real.active)) return;
+    var id = Number(m.id);
+    sendRealCmd(id, 3, 0, 0);
+    REAL.armedKnown[id] = true;
+    if (m.disabled) {
+      m.disabled = false;
+      log.warn(m.name + " 已失能：先发停止保持恢复上力，再执行运动");
+    }
   }
 
   /* 控制器把这台当「已失能」（界面刷新后本地 disabled 归零、或失能是在别处发的）：
@@ -870,7 +885,7 @@ window.APP = window.APP || {};
       var m = this.find(id);
       if (!m) return;
       if (this.estop) { log.error("已锁定：已拦截运动指令（先解除锁定）"); return; }
-      if (m.disabled) rearmStopHold(m);
+      preArm(m);
       if (!force && APP.limit && !APP.limit.block(m, { deg: Number(deg) })) return;
       if (!force && !m.inLimit(deg)) { log.error("移动到 " + U.fmt(deg) + "° 被拦截：" + m.name + " 超出软限位 [" + m.limMinDeg + ", " + m.limMaxDeg + "]"); return; }
       if (!m.online) { log.error(m.name + " 离线，命令未发送"); return; }
@@ -1468,13 +1483,23 @@ window.APP = window.APP || {};
         };
         if (obj.ok) log.ok("控制器允许：" + head + "（" + plainReason(obj.reason || "已下发") + "）");
         else if (Number(obj.kind) === 4) {
-          /* 失能是安全指令：controller 只有收到 0x80 回显才报成功；失败必须显眼，
-             不能让界面继续显示“已失能”而电机实际还带力。 */
-          log.error("失能没有成功：" + head + "（" + plainReason(obj.reason) + "）——请立即锁定并检查总线");
-          bus.emit("disable-failed", { motor_id: obj.motor_id, reason: plainReason(obj.reason) });
+          /* “被新的失能命令取代”不是失败：同一台同时收到两条失能（界面逐台 + 手柄节点整组），
+             controller 只保留最新那条，旧的那条按“被取代”回报，而这台确实已经被新命令失能。
+             用户 2026-11-12 报的红色横幅就是这句误报，这里降级为普通提示，仍以新命令的回显为准。 */
+          if (/被新的失能命令取代/.test(String(obj.reason || ""))) {
+            log.info("失能命令已被更新的失能命令覆盖：" + head + "（" + plainReason(obj.reason) + "），以新命令的结果为准");
+          } else {
+            /* 失能是安全指令：controller 只有收到 0x80 回显才报成功；失败必须显眼，
+               不能让界面继续显示“已失能”而电机实际还带力。 */
+            log.error("失能没有成功：" + head + "（" + plainReason(obj.reason) + "）——请立即锁定并检查总线");
+            bus.emit("disable-failed", { motor_id: obj.motor_id, reason: plainReason(obj.reason) });
+          }
         } else {
           log.warn("控制器拒绝：" + head + "（" + plainReason(obj.reason) + "）");
-          if (/失能/.test(String(obj.reason || ""))) autoRearm(Number(obj.motor_id));
+          if (/失能/.test(String(obj.reason || ""))) {
+            REAL.armedKnown[Number(obj.motor_id)] = false;
+            autoRearm(Number(obj.motor_id));
+          }
         }
       } else if (obj.type === "record") {
         mock.applyRealRecord(obj);
@@ -1577,7 +1602,7 @@ window.APP = window.APP || {};
   function jogStart(id, dir, speedDps) {
     var m = mock.find(id); if (!m) return false;
     if (mock.estop) { log.error("已锁定：已拒绝点动（先解除锁定）"); return false; }
-    if (m.disabled) rearmStopHold(m);
+    preArm(m);
     if (!m.online) { log.error(m.name + " 离线，点动未发送"); return false; }
     var sp = Number(speedDps);
     if (!isFinite(sp) || sp <= 0) sp = 10;

@@ -2064,7 +2064,21 @@
       log.warn("停止（失能）：全部失能指令已下发，等待逐台确认；手柄本地也同步失能");
     };
     U.$("#btnMarkRestAll").onclick = function () { mock.markRestAll(); UI.renderContext(); };
-    U.$("#btnSetDefaultAll").onclick = function () { mock.setDefaultAll(); UI.renderContext(); };
+    U.$("#btnSetDefaultAll").onclick = function () {
+      /* 旧界面就是先确认再记录（用户 2026-11-12 要求恢复）：这一步会把当前姿态写成
+         「回默认位置」的目标，随手点到就会改掉全机安全姿态，必须先让人看清角度。 */
+      var list = mock.motors.map(function (m) {
+        return "#" + m.id + " " + m.name + " " + U.fmt(m.angle(), 2) + "°";
+      });
+      UI.confirm("设为默认位置",
+        "将把 " + list.length + " 台电机的当前位置记为整机默认位置（低势能安全姿态）：\n" +
+        list.join("\n") + "\n\n之后点「回默认位置」会按这个姿态逐台回去。确认？", "设为默认")
+        .then(function (ok) {
+          if (!ok) return;
+          mock.setDefaultAll();
+          UI.renderContext();
+        });
+    };
     U.$("#btnGoDefaultAll").onclick = function () {
       /* 顶栏也走“末端→基座逐台”的序列；过去这里调 goDefaultAll() 会四台同时下发，
          大臂/小臂一起动，路径不可控。回默认是运动指令，先确认路径无障碍。 */
