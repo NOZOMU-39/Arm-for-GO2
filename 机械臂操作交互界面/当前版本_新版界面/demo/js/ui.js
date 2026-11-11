@@ -2066,13 +2066,16 @@
     U.$("#btnMarkRestAll").onclick = function () { mock.markRestAll(); UI.renderContext(); };
     U.$("#btnSetDefaultAll").onclick = function () {
       /* 旧界面就是先确认再记录（用户 2026-11-12 要求恢复）：这一步会把当前姿态写成
-         「回默认位置」的目标，随手点到就会改掉全机安全姿态，必须先让人看清角度。 */
+         「回默认位置」的目标，随手点到就会改掉全机安全姿态，必须先让人看清角度。
+         文案按电机列表生成（不写死台数），每台一行——对话框 CSS 用 pre-line 保留换行。 */
       var list = mock.motors.map(function (m) {
-        return "#" + m.id + " " + m.name + " " + U.fmt(m.angle(), 2) + "°";
+        return "  #" + m.id + "  " + (m.name || "未命名") + "：" + U.fmt(m.angle(), 2) + "°";
       });
       UI.confirm("设为默认位置",
-        "将把 " + list.length + " 台电机的当前位置记为整机默认位置（低势能安全姿态）：\n" +
-        list.join("\n") + "\n\n之后点「回默认位置」会按这个姿态逐台回去。确认？", "设为默认")
+        "将把 " + list.length + " 台电机的当前位置记为整机默认位置（低势能安全姿态）：\n\n" +
+        list.join("\n") +
+        "\n\n记录后「回默认位置」按这个姿态逐台回去；同步成功时手柄脱离界面也回同一姿态。\n" +
+        "请确认整臂周围无人、移动路径无障碍。", "设为默认")
         .then(function (ok) {
           if (!ok) return;
           mock.setDefaultAll();

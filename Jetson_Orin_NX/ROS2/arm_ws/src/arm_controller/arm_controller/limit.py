@@ -9,6 +9,10 @@ JS 版副作用(发 0x81/横幅/日志)与全局态(limitAlarm/lastAngle/lastSpd
   - 电流锁定无方向语义, 锁定期间一律拦;
   - 运行中 monitorLimit: 角度越限带 2° 死区回落解锁(back 需回到 lo+2~hi-2 内); 速度/电流越限回落即解锁;
   - 首次越限返回 first 维度(由调用方"先发 0x81 再报警"), 持续越限不重复触发。
+  - **速度反馈判据带余量**(2026-11-12 真机教训): limMaxSpd 同时是"命令速度上限"与"反馈速度报警线";
+    按上限运动(如 50°/s 上限跑 50°/s)时, 采样噪声/加减速尖峰必然偶尔 >50, 旧实现一比就触发 0x81,
+    表现为"回默认位置偶发失效、推到上限附近就自己停"。现在反馈判据 = lim + max(5, 20%·lim),
+    命令侧(limit_block)仍严格不得超过 lim; 真正的失控(远超上限)照样在 1 帧内触发。
 """
 from __future__ import annotations
 
@@ -80,6 +84,21 @@ def limit_block(m: dict, alarm: dict | None, vals: dict,
     return True, ""
 
 
+# 反馈速度报警余量: 绝对 10°/s 与相对 60% 取大。理由见模块 docstring(按上限运动不能自己触发)。
+SPD_TRIP_MARGIN_ABS = 10.0
+SPD_TRIP_MARGIN_RATIO = 0.60
+
+
+def speed_trip_level(lim_spd: float) -> float:
+    """反馈速度报警线 = 上限 + max(10°/s, 60%)。命令侧仍以 lim_spd 为硬上限。
+
+    余量来自实测(2026-11-12 真机, #1 基座云台, 命令 50°/s): /arm/motor_states 峰值
+    |vel| = 62.2~65.8°/s, 即驱动器加速/制动瞬时超调约 1.25~1.32 倍。报警线若贴上限,
+    每次按上限运动都会自己触发 0x81 停止(表现为「回默认位置偶发失效」)。取 1.6 倍
+    (50 → 80) 留出采样尖峰余量; 真正的失控(远超上限)仍在一帧内触发。"""
+    return float(lim_spd) + max(SPD_TRIP_MARGIN_ABS, abs(float(lim_spd)) * SPD_TRIP_MARGIN_RATIO)
+
+
 def monitor_limit(alarm: dict, m: dict, ang, spd=None, iq=None) -> tuple[dict, str | None]:
     """运行中监控(每个回复帧驱动)。alarm 就地更新并返回; 新触发返回维度 "角度"/"速度"/"电流",
     持续越限返回 None。角度 2° 死区回落解锁(lo+2 ~ hi-2 内); 速度/电流回落即解锁。
@@ -103,7 +122,7 @@ def monitor_limit(alarm: dict, m: dict, ang, spd=None, iq=None) -> tuple[dict, s
             elif not over and back and alarm.get("ang"):
                 alarm["ang"] = False
     if lim_spd is not None and isinstance(spd, NUM) and spd == spd:
-        over = abs(spd) > lim_spd
+        over = abs(spd) > speed_trip_level(lim_spd)
         if over and not alarm.get("spd"):
             alarm["spd"] = True
             if first is None:

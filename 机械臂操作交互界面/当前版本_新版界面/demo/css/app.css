@@ -259,7 +259,8 @@ body.col-chart #chartList{display:none}
 /* 删除确认对话框 */
 .dlgmask{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10000;display:flex;align-items:center;justify-content:center}
 .dlgbox{min-width:320px;max-width:460px;background:#141d27;border:1px solid #2c3d4f;border-radius:8px;padding:16px 18px;box-shadow:0 12px 40px rgba(0,0,0,.6)}
-.dlgtext{color:#d7e2ee;font-size:13px;line-height:1.6;margin-bottom:12px}
+/* pre-line：确认框文案里用 \n 分行（旧界面 .modal .msg 同款），否则多行会挤成一段 */
+.dlgtext{color:#d7e2ee;font-size:13px;line-height:1.6;margin-bottom:12px;white-space:pre-line}
 .dlgbox .btnrow{display:flex;gap:8px;justify-content:flex-end}
 
 #chartPanel .pane-head #btnAddChart{margin-left:auto}
@@ -286,7 +287,7 @@ body.col-chart #chartPanel{overflow:hidden}
 .limit-banner{position:fixed;top:48px;left:50%;transform:translateX(-50%);z-index:9001;background:#7f1d1d;color:#fff;border:1px solid #991b1b;border-radius:8px;padding:8px 18px;font-size:13px;max-width:72%;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.5);cursor:pointer}
 .limit-dlg{min-width:440px;max-width:620px}
 .dlgtitle{font-size:15px;font-weight:600;color:#f0f6fc;margin-bottom:8px}
-.limit-dlg .dlgtext{white-space:pre-line}
+/* .limit-dlg 与确认框共用 pre-line，无需单独覆盖 */
 
 /* 小字与外观盒：收一点，别抢镜 */
 .hint{margin:4px 0 0}

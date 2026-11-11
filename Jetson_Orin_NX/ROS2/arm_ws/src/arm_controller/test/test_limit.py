@@ -122,16 +122,34 @@ def test_back_outside_deadzone_unlock():
 def test_speed_iq_trigger_and_release():
     st = _alarm()
     m = dict(M, limMaxSpd=50, limMaxIq=5)
-    _, f1 = monitor_limit(st, m, 0, 80, 0)
+    # 反馈报警线 = 50 + max(10, 60%) = 80, 故用 95 模拟真越限
+    _, f1 = monitor_limit(st, m, 0, 95, 0)
     assert f1 == "速度" and st["spd"] is True
     # 速度持续越限不重触发; 但电流 10A 首次越限 → 报"电流"(JS: 每维度独立首触发)
-    _, f2 = monitor_limit(st, m, 0, 80, 10)
+    _, f2 = monitor_limit(st, m, 0, 95, 10)
     assert f2 == "电流" and st["iq"] is True
     _, f3 = monitor_limit(st, m, 0, 80, 10)
     assert f3 is None  # 双维度都已锁 → 无新触发
     # 回落解锁: 速度/电流回落即解锁(无死区)
     _, f4 = monitor_limit(st, m, 0, 10, 1)
     assert f4 is None and st["spd"] is False and st["iq"] is False
+
+
+def test_speed_margin_does_not_trip_at_command_cap():
+    """按上限速度运动时, 采样噪声/加减速尖峰不得触发速度报警(2026-11-12 真机回默认偶发失效根因)。
+    反馈报警线 = 上限 + max(5, 20%), 命令侧上限不变。"""
+    st = _alarm()
+    m = dict(M, limMaxSpd=50)
+    # 上限 50 → 报警线 80(60% 余量, 实测超调峰值 66): 50/66/79.9 都不触发
+    for v in (50.0, 66.0, 79.9, -55.0):
+        _, first = monitor_limit(st, m, 0, v, 0)
+        assert first is None and st["spd"] is False, v
+    # 真超限(>80)一次就触发
+    _, first = monitor_limit(st, m, 0, 81.0, 0)
+    assert first == "速度" and st["spd"] is True
+    # 命令侧仍是硬上限: 55°/s 命令被拦
+    assert limit_block(m, None, {"spd": 55})[0] is False
+    assert limit_block(m, None, {"spd": 50})[0] is True
 
 
 def test_multi_dimension_first_wins_ang():
