@@ -1856,7 +1856,7 @@
     var b = U.$("#btnStopDisable");
     if (!b) return;
     b.classList.add("latched");
-    b.textContent = "已失能（" + (source || "输入") + "）";
+    b.textContent = "失能已下发（" + (source || "输入") + "）";
     clearTimeout(UI._disTimer);
     UI._disTimer = setTimeout(function () {
       b.classList.remove("latched");
@@ -1963,7 +1963,12 @@
       rd.readAsText(f, "utf-8");
     };
     U.$("#btnResetLayout").onclick = resetLayout;
-    U.$("#btnEStop").onclick = function () { mock.setEstop(!mock.estop); };
+    U.$("#btnEStop").onclick = function () {
+      /* 急停是锁存动作：再点一次不能解除，避免按钮“不灵敏”时连点两下把急停解掉；
+         解除只走单独的「解除急停」。 */
+      if (mock.estop) { log.warn("急停已保持；要解除请按「解除急停」"); return; }
+      mock.setEstop(true);
+    };
     U.$("#btnRelease").onclick = function () { mock.setEstop(false); };
     U.$("#btnLimitClose").onclick = function () { UI.closeLimitModal(); };
     U.$("#btnLimitDisable").onclick = function () {
@@ -1984,11 +1989,19 @@
       mock.motors.forEach(function (m) { mock.disable(m.id); });
       if (APP.real && APP.real.gamepadCtl) APP.real.gamepadCtl({ stopDisable: true });
       UI.flashStopDisable("界面");
-      log.warn("停止（失能）：全部电机已关闭输出，手柄本地也同步失能");
+      log.warn("停止（失能）：全部失能指令已下发，等待逐台确认；手柄本地也同步失能");
     };
     U.$("#btnMarkRestAll").onclick = function () { mock.markRestAll(); UI.renderContext(); };
     U.$("#btnSetDefaultAll").onclick = function () { mock.setDefaultAll(); UI.renderContext(); };
-    U.$("#btnGoDefaultAll").onclick = function () { mock.goDefaultAll(); };
+    U.$("#btnGoDefaultAll").onclick = function () {
+      /* 顶栏也走“末端→基座逐台”的序列；过去这里调 goDefaultAll() 会四台同时下发，
+         大臂/小臂一起动，路径不可控。回默认是运动指令，先确认路径无障碍。 */
+      if (mock.estop) { log.error("急停保持中：已拦截回默认位置"); return; }
+      UI.confirm("回默认位置", "按末端→基座顺序逐台回默认位置，间隔 0.5 秒。\n确认移动路径上无障碍？", "回默认").then(function (ok) {
+        if (!ok) return;
+        mock.goDefaultAllSeq(500);
+      });
+    };
     U.$("#btnAddChart").onclick = function () { UI.addChart(); };
     var sw = U.$("#mockSwitch");
     sw.onchange = function () {

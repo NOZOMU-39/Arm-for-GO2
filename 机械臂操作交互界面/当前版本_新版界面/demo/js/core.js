@@ -333,7 +333,8 @@ window.APP = window.APP || {};
 
   /* ---------- 电机模型（含 V3/V4 角度换算，移植自现有界面口径）---------- */
   var REAL = { active: false, es: null, status: null, link: false, bridge: "", lastTelemetryMs: 0,
-               cmdQueue: [], cmdBusy: false, jetsonHost: "", gamepadCtlBusy: false };
+               cmdQueue: [], cmdBusy: false, jetsonHost: "", gamepadCtlBusy: false,
+               disableWatch: {}, disableDone: {} };
 
   function Motor(cfg) {
     Object.assign(this, cfg);
@@ -1110,20 +1111,42 @@ window.APP = window.APP || {};
       log.warn("已停止订阅真机遥测");
     },
     sendCommand: function (cmd) {
-      if (!REAL.active) return false;
-      if (!REAL.link) { log.warn("真机遥测未连接，指令未发送"); return false; }
+      var isSafety = (cmd.kind === 3 || cmd.kind === 4);
+      if (!REAL.active) {
+        if (cmd.kind === 4) bus.emit("disable-failed", { motor_id: cmd.motor_id, reason: "真机未连接" });
+        return false;
+      }
+      if (!REAL.link) {
+        if (cmd.kind === 4) bus.emit("disable-failed", { motor_id: cmd.motor_id, reason: "遥测未连接" });
+        log.warn("真机遥测未连接，指令未发送");
+        return false;
+      }
       /* 命令串行队列：浏览器并发 fetch 到桥的到达顺序不保证；这里保证“按下→松开”
-         的顺序，且新的点动/停止会清掉同电机尚未发出的旧点动帧。 */
-      if (cmd.kind === 3 || cmd.kind === 4) {
+         的顺序。停止/失能是安全指令：清掉所有排队点动（以及本台待执行的位置命令），
+         并插到已有安全指令之后、普通运动指令之前，避免它们排在一串运动命令后面，
+         同时不破坏“先停止、后失能”的先后。 */
+      if (isSafety) {
         REAL.cmdQueue = REAL.cmdQueue.filter(function (x) {
-          return !(x.kind === 6 && x.motor_id === cmd.motor_id);
+          if (x.kind === 6) return false;
+          if (x.motor_id === cmd.motor_id && (x.kind === 1 || x.kind === 2 || x.kind === 5)) return false;
+          return true;
         });
+        /* 安全指令要插到队首，但必须排在已排队的停止/失能之后：
+           失能(kind=4)绝不能被后插入的停止保持(kind=3)反超，否则会变成
+           “先失能、后重新上力”。保留同一台已有安全指令的先后顺序。 */
+        var safeIdx = 0;
+        while (safeIdx < REAL.cmdQueue.length &&
+               (REAL.cmdQueue[safeIdx].kind === 3 || REAL.cmdQueue[safeIdx].kind === 4 ||
+                REAL.cmdQueue[safeIdx].kind === 7)) safeIdx++;
+        REAL.cmdQueue.splice(safeIdx, 0, cmd);
       } else if (cmd.kind === 6) {
         REAL.cmdQueue = REAL.cmdQueue.filter(function (x) {
           return !(x.kind === 6 && x.motor_id === cmd.motor_id);
         });
+        REAL.cmdQueue.push(cmd);
+      } else {
+        REAL.cmdQueue.push(cmd);
       }
-      REAL.cmdQueue.push(cmd);
       if (REAL.cmdQueue.length > 40) {
         var drop = -1;
         for (var qi = 0; qi < REAL.cmdQueue.length; qi++) {
@@ -1177,6 +1200,34 @@ window.APP = window.APP || {};
         log.warn("手柄控制同步失败：" + e.message + "（Jetson 8899 是否在运行？）");
       }).finally(function () { if (timer) clearTimeout(timer); });
     },
+    _clearDisableWatch: function (mid, seq) {
+      var id = Number(mid);
+      if (seq != null) {
+        REAL.disableDone[Number(seq)] = true;
+        setTimeout(function () { delete REAL.disableDone[Number(seq)]; }, 10000);
+      }
+      var w = REAL.disableWatch[id];
+      if (!w) return;
+      if (seq != null && w.seq != null && Number(seq) !== Number(w.seq)) return;
+      clearTimeout(w.timer);
+      delete REAL.disableWatch[id];
+    },
+    _armDisableWatch: function (mid, seq) {
+      var id = Number(mid);
+      var s = (seq == null ? null : Number(seq));
+      this._clearDisableWatch(id);
+      /* 控制器结果可能比 /cmd 的 HTTP 响应先到（SSE 与 HTTP 两条路）；
+         已经见过的序号不要再挂超时，否则会误报“没收到执行确认”。 */
+      if (s != null && REAL.disableDone[s]) return;
+      var rec = { timer: null, seq: s };
+      rec.timer = setTimeout(function () {
+        if (REAL.disableWatch[id] !== rec) return;
+        delete REAL.disableWatch[id];
+        log.error("失能没有收到执行确认：#" + id + "；请立即急停并检查链路");
+        bus.emit("disable-failed", { motor_id: id, reason: "没收到执行确认" });
+      }, 2500);
+      REAL.disableWatch[id] = rec;
+    },
     _pumpCommands: function () {
       if (REAL.cmdBusy || !REAL.cmdQueue.length) return;
       var cmd = REAL.cmdQueue.shift();
@@ -1188,9 +1239,15 @@ window.APP = window.APP || {};
                    body: JSON.stringify(cmd) };
       if (ctrl) opts.signal = ctrl.signal;
       fetch(realUrl() + "/cmd", opts).then(function (r) { return r.json(); }).then(function (j) {
-        if (!j || !j.ok) log.error("真机指令被拒：" + ((j && j.error) || "未知原因"));
+        if (!j || !j.ok) {
+          log.error("真机指令被拒：" + ((j && j.error) || "未知原因"));
+          if (cmd.kind === 4) bus.emit("disable-failed", { motor_id: cmd.motor_id, reason: (j && j.error) || "发送被拒" });
+        } else if (cmd.kind === 4) {
+          self._armDisableWatch(cmd.motor_id, j.seq);
+        }
       }).catch(function (e) {
         log.warn("真机指令发送失败：" + e.message);
+        if (cmd.kind === 4) bus.emit("disable-failed", { motor_id: cmd.motor_id, reason: "命令未送达" });
       }).finally(function () {
         if (timer) clearTimeout(timer);
         REAL.cmdBusy = false;
@@ -1234,6 +1291,7 @@ window.APP = window.APP || {};
         if (APP.limit) APP.limit.monitor(m);
       } else if (obj.type === "cmd_result") {
         REAL.lastCmd = obj;
+        if (Number(obj.kind) === 4 && APP.real && APP.real._clearDisableWatch) APP.real._clearDisableWatch(obj.motor_id, obj.seq);
         var kindNames = { 1: "定位", 2: "相对移动", 3: "停止保持", 4: "失能", 5: "回默认位置", 6: "点动", 7: "使能" };
         var head = "#" + obj.motor_id + " " + (kindNames[Number(obj.kind)] || "指令");
         var plainReason = function (r) {
