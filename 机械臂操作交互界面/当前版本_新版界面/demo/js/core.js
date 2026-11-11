@@ -883,7 +883,10 @@ window.APP = window.APP || {};
       if (!m || !r) return;
       function num(k) {
         var v = r[k];
-        return (v == null || v === "") ? null : (isFinite(Number(v)) ? Number(v) : null);
+        if (v == null || v === "") return null;
+        var n = Number(v);
+        /* 控制器返回的是浮点计算结果，界面上按 0.001° 显示，避免 15 位小数。 */
+        return isFinite(n) ? Math.round(n * 1000) / 1000 : null;
       }
       var e0 = num("new_e0"), e4 = num("new_e4");
       var lmin = num("lim_min_deg"), lmax = num("lim_max_deg");

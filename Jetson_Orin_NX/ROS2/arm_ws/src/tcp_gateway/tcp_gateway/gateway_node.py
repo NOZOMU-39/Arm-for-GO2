@@ -443,8 +443,12 @@ class GatewayNode(Node):
             except Exception as exc:  # noqa: BLE001 服务异常只回 ACK
                 ok, msg, extra = False, f"set_calib 异常: {exc}", {}
             self._calib_ack(conn, ok, msg, req_data["motor_id"], req_data["seq"], extra)
-            (self.get_logger().info if ok else self.get_logger().warn)(
-                f"set_calib #{req_data['motor_id']}: {msg}")
+            # rclpy 同一 logger 在 info/warn 间切换会抛
+            # ValueError("Logger severity cannot be changed between calls")，
+            # 曾导致网关在标定 ACK 后整体退出。这里固定用 info，失败在文本里标明。
+            self.get_logger().info(
+                f"set_calib #{req_data['motor_id']}: {msg}" if ok
+                else f"set_calib 失败 #{req_data['motor_id']}: {msg}")
 
         fut.add_done_callback(_done)
 
