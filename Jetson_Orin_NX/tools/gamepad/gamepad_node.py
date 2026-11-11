@@ -637,6 +637,9 @@ class GamepadNode(Node):
             # 新点动开始前清掉该电机尚未发完的 stop-hold 重发；
             # 否则松手后 1 s 内再次推杆，会被上一轮的补发停止帧打断。
             self.stop_queue = [x for x in self.stop_queue if x[1] != self.selected]
+            # 先补一帧停止保持恢复上力：controller 处于失能闩锁时第一条点动必被拒，
+            # 界面日志会先冒一行红错误（用户 2026-11-12 报"第一次拨杆必报错"）。
+            self._publish(self.selected, 3)
             self.jog_dir = wanted
             self.jog_id = self.selected
             self.jog_last = 0.0
@@ -690,6 +693,8 @@ class GamepadNode(Node):
         if due:
             self.home_queue = [x for x in self.home_queue if x[0] > now]
             for _t, mid in due:
+                # 同点动：先恢复上力再回默认，否则失能过的台这条位置命令会被拒
+                self._publish(mid, 3)
                 seq = self._publish(mid, 5)
                 self.home_seq[seq] = mid
                 print("[info] 回默认下发 #%d（seq=%d）" % (mid, seq), flush=True)
