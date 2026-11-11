@@ -340,7 +340,7 @@ window.APP = window.APP || {};
   /* ---------- 电机模型（含 V3/V4 角度换算，移植自现有界面口径）---------- */
   var REAL = { active: false, es: null, status: null, link: false, bridge: "", lastTelemetryMs: 0,
                cmdQueue: [], cmdBusy: false, jetsonHost: "", gamepadCtlBusy: false,
-               disableWatch: {}, disableDone: {} };
+               disableWatch: {}, disableDone: {}, lastMotion: {}, rearmAt: {} };
 
   function Motor(cfg) {
     Object.assign(this, cfg);
@@ -401,7 +401,13 @@ window.APP = window.APP || {};
   /* 真机语义指令：real_bridge 未以 --allow-commands 启动时会被 403 拒绝，这里只负责发。 */
   function sendRealCmd(id, kind, deg, spd) {
     if (!(APP.real && APP.real.active)) return false;
-    return APP.real.sendCommand({ motor_id: Number(id), kind: Number(kind),
+    var k = Number(kind);
+    /* 记下每台最近一条运动类指令：控制器回「已失能」时据此自动补停止保持再重发。
+       安全类（3 停止保持 / 4 失能 / 7 使能）不记，避免把停止或失能再发一遍。 */
+    if (k === 1 || k === 2 || k === 5 || k === 6) {
+      REAL.lastMotion[Number(id)] = { kind: k, deg: Number(deg) || 0, spd: Number(spd) || 0, at: Date.now() };
+    }
+    return APP.real.sendCommand({ motor_id: Number(id), kind: k,
       deg: Number(deg) || 0, spd_dps: Number(spd) || 0 });
   }
 
@@ -412,6 +418,27 @@ window.APP = window.APP || {};
     if (APP.real && APP.real.active) sendRealCmd(m.id, 3, 0, 0);
     m.disabled = false;
     log.warn(m.name + " 已失能：先发停止保持恢复上力，再执行运动");
+  }
+
+  /* 控制器把这台当「已失能」（界面刷新后本地 disabled 归零、或失能是在别处发的）：
+     任何运动都会被拒。这里补一次停止保持恢复上力，并把刚被拒的那条运动指令重发一次。
+     每台 1.5 s 内只救一次，避免控制器持续拒绝时反复补帧。 */
+  function autoRearm(id) {
+    var m = mock.find(id);
+    if (!m) return;
+    var now = Date.now();
+    if (REAL.rearmAt[id] && now - REAL.rearmAt[id] < 1500) return;
+    REAL.rearmAt[id] = now;
+    m.disabled = true;                    // rearmStopHold 只对「已失能」的台生效
+    rearmStopHold(m);
+    var last = REAL.lastMotion[id];
+    if (!last) return;
+    if (JOG.id === Number(id) && last.kind === 6) {
+      /* 点动本来每拍重发，这里补一帧让本次按住立刻恢复，不用等下一拍 */
+      sendRealCmd(id, 6, 0, last.spd);
+      return;
+    }
+    setTimeout(function () { sendRealCmd(id, last.kind, last.deg, last.spd); }, 60);
   }
 
   /* ---------- 虚拟总线 ---------- */
@@ -865,6 +892,7 @@ window.APP = window.APP || {};
       if (!m) return;
       m.targetOut = m.angle();
       sendRealCmd(id, 3, 0, 0);
+      delete REAL.lastMotion[Number(id)];   // 用户已叫停：不再自动重发此前的运动
       m.disabled = false;          // stop-hold 即恢复上力；界面不再提供「使能」按钮
       log.tx("TX 停止 " + m.name);
     },
@@ -877,6 +905,7 @@ window.APP = window.APP || {};
       if (JOG.id === Number(id)) { jogStop(id); JOG.stopToken++; }
       m.targetOut = m.angle();
       m.current = 0;
+      delete REAL.lastMotion[Number(id)];       // 已失能：不给自动救回留可重发的运动
       m.disabled = true;                       // 0x80 后禁止 UI 再发运动；限幅监控也跳过
       if (APP.limit) APP.limit.clear(id);      // 清掉旧限幅锁存，避免它事后补发 0x81
       sendRealCmd(id, 4, 0, 0);
@@ -1443,7 +1472,10 @@ window.APP = window.APP || {};
              不能让界面继续显示“已失能”而电机实际还带力。 */
           log.error("失能没有成功：" + head + "（" + plainReason(obj.reason) + "）——请立即锁定并检查总线");
           bus.emit("disable-failed", { motor_id: obj.motor_id, reason: plainReason(obj.reason) });
-        } else log.warn("控制器拒绝：" + head + "（" + plainReason(obj.reason) + "）");
+        } else {
+          log.warn("控制器拒绝：" + head + "（" + plainReason(obj.reason) + "）");
+          if (/失能/.test(String(obj.reason || ""))) autoRearm(Number(obj.motor_id));
+        }
       } else if (obj.type === "record") {
         mock.applyRealRecord(obj);
       } else if (obj.type === "gamepad") {
@@ -1573,6 +1605,7 @@ window.APP = window.APP || {};
     var m = mock.find(JOG.id);
     if (id != null && Number(id) !== JOG.id) return;
     var sid = JOG.id;
+    delete REAL.lastMotion[Number(sid)];   // 松手即停：不给自动救回留可重发的点动帧
     var token = ++JOG.stopToken;
     if (APP.real && APP.real.active) {
       sendRealCmd(sid, 3, 0, 0);
@@ -1812,7 +1845,7 @@ window.APP = window.APP || {};
       });
       withDef.sort(function (a, b) { return b.id - a.id; });
       this.bypass = true;
-      mock.goDefaultAllSeq(500, true);
+      mock.goDefaultAllSeq(1000, true);
       noDef.forEach(function (m) { mock.stop(m.id); });
       var wait = 500 * Math.max(1, withDef.length) + 1500;
       setTimeout(function () { self.bypass = false; }, wait);

@@ -2069,9 +2069,9 @@
       /* 顶栏也走“末端→基座逐台”的序列；过去这里调 goDefaultAll() 会四台同时下发，
          大臂/小臂一起动，路径不可控。回默认是运动指令，先确认路径无障碍。 */
       if (mock.estop) { log.error("已锁定：已拦截回默认位置"); return; }
-      UI.confirm("回默认位置", "按末端→基座顺序逐台回默认位置，间隔 0.5 秒。\n确认移动路径上无障碍？", "回默认").then(function (ok) {
+      UI.confirm("回默认位置", "按末端→基座顺序逐台回默认位置，间隔 1 秒。\n确认移动路径上无障碍？", "回默认").then(function (ok) {
         if (!ok) return;
-        mock.goDefaultAllSeq(500);
+        mock.goDefaultAllSeq(1000);
       });
     };
     U.$("#btnAddChart").onclick = function () { UI.addChart(); };

@@ -524,7 +524,7 @@
       mock.motors.forEach(function (m) { mock.disable(m.id); });
       log.warn("停止（失能）：输入映射触发，全部失能指令已下发，等待逐台确认");
     } else if (a === "goDefault") {
-      mock.goDefaultAllSeq(500);
+      mock.goDefaultAllSeq(1000);
     } else if (a === "nextMotor") cycleMotor(1);
     else if (a === "prevMotor") cycleMotor(-1);
   }
