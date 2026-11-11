@@ -1,4 +1,4 @@
-# 前端控制指令（/arm/joint_cmd 话题流式发布）
+# 前端/算法控制指令：算法/高优先级走 /arm/joint_cmd，外部映射（手柄键鼠/界面）走 /arm/remote_cmd
 # 流式原因: 键盘按住连发/松手停、手柄摇杆天然是流; 安全性由状态回馈(MotorState.error)兜底。
 #
 # kind 指令类型:

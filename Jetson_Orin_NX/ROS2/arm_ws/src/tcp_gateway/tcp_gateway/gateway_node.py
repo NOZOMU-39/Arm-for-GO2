@@ -3,7 +3,7 @@
 仿 ESP32 v2.1.3 TCP 协议(帧协议细节见 frames.py, 客户端 = 界面 wifi_can_client.py 原样可用):
   - 监听 8888(TCP), 兼容帧封装/批帧协商(0x0A13→回 BATCH)/命令响应
   - 0x04 CAN_SEND → 发布 /arm/can/tx(can_bridge 发上总线)
-  - 0x07 JOINT_CMD → 发布 /arm/joint_cmd(controller 做限幅/在线/急停安全链; 默认关闭)
+  - 0x07 JOINT_CMD → 发布 /arm/remote_cmd(外部映射低频通道; controller 做限幅/在线/急停安全链; 默认关闭)
   - 订阅 /arm/can/rx → 按客户端协商状态推 0x03 单帧 / 0x05 批帧
   - timestamp_ms = 进程单调时钟(ESP32 开机计时语义的替代)
   - 单主纪律(v1): 界面是总线主(它自己轮询/安全链), controller 不启动或 poll_enable:=false
@@ -78,11 +78,14 @@ class GatewayNode(Node):
         # 只读遥测模式: false 时丢弃一切 0x04 CAN 发送(连"误发"也不上总线)
         self.declare_parameter("allow_can_send", True)
         self._allow_can_send = bool(self.get_parameter("allow_can_send").value)
-        # 语义关节指令: 默认关闭; 打开后 0x07 JSON 才转 /arm/joint_cmd, 由 controller 统一做安全链
+        # 语义关节指令: 默认关闭; 打开后 0x07 JSON 转外部遥控通道, 由 controller 统一做安全链。
+        # 外部映射(键鼠/手柄/Windows 界面)只走 /arm/remote_cmd; /arm/joint_cmd 保留给算法/高优先级。
         self.declare_parameter("allow_joint_cmd", False)
         self._allow_joint_cmd = bool(self.get_parameter("allow_joint_cmd").value)
+        self.declare_parameter("remote_topic", "/arm/remote_cmd")
+        self._remote_topic = str(self.get_parameter("remote_topic").value)
         self.pub_tx = self.create_publisher(CanFrame, "/arm/can/tx", Q())
-        self.pub_joint = self.create_publisher(JointCmd, "/arm/joint_cmd", Q())
+        self.pub_joint = self.create_publisher(JointCmd, self._remote_topic, Q())
         # 软限幅写入走 controller 的 /set_limits 服务（写 registry，不碰电机）
         self.cli_set_limits = self.create_client(SetLimits, "/set_limits")
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
@@ -531,7 +534,8 @@ class GatewayNode(Node):
                     self.pub_joint.publish(msg)
                     self._joint_ack(conn, True, "", msg.motor_id, msg.seq)
                     self.get_logger().info(
-                        f"JointCmd #{msg.motor_id} kind={msg.kind} deg={msg.deg:.2f} spd={msg.spd_dps:.1f}")
+                        f"遥控 #{msg.motor_id} kind={msg.kind} deg={msg.deg:.2f} "
+                        f"spd={msg.spd_dps:.1f} -> {self._remote_topic}")
                 elif ftype == FRAME_RECORD_CMD:
                     self._handle_record(conn, payload)
                 elif ftype == FRAME_SET_LIMITS:
@@ -552,7 +556,7 @@ class GatewayNode(Node):
 
     def _joint_ack(self, conn: socket.socket, ok: bool, error: str = "", motor_id: int = 0,
                    seq: int = 0) -> None:
-        """0x07 的网关级 ACK：只表示“已收/已转 /arm/joint_cmd”，不代表 controller 已执行。"""
+        """0x07 的网关级 ACK：只表示“已收/已转 /arm/remote_cmd”，不代表 controller 已执行。"""
         body = json.dumps({"ok": bool(ok), "error": error, "motor_id": int(motor_id),
                            "seq": int(seq)},
                           ensure_ascii=False, separators=(",", ":")).encode()

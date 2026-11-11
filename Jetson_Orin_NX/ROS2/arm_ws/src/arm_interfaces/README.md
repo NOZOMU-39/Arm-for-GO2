@@ -9,7 +9,7 @@
 | `msg/CanFrame.msg` | 原始 CAN 帧（can_bridge 与上层的最低层契约，/arm/can/tx、/arm/can/rx） |
 | `msg/MotorState.msg` | 单台电机状态（角度/速度/电流/在线/错误/角度来源），10Hz 发布在 /arm/motor_states |
 | `msg/ArmStatus.msg` | 总线级状态（状态机档位/全局锁/在线列表/收发计数），1Hz 发布在 /arm/status |
-| `msg/JointCmd.msg` | 上层控制意图（五类指令：定位/增量/停/失能/回家），/arm/joint_cmd |
+| `msg/JointCmd.msg` | 上层控制意图（定位/增量/停/随动/失能/回家/使能）；算法/高优先级走 /arm/joint_cmd，外部映射（手柄键鼠/界面）走 /arm/remote_cmd |
 | `msg/RegistryEntry.msg` | 单台电机完整配置（档案，服务读写用；NaN=未设） |
 
 ## 服务（请求-应答）

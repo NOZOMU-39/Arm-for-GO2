@@ -36,6 +36,7 @@ from arm_protocol.bytes_ops import pad8
 from .commands import plan_command
 from .enable_guard import DisableTracker, command_allowed
 from .registry import RegistryStore, load_list
+from .remote_gate import MOTION_KINDS, SAFETY_KINDS, RemoteMotionQueue
 from .state import MotorView, SRC_92, SRC_9C, SRC_NONE, update_from_parse
 from .supervisor import MODE_LOCKED
 from .supervisor import ArmSupervisor
@@ -111,6 +112,15 @@ class ArmControllerNode(Node):
         # 只读模式: true 时只发查询帧(9A/9C/92), 不发 0x81 停止、不放行任何 JointCmd
         self.declare_parameter("read_only", False)
         self._read_only = bool(self.get_parameter("read_only").value)
+        # 外部映射遥控隔离: /arm/joint_cmd 留给算法/高优先级; 手柄键鼠走 /arm/remote_cmd,
+        # 运动类低频排队(默认 20Hz 槽, 每台最新一条), 安全类直通。
+        self.declare_parameter("remote_topic", "/arm/remote_cmd")
+        self.declare_parameter("remote_rate_hz", 20.0)
+        self.declare_parameter("remote_max_age_ms", 250.0)
+        self.declare_parameter("remote_motion_enabled", True)
+        self._remote_topic = str(self.get_parameter("remote_topic").value)
+        self._remote_hz = max(5.0, min(50.0, float(self.get_parameter("remote_rate_hz").value)))
+        self._remote_max_age = max(0.0, float(self.get_parameter("remote_max_age_ms").value) / 1000.0)
 
         reg_path = Path(self.get_parameter("registry_file").value).expanduser()
         self._reg_path = reg_path
@@ -156,12 +166,18 @@ class ArmControllerNode(Node):
         self._armed = {}
         self._disables = DisableTracker()
         self._disable_lock = threading.Lock()
+        self._remote_queue = RemoteMotionQueue(max_age_s=self._remote_max_age)
+        self._remote_lock = threading.Lock()
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
         # JointCmd 用互斥回调组串行处理：MultiThreadedExecutor 下若并发进入
         # _on_joint_cmd，stop 与 jog 可能乱序（表现为某台不响应/停不下来）。
         self._cmd_group = MutuallyExclusiveCallbackGroup()
         self.sub_cmd = self.create_subscription(
             JointCmd, "/arm/joint_cmd", self._on_joint_cmd, Q(), callback_group=self._cmd_group)
+        # 外部映射控制设备(手柄/键鼠/Windows 界面)只走这条低频通道；
+        # 运动类在 _tick_remote 的固定槽下发，安全类在 _on_remote_cmd 直通。
+        self.sub_remote = self.create_subscription(
+            JointCmd, self._remote_topic, self._on_remote_cmd, Q(), callback_group=self._cmd_group)
         self.pub_cmd_result = self.create_publisher(String, "/arm/cmd_result", Q())
         self.pub_tx = self.create_publisher(CanFrame, "/arm/can/tx", Q())
 
@@ -172,6 +188,10 @@ class ArmControllerNode(Node):
         self.create_timer(1.0 / STATUS_HZ, self._publish_status)
         self.create_timer(0.05, self._jog_watchdog)
         self.create_timer(0.02, self._tick_disables, callback_group=self._cmd_group)
+        self.create_timer(1.0 / self._remote_hz, self._tick_remote, callback_group=self._cmd_group)
+        self.get_logger().info(
+            f"遥控隔离: {self._remote_topic} 运动槽 {self._remote_hz:.0f}Hz, "
+            f"过期 {self._remote_max_age * 1000:.0f}ms; /arm/joint_cmd 直通优先")
         _sched = str(self.get_parameter("schedule").value)
         if _sched == "interleaved":
             _n = max(len(self.motors), 1)
@@ -343,7 +363,54 @@ class ArmControllerNode(Node):
         out.data = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
         self.pub_cmd_result.publish(out)
 
+    def _remote_enabled(self) -> bool:
+        """算法控制独占时可关掉遥控运动；安全类(3/4/7)不受此开关影响。"""
+        return bool(self.get_parameter("remote_motion_enabled").value)
+
+    def _on_remote_cmd(self, msg: JointCmd):
+        """外部映射通道: 安全类直通, 运动类只入最新一条队列。"""
+        mid, kind, seq = int(msg.motor_id), int(msg.kind), int(msg.seq)
+        if kind in SAFETY_KINDS:
+            with self._remote_lock:
+                self._remote_queue.clear(mid)
+            self._handle_joint_cmd(msg, source="remote")
+            return
+        if kind not in MOTION_KINDS:
+            self._cmd_result(seq, mid, kind, False, "未知遥控指令")
+            return
+        if not self._remote_enabled():
+            self._cmd_result(seq, mid, kind, False, "算法控制中，遥控已禁用")
+            return
+        with self._remote_lock:
+            old = self._remote_queue.put(msg)
+        if old is not None and int(old.seq) != seq:
+            self._cmd_result(int(old.seq), int(old.motor_id), int(old.kind), False,
+                             "被更新的遥控指令取代")
+
+    def _tick_remote(self):
+        """固定低频槽: 每台只发最新一条；过期的丢弃并回报，避免延迟运动。"""
+        with self._remote_lock:
+            fresh, stale = self._remote_queue.pop_ready()
+        for msg in stale:
+            self._cmd_result(int(msg.seq), int(msg.motor_id), int(msg.kind), False,
+                             "遥控指令过期（控制周期拥塞）")
+        if not fresh:
+            return
+        if not self._remote_enabled():
+            for msg in fresh:
+                self._cmd_result(int(msg.seq), int(msg.motor_id), int(msg.kind), False,
+                                 "算法控制中，遥控已禁用")
+            return
+        for msg in fresh:
+            self._handle_joint_cmd(msg, source="remote")
+
     def _on_joint_cmd(self, msg: JointCmd):
+        """高优先级通道(算法/原生): 直接处理，并取消尚未下发的遥控运动帧。"""
+        with self._remote_lock:
+            self._remote_queue.clear()
+        self._handle_joint_cmd(msg, source="joint")
+
+    def _handle_joint_cmd(self, msg: JointCmd, source: str = "joint"):
         mid, kind, seq = int(msg.motor_id), int(msg.kind), int(msg.seq)
         if self._read_only:
             why = "read_only=true"
