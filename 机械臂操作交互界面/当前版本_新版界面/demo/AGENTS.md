@@ -187,6 +187,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - `imu_daemon` 独占串口；识别工具（`identify_cli`）会抢口，先 `imu_ctl shutdown` 再跑。
 
 ## 7. 已知坑
+- **位置帧偶发被驱动静默忽略（2026-11-12 真机 #3，待办 #24）**：判据是电机**不回 0xA4 应答帧**、CAN 适配器 `errors=0`、轮询应答照常；同一目标过一会儿重发就到位，速度帧从不失手。controller 现在每 0.45 s 无进展就发一帧 0x81 唤醒、隔 80 ms 再补发同一条位置帧，最多 4 轮（`arm_controller/move_confirm.py`，只覆盖绝对定位与回默认），单帧失败率 28% → 约 2%（43 次里 1 次仍需下一条命令）；界面 900 ms、手柄 1.2 s 的校验保留作第二道，不要因为有了 controller 侧就删掉。
 
 - `demo/README.md` 顶部已同步为“电机与 IMU 接真机、桌面启动器与 exe 打包完成、真机 IMU 录制已短录验证、会话可下载/删除”；不要再按旧版本“全部虚拟”理解 demo。
 - `imu_ctl` 不在 PATH；用 `ros2 run imu_hi12s2 imu_ctl ...` 或 install 全路径。
