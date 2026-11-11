@@ -98,6 +98,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **UI**：`index.html` 顶部 `#limitBanner` + `#limitModalMask`；弹窗三按钮「失能本台 / 回默认位置 / 关闭」；顶栏 `#alarmBadge` 显示「限位告警 N」；日志区同步错误。**报警横幅可点击收起（只消音，不解除锁存）；`limit-clear` 归零时同时关闭弹窗。**`回默认位置` 按 ID 从高到低、间隔 0.5 s，恢复动作绕过 limitBlock（`LIMIT.bypass`），未设默认位置的台发停止保持。
 - **限位静态越限不再自动 0x81（2026-11-11）**：`monitor` 只有在本台 1.5 s 内刚发过运动命令时才 `_stop`（0x81）；静态遥测越限只报警并提示反向，避免把 0x80 失能电机重新施力。#2 当前 93.55°，界面上限 95°，不会触发。
 - **点动**：`jogStart` 先过 `blockJog`，`jogTick` 每 50–100 ms 检查 `jogStopReason`，到限位/锁存直接停并重发 stop-hold；点动速度受 `limMaxSpd` 限制。
+- **界面限幅同步 controller（2026-11-11 实现）**：安全页「保存限位」落盘后，真机模式下 `APP.real.pushLimits()` → `POST /limits` → bridge 发 0x0A → `tcp_gateway` 调 `/set_limits` 服务 → controller `RegistryStore.set_limits` 并 `_persist()` 写 `registry.json`。只写限幅，不发运动；controller 自己校验 `min<max`。服务结果由网关 0x08 ACK 回给 bridge 日志。2026-11-11 已在 Jetson 上联测：`/set_limits` 直连成功（#1/#2 写入）；独立 gateway 收 0x0A 后回 `{"kind":"limits","ok":true,...}`，registry 落盘成功；UI→bridge `/limits` 与整机联测待补。
 
 ## 5.3 手柄通信与安全状态联动（2026-11-11）
 
@@ -172,4 +173,4 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - #2 的 `error=2` 是上限锁存，反向点动后角度已回 93.52° 但锁存位不一定自动清；不要把这当成「电机没响应」。
 - 真机点动的停止尾巴现在很小：键盘 E 按住 300 ms（5°/s）实测走 1.52°，与 1.5° 理论值基本一致；如果又出现明显超走，先查 UI 命令队列是否卡住和 bridge 命令连接是否在重连。
 - 限位/设零/默认位置改了但刷新回旧值：根因是 `Motor` 运行态与 `store.cfg.motors` 落盘态是两份对象；`setLimits/setZero/setDefault/markRest/applyMotorCfg` 现在统一走 `persistMotors()`。若仍有，先看保存日志和 `localStorage["armgo2.demo.cfg.v1"]`。
-- 界面限幅只拦界面发出的命令；手柄插 Jetson 时 `gamepad_node` 直发 controller，最终闸门是 **Jetson registry 的 limMin/limMax/limMaxSpd**。要让手柄也受界面新限幅，需把限幅同步到 controller（当前未做，见 01 待办）。
+- 界面限幅现在会通过 0x0A → `/set_limits` 写 controller registry；但**尚未在真机联测**。联测前手柄直发 controller 的最终闸门仍是 registry 旧值；真机联测通过后才算三层一致。

@@ -26,12 +26,13 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import String
 
 from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState
+from arm_interfaces.srv import SetLimits
 
 from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RTC,
                      CMD_SET_CAN_RATE, CMD_TELEMETRY, FRAME_CAN_PUSH, FRAME_CAN_SEND,
                      FRAME_CMD_ACK, FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_JOINT_CMD, FRAME_RECORD_CMD,
-                     FRAME_TELEMETRY, decode_can_send, decode_frame, decode_joint_cmd, encode_batch_push,
-                     encode_frame, encode_single_push, encode_telemetry,
+                     FRAME_SET_LIMITS, FRAME_TELEMETRY, decode_can_send, decode_frame, decode_joint_cmd,
+                     decode_set_limits, encode_batch_push, encode_frame, encode_single_push, encode_telemetry,
                      quat_to_euler_deg)
 
 Q = lambda: QoSProfile(depth=100, history=HistoryPolicy.KEEP_LAST,
@@ -82,6 +83,8 @@ class GatewayNode(Node):
         self._allow_joint_cmd = bool(self.get_parameter("allow_joint_cmd").value)
         self.pub_tx = self.create_publisher(CanFrame, "/arm/can/tx", Q())
         self.pub_joint = self.create_publisher(JointCmd, "/arm/joint_cmd", Q())
+        # 软限幅写入走 controller 的 /set_limits 服务（写 registry，不碰电机）
+        self.cli_set_limits = self.create_client(SetLimits, "/set_limits")
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
         # 遥测: 处理好的电机状态/臂状态(订阅后才推, 只读, 不参与 CAN 发送)
         self.sub_state = self.create_subscription(MotorState, "/arm/motor_states", self._on_motor_state, Q())
@@ -377,6 +380,46 @@ class GatewayNode(Node):
         self._record_ack(conn, resp)
         self._refresh_record(force_sessions=True)
 
+    def _handle_set_limits(self, conn: socket.socket, payload: bytes) -> None:
+        """0x0A：写软限幅。转 controller /set_limits 服务；服务结果回 0x08 ACK。"""
+        req_data = decode_set_limits(payload)
+        if req_data is None:
+            self._limits_ack(conn, False, "bad_payload", 0, 0)
+            return
+        if not self.cli_set_limits.service_is_ready():
+            self._limits_ack(conn, False, "controller /set_limits 不在线",
+                             req_data["motor_id"], req_data["seq"])
+            return
+        req = SetLimits.Request()
+        req.motor_id = int(req_data["motor_id"])
+        req.lim_min_deg = float("nan") if req_data["lim_min_deg"] is None else float(req_data["lim_min_deg"])
+        req.lim_max_deg = float("nan") if req_data["lim_max_deg"] is None else float(req_data["lim_max_deg"])
+        req.lim_max_spd = float("nan") if req_data["lim_max_spd"] is None else float(req_data["lim_max_spd"])
+        req.lim_max_iq = float("nan") if req_data["lim_max_iq"] is None else float(req_data["lim_max_iq"])
+        fut = self.cli_set_limits.call_async(req)
+
+        def _done(f) -> None:
+            try:
+                res = f.result()
+                ok, msg = bool(res.ok), str(res.msg)
+            except Exception as exc:  # noqa: BLE001 服务异常只回 ACK, 不拖垮连接线程
+                ok, msg = False, f"set_limits 异常: {exc}"
+            self._limits_ack(conn, ok, msg, req_data["motor_id"], req_data["seq"])
+            (self.get_logger().info if ok else self.get_logger().warn)(
+                f"set_limits #{req_data['motor_id']}: {msg}")
+
+        fut.add_done_callback(_done)
+
+    def _limits_ack(self, conn: socket.socket, ok: bool, error: str = "",
+                    motor_id: int = 0, seq: int = 0) -> None:
+        body = json.dumps({"kind": "limits", "ok": bool(ok), "error": error,
+                           "motor_id": int(motor_id), "seq": int(seq)},
+                          ensure_ascii=False, separators=(",", ":")).encode()
+        try:
+            self._send(conn, encode_frame(FRAME_CMD_ACK, body))
+        except OSError:
+            pass
+
     def _send(self, conn: socket.socket, data: bytes):
         """整帧原子发送；遥测线程与命令线程不能交叉写同一 socket。"""
         with self._send_lock:
@@ -491,6 +534,8 @@ class GatewayNode(Node):
                         f"JointCmd #{msg.motor_id} kind={msg.kind} deg={msg.deg:.2f} spd={msg.spd_dps:.1f}")
                 elif ftype == FRAME_RECORD_CMD:
                     self._handle_record(conn, payload)
+                elif ftype == FRAME_SET_LIMITS:
+                    self._handle_set_limits(conn, payload)
                 elif ftype == FRAME_CMD_REQ:
                     self._handle_cmd(conn, payload)
                 else:

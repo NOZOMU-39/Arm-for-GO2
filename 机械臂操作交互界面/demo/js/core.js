@@ -891,6 +891,7 @@ window.APP = window.APP || {};
       if (APP.limit) APP.limit.clear(m.id);
       log.ok("限位已保存：" + m.name + " [" + lo + ", " + hi + "]°，速度 " + (sp == null ? "不限" : sp + "°/s") + "，电流 " + (iq == null ? "不限" : iq + "A"));
       persistMotors();
+      if (APP.real && APP.real.active) APP.real.pushLimits(m.id, lo, hi, sp, iq);
       bus.emit("motor-cfg-changed", m);
       return true;
     },
@@ -1134,6 +1135,19 @@ window.APP = window.APP || {};
       }
       this._pumpCommands();
       return true;
+    },
+    pushLimits: function (id, lo, hi, sp, iq) {
+      /* 界面限幅 → bridge /limits → 网关 0x0A → controller /set_limits。
+         只写 registry，不发运动；controller 自己校验 min<max。 */
+      if (!REAL.active) return;
+      var body = { motor_id: Number(id), lim_min_deg: lo, lim_max_deg: hi,
+                   lim_max_spd: sp, lim_max_iq: iq };
+      fetch(realUrl() + "/limits", { method: "POST", headers: { "Content-Type": "application/json" },
+                                     body: JSON.stringify(body) })
+        .then(function (r) { return r.json(); }).then(function (j) {
+          if (!j || !j.ok) log.warn("限幅同步到 Jetson 失败：" + ((j && j.error) || "未知原因"));
+          else log.info("限幅已同步到 Jetson controller：" + id);
+        }).catch(function (e) { log.warn("限幅同步请求失败：" + e.message); });
     },
     readGamepadCtl: function () {
       /* 连接/刷新时把 Jetson 手柄本地急停状态拉回界面，避免两边状态不一致。 */
