@@ -367,6 +367,17 @@
     applyBase();
   }
 
+  /* 安装朝向：IMU 自己的 xyz 轴与建模坐标系不一定一致（装在定子上转了 90°、
+     或者某根轴朝反），所以把 IMU 读数先转到建模坐标系里再用。
+     存的是三轴欧拉角（ZYX，与 IMU 读数同一口径），默认 [0,0,0] = 不做任何变换
+     （与加入本功能之前的行为完全一致）。挂在 IMU 对象上而不是基座上：同一台
+     IMU 换给别的节点用，安装关系也不变。 */
+  function mountQuat(im) {
+    var m = (im && im.mountRpy) || [0, 0, 0];
+    return new T.Quaternion().setFromEuler(new T.Euler(
+      (Number(m[0]) || 0) * DEG, (Number(m[1]) || 0) * DEG, (Number(m[2]) || 0) * DEG, "ZYX"));
+  }
+
   function applyBase() {
     if (!baseGroup) return;
     var r = cfg();
@@ -377,6 +388,11 @@
       var im = imuList().filter(function (x) { return x.id === id; })[0];
       if (im && !im.lost) {
         e.set(im.roll * DEG, im.pitch * DEG, im.yaw * DEG, "ZYX");
+        /* IMU 自身的姿态，右边再乘安装朝向：安装朝向描述的是“建模坐标系的轴
+           在 IMU 坐标里怎么摆”，属于同一刚体的体坐标系变换，必须右乘；
+           左乘等于在世界系里再转一次，轴向对不上时滚转符号会反。 */
+        baseGroup.quaternion.copy(new T.Quaternion().setFromEuler(e)).multiply(mountQuat(im));
+        return;
       } else if (!warnShown) {
         warnShown = true;
         APP.log.warn("基座姿态输入源（" + id + "）不可用，已回退到固定（世界水平）");
@@ -386,6 +402,94 @@
       e.set(m[0] * DEG, m[1] * DEG, m[2] * DEG, "ZYX");
     }
     baseGroup.quaternion.setFromEuler(e);
+  }
+
+  /* 面板读数用：当前基座的实际姿态（已含安装朝向）与所取 IMU 的原始读数。 */
+  function baseState() {
+    var r = cfg(), src = baseSource(), out = { src: src, imuId: r.baseImuId || "base", imuEuler: null };
+    if (src === "input") {
+      var id = out.imuId;
+      var im = imuList().filter(function (x) { return x.id === id; })[0];
+      if (im && !im.lost) out.imuEuler = [im.roll, im.pitch, im.yaw];
+    }
+    if (baseGroup) {
+      var e = new T.Euler().setFromQuaternion(baseGroup.quaternion, "ZYX");
+      out.euler = [e.x / DEG, e.y / DEG, e.z / DEG];
+    } else out.euler = [0, 0, 0];
+    return out;
+  }
+
+  /* 以当前姿态为零：把此刻的 IMU 读数当作“建模坐标系里的零姿态”，
+     反解出安装朝向。用它对准一次，以后就只显示相对这个姿态的变化。 */
+  function baseMountZero() {
+    var st = baseState();
+    if (!st.imuEuler) return null;
+    var q = new T.Quaternion().setFromEuler(new T.Euler(
+      st.imuEuler[0] * DEG, st.imuEuler[1] * DEG, st.imuEuler[2] * DEG, "ZYX"));
+    var e = new T.Euler().setFromQuaternion(q.clone().invert(), "ZYX");
+    return [e.x / DEG, e.y / DEG, e.z / DEG];
+  }
+
+  /* 轴向对应：sel[k] 是“建模第 k 根轴在 IMU 坐标里对应哪根轴、什么符号”，
+    形如 ["+y","-x","+z"]。矩阵的第 k 列就是它。只有行列式 +1 的
+     选择才能用旋转表示（镜像会改变手性，四元数表达不了）。 */
+  var AXIS_NAMES = ["x", "y", "z"];
+  function axesMatrix(sel) {
+    var cols = [];
+    for (var k = 0; k < 3; k++) {
+      var s = String((sel && sel[k]) || ("+" + AXIS_NAMES[k])).trim();
+      var sign = s.charAt(0) === "-" ? -1 : 1;
+      var ax = AXIS_NAMES.indexOf(s.replace(/^[+-]/, "").toLowerCase());
+      if (ax < 0) return null;
+      var v = new T.Vector3(0, 0, 0);
+      v.setComponent(ax, sign);
+      cols.push(v);
+    }
+    return new T.Matrix4().makeBasis(cols[0], cols[1], cols[2]);
+  }
+  function axesToRpy(sel) {
+    var m = axesMatrix(sel);
+    if (!m || Math.abs(m.determinant() - 1) > 1e-6) return null;
+    var e = new T.Euler().setFromQuaternion(new T.Quaternion().setFromRotationMatrix(m), "ZYX");
+    return [e.x / DEG, e.y / DEG, e.z / DEG];
+  }
+  function rpyToAxes(rpy) {
+    var v = rpy || [0, 0, 0];
+    var q = new T.Quaternion().setFromEuler(new T.Euler(
+      (Number(v[0]) || 0) * DEG, (Number(v[1]) || 0) * DEG, (Number(v[2]) || 0) * DEG, "ZYX"));
+    var m = new T.Matrix4().makeRotationFromQuaternion(q);
+    var out = [];
+    for (var c = 0; c < 3; c++) {
+      var hit = 0, idx = -1;
+      for (var r = 0; r < 3; r++) {
+        var val = m.elements[c * 4 + r];
+        if (Math.abs(Math.abs(val) - 1) < 1e-6) { hit++; idx = r; }
+        else if (Math.abs(val) > 1e-6) return null;
+      }
+      if (hit !== 1) return null;
+      out.push((m.elements[c * 4 + idx] < 0 ? "-" : "+") + AXIS_NAMES[idx]);
+    }
+    return out;
+  }
+
+  /* 面板只让用户定 X、Y 两根轴的对应，第三根按右手系自动算（叉乘），
+     这样永远凑不出镜像，也就不会出现“改一根轴另一根被拒”的死循环。 */
+  var AXIS_VEC = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+  function axisVec(s) {
+    var t = String(s || "").trim();
+    var sign = t.charAt(0) === "-" ? -1 : 1;
+    var v = AXIS_VEC[t.replace(/^[+-]/, "").toLowerCase()];
+    return v ? [sign * v[0], sign * v[1], sign * v[2]] : null;
+  }
+  function crossAxis(a0, a1) {
+    var p = axisVec(a0), q = axisVec(a1);
+    if (!p || !q) return null;
+    var c = [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+    var idx = -1, cnt = 0, sign = "";
+    for (var i = 0; i < 3; i++) {
+      if (Math.abs(c[i]) > 1e-9) { cnt++; idx = i; sign = c[i] > 0 ? "+" : "-"; }
+    }
+    return cnt === 1 ? (sign + AXIS_NAMES[idx]) : null;
   }
 
   function applyCamera() {
@@ -810,6 +914,11 @@
   };
   V.refresh = function () { buildRobot(); refreshBaseShow(); };
   V.refreshBaseShow = refreshBaseShow;
+  V.baseState = baseState;
+  V.baseMountZero = baseMountZero;
+  V.axesToRpy = axesToRpy;
+  V.rpyToAxes = rpyToAxes;
+  V.crossAxis = crossAxis;
   V.colors = function () {
     var out = { joint: [], link: [], sensor: [] };
     if (!root) return out;
