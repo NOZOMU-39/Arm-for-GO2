@@ -464,8 +464,8 @@ class ArmControllerNode(Node):
             self._cmd_result(seq, mid, kind, False, why)
             return
         if not command_allowed(kind, self._armed.get(mid)):
-            # 失能后 0x81/0xA2 会把电机重新施力；只放行 kind=4/7(幂等失能/显式使能)。
-            why = "已失能，需先使能"
+            # 失能后只放行 kind=3(停止保持, 会恢复上力)/4(幂等失能)/7(显式使能)。
+            why = "已失能，需先停止保持或使能"
             self.get_logger().warn(f"JointCmd 拒绝 #{m['name']}: {why}")
             self._cmd_result(seq, mid, kind, False, why)
             return
@@ -510,7 +510,10 @@ class ArmControllerNode(Node):
                 self.get_logger().warn(f"JointCmd 拒绝 #{m['name']}: {why}")
                 self._cmd_result(seq, mid, kind, False, why)
                 return
-            lo, hi, margin = m.get("limMinDeg"), m.get("limMaxDeg"), 1.0
+            # 越限锁定态把同向拦截余量从 1° 放大到 2°(与 monitor_limit 的回差一致),
+            # 让控制器在报警未解除前更硬地拦住继续往限位里推；反向退出仍放行。
+            lo, hi = m.get("limMinDeg"), m.get("limMaxDeg")
+            margin = 2.0 if (v is not None and v.alarm.get("ang")) else 1.0
             if spd > 0 and isinstance(hi, (int, float)) and math.isfinite(float(hi)) and float(cur_angle) >= float(hi) - margin:
                 why = f"已到上限 {hi}°，正向点动拦截"
                 self.get_logger().warn(f"JointCmd 拒绝 #{m['name']}: {why}")
@@ -545,6 +548,14 @@ class ArmControllerNode(Node):
             self.get_logger().warn(self._last_alarm)
             self._cmd_result(seq, mid, kind, False, why)
             return
+        if kind == 3:
+            # 停止保持即恢复上力: 取消未完成的失能回显重发, 并清掉失能闩锁;
+            # 界面不再提供「使能」按钮, 下一次运动由客户端先发 kind=3 或直接按停止保持。
+            with self._disable_lock:
+                old = self._disables.cancel(mid)
+            if old is not None:
+                self._cmd_result(old, mid, 4, False, "停止保持取消了未完成的失能")
+            self._armed[mid] = True
         self._send(mid, frame)
         if kind == 3:
             # 停止保持: 首帧已发, controller 自己再补 10 帧(50ms, 约0.5s); 不依赖客户端重发。

@@ -9,13 +9,18 @@ def test_unknown_armed_allows_motion():
 
 
 def test_disarmed_blocks_movelike():
-    for kind in (1, 2, 3, 5, 6):
+    for kind in (1, 2, 5, 6):
         assert command_allowed(kind, False) is False
 
 
 def test_disarmed_allows_disable_and_enable():
     assert command_allowed(4, False) is True
     assert command_allowed(7, False) is True
+
+
+def test_disarmed_allows_stop_hold_rearm():
+    # 停止保持(kind=3)是失能后的恢复上力动作；界面不再提供「使能」按钮。
+    assert command_allowed(3, False) is True
 
 
 def test_tracker_echo_confirms():

@@ -2,19 +2,20 @@
 
 背景: 0x80(失能) 有回显, 但旧 controller 只把回显当心跳; 失能帧丢失时无人知道,
 且失能后仍会放行 0x81/0xA2, 可能把电机重新施力。这里把两件事拆成纯逻辑:
-  - command_allowed: 失能后拒绝运动类指令, 直到显式使能(kind=7)
+  - command_allowed: 失能后拒绝运动类指令; 停止保持(kind=3)与显式使能(kind=7)都可恢复上力
   - DisableTracker: 0x80 发出后等回显, 超时重发, 仍无则报失败
 纯 Python, 无 ROS 依赖, 便于单测。
 """
 
-MOVELIKE_KINDS = frozenset({1, 2, 3, 5, 6})
+# kind=3(停止保持/0x81) 不在此列: 它是失能后的恢复上力动作, 语义已在控制器里限定。
+MOVELIKE_KINDS = frozenset({1, 2, 5, 6})
 
 
 def command_allowed(kind: int, armed) -> bool:
     """armed: True=已使能, False=已失能, None=未知(冷启动, 放行)。
 
-    失能态下只放行 kind=4(失能, 幂等) 与 kind=7(使能); 0x81/0xA2 等一律拒绝,
-    避免 0x80 之后又来一条 0x81 把电机重新施力。
+    失能态下放行 kind=3(停止保持, 会恢复上力)、kind=4(失能, 幂等)、kind=7(使能);
+    其它运动类(0xA2/定位/相对/回位)一律拒绝, 避免 0x80 之后被运动帧重新施力。
     """
     if armed is False and int(kind) in MOVELIKE_KINDS:
         return False
@@ -45,7 +46,7 @@ class DisableTracker:
         return st["seq"] if st else None
 
     def cancel(self, mid: int):
-        """取消(如使能命令抢先到达); 返回对应 seq。"""
+        """取消(如停止保持/使能命令抢先到达); 返回对应 seq。"""
         st = self._pending.pop(mid, None)
         return st["seq"] if st else None
 
