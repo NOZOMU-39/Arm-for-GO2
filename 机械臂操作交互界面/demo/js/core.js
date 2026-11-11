@@ -570,6 +570,109 @@ window.APP = window.APP || {};
       r._sig = sig;
       bus.emit("rec-changed");
     },
+    downloadSession: function (name) {
+      if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能下载"); return; }
+      if (!APP.real.jetsonHost) { log.error("还没有拿到 Jetson 地址，先等真机连接"); return; }
+      if (!window.showDirectoryPicker) {
+        log.warn("当前窗口不支持选择文件夹；请用桌面启动器打开，或改用默认目录下载");
+        this._downloadSessionToDefault(name);
+        return;
+      }
+      var self = this;
+      var host = APP.real.jetsonHost;
+      // 必须在点击的同一拍调起目录选择器；先选目录，再开始任何网络请求。
+      window.showDirectoryPicker({ mode: "readwrite" }).then(function (root) {
+        log.info("已选择文件夹：" + root.name + "，开始下载 " + name);
+        var base = "http://" + host + ":8899";
+        return fetch(base + "/api/imu-files?session=" + encodeURIComponent(name))
+          .then(function (r) { return r.json(); })
+          .then(function (listing) {
+            if (!listing || !listing.ok || !listing.files || !listing.files.length) {
+              throw new Error((listing && listing.error) || "Jetson 没有返回文件列表");
+            }
+            var total = listing.files.reduce(function (n, f) { return n + (Number(f.size) || 0); }, 0);
+            var state = { done: 0, total: total, lastPct: -1 };
+            return root.getDirectoryHandle(name, { create: true }).then(function (dir) {
+              var chain = Promise.resolve();
+              listing.files.forEach(function (f) {
+                chain = chain.then(function () { return self._downloadOneFile(base, name, f, dir, state); });
+              });
+              return chain.then(function () {
+                log.ok("已下载到所选文件夹：" + root.name + "/" + name + "（" + U.fmt(total / 1048576, 1) + " MB）");
+              });
+            });
+          });
+      }).catch(function (e) {
+        if (e && e.name === "AbortError") return;
+        log.error("下载失败：" + ((e && e.message) || e));
+      });
+    },
+    _downloadOneFile: function (base, session, f, dir, state) {
+      var fn = String(f.name || "");
+      var url = base + "/api/imu-file?session=" + encodeURIComponent(session) + "&file=" + encodeURIComponent(fn);
+      return fetch(url).then(function (res) {
+        if (!res.ok) throw new Error("读取 " + fn + " 失败：HTTP " + res.status);
+        return dir.getFileHandle(fn, { create: true })
+          .then(function (fh) { return fh.createWritable(); })
+          .then(function (wr) {
+            var reader = res.body.getReader();
+            function pump() {
+              return reader.read().then(function (r) {
+                if (r.done) return wr.close();
+                return wr.write(r.value).then(function () {
+                  state.done += r.value.length;
+                  var pct = state.total ? Math.floor(state.done * 100 / state.total) : 0;
+                  if (pct >= state.lastPct + 10) {
+                    state.lastPct = pct;
+                    log.info("下载 " + session + "：" + pct + "% · " + fn);
+                  }
+                  return pump();
+                });
+              });
+            }
+            return pump();
+          });
+      });
+    },
+    _downloadSessionToDefault: function (name) {
+      var self = this;
+      fetch(realUrl() + "/record/download", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name }) })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (!j || !j.ok) { log.error("下载启动失败：" + ((j && j.error) || "未知原因")); return; }
+          log.info("开始下载 " + name + " → D:\\CodexCache\\ArmGO2_imu\\" + name);
+          var lastPct = -1;
+          var timer = setInterval(function () {
+            fetch(realUrl() + "/record/download?job=" + encodeURIComponent(j.job))
+              .then(function (r) { return r.json(); })
+              .then(function (st) {
+                if (!st) return;
+                if (st.state === "completed") {
+                  clearInterval(timer);
+                  log.ok("已下载到本机：" + st.path + "（" + U.fmt((st.done_bytes || 0) / 1048576, 1) + " MB）");
+                } else if (st.state === "error") {
+                  clearInterval(timer);
+                  log.error("下载失败：" + (st.error || "未知原因"));
+                } else {
+                  var pct = st.total_bytes ? Math.floor(st.done_bytes * 100 / st.total_bytes) : 0;
+                  if (pct >= lastPct + 10) { lastPct = pct; log.info("下载 " + name + "：" + pct + "% · " + (st.current || "")); }
+                }
+              }).catch(function () {});
+          }, 1000);
+        }).catch(function (e) { log.error("下载请求失败：" + e.message); });
+    },
+    deleteSession: function (name) {
+      if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能删除"); return; }
+      APP.ui.confirm("删除 Jetson 会话", "删除 " + name + "？\n目录会从 ~/imu_data 永久删除，不能恢复。", "删除").then(function (ok) {
+        if (!ok) return;
+        fetch(realUrl() + "/record/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name }) })
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!j || !j.ok) log.error("删除失败：" + ((j && j.error) || "未知原因"));
+            else log.ok("已删除 Jetson 会话：" + name);
+          }).catch(function (e) { log.error("删除请求失败：" + e.message); });
+      });
+    },
     recordChannels: function () {
       var cfg = store.cfg.record || {};
       var items = cfg.items || [];
@@ -704,7 +807,7 @@ window.APP = window.APP || {};
       return data;
     },
     removeSession: function (name) {
-      if (this.rec.real) { log.warn("真机会话不能从界面删除；文件在 Jetson ~/imu_data/" + name); return; }
+      if (this.rec.real) { this.deleteSession(name); return; }
       this.rec.sessions = this.rec.sessions.filter(function (x) { return x.name !== name; });
       log.warn("已从列表删除录制会话：" + name);
       bus.emit("rec-changed");

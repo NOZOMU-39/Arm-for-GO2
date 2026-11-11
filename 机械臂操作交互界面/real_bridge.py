@@ -29,10 +29,15 @@ import argparse
 import json
 import queue
 import socket
+import os
 import struct
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 FRAME_TELEMETRY = 0x06
 FRAME_JOINT_CMD = 0x07
@@ -41,6 +46,10 @@ FRAME_RECORD_CMD = 0x09
 FRAME_CMD_REQ = 0x01
 CMD_TELEMETRY = 0x0A20
 MAX_FRAME = 4096
+
+# IMU 会话下载到本机：大文件走 Jetson input-map-sync(8899) 的 HTTP 文件接口，
+# 不经过网关、不占用控制连接；默认按用户习惯放 D 盘。
+DOWNLOAD_ROOT = Path(os.environ.get("ARMG02_DOWNLOAD_DIR") or r"D:\CodexCache\ArmGO2_imu")
 
 
 def encode_frame(ftype: int, payload: bytes = b"") -> bytes:
@@ -89,6 +98,8 @@ class Hub:
         self.last_rx_t: float = 0.0
         self.rx_count = 0
         self.cmd_seq = 0
+        self.downloads: dict[str, dict] = {}
+        self._download_lock = threading.Lock()
 
     # ---------- 订阅 ----------
     def subscribe(self) -> queue.Queue:
@@ -280,6 +291,102 @@ class Hub:
                 raise OSError(f"录制控制发送失败: {exc}") from exc
             return {"ok": True, "sent": True, "op": obj.get("op")}
 
+    # ---------- IMU 会话下载到 Windows ----------
+    def start_download(self, name: str) -> dict:
+        """从 Jetson input-map-sync(8899) 拉一整段会话到 DOWNLOAD_ROOT/<name>。
+
+        走独立 HTTP 线程，不占 8888 控制连接；文件名由 Jetson 端列目录给出，
+        本地只接受单层目录名，防止路径穿越。
+        """
+        if not self.link_up:
+            return {"ok": False, "error": "遥测链路未连接"}
+        name = str(name or "")
+        if not name or Path(name).name != name:
+            return {"ok": False, "error": "会话名非法"}
+        with self._download_lock:
+            for job, st in self.downloads.items():
+                if st.get("session") == name and st.get("state") == "running":
+                    return {"ok": True, "job": job, "state": "running", "reused": True}
+            job = str(int(time.time() * 1000))
+            self.downloads[job] = {
+                "job": job, "session": name, "state": "running",
+                "done_bytes": 0, "total_bytes": 0, "files": [], "current": "",
+                "path": str(DOWNLOAD_ROOT / name), "error": "", "started": time.time(),
+            }
+        threading.Thread(target=self._download_session, args=(job, name), daemon=True).start()
+        return {"ok": True, "job": job, "state": "running"}
+
+    def download_status(self, job: str) -> dict:
+        with self._download_lock:
+            st = self.downloads.get(str(job))
+            return dict(st) if st else {"ok": False, "error": "下载任务不存在"}
+
+    def delete_remote_session(self, name: str) -> dict:
+        """删除 Jetson ~/imu_data/<name>；真正的路径校验和「录制中拒绝」在 Jetson 端。"""
+        if not self.link_up:
+            return {"ok": False, "error": "遥测链路未连接"}
+        name = str(name or "")
+        if not name or Path(name).name != name:
+            return {"ok": False, "error": "会话名非法"}
+        req = urllib.request.Request(
+            f"http://{self.jetson}:8899/api/imu-delete",
+            data=json.dumps({"session": name}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                return json.loads(exc.read().decode("utf-8"))
+            except Exception:
+                return {"ok": False, "error": f"Jetson 删除失败: HTTP {exc.code}"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"Jetson 删除失败: {exc}"}
+
+    def _download_session(self, job: str, name: str) -> None:
+        base = f"http://{self.jetson}:8899"
+        q = urllib.parse.urlencode
+        dest = DOWNLOAD_ROOT / name
+        try:
+            with urllib.request.urlopen(base + "/api/imu-files?" + q({"session": name}), timeout=15) as resp:
+                listing = json.loads(resp.read().decode("utf-8"))
+            files = listing.get("files") or []
+            if not listing.get("ok") or not files:
+                raise OSError("Jetson 没有返回该会话的文件列表")
+            total = sum(int(f.get("size") or 0) for f in files)
+            with self._download_lock:
+                self.downloads[job].update(total_bytes=total, files=[])
+            dest.mkdir(parents=True, exist_ok=True)
+            done = 0
+            for f in files:
+                fn = str(f.get("name") or "")
+                if not fn or Path(fn).name != fn:
+                    continue
+                url = base + "/api/imu-file?" + q({"session": name, "file": fn})
+                tmp = dest / (fn + ".part")
+                with self._download_lock:
+                    self.downloads[job]["current"] = fn
+                with urllib.request.urlopen(url, timeout=30) as resp, open(tmp, "wb") as fh:
+                    while True:
+                        chunk = resp.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        done += len(chunk)
+                        with self._download_lock:
+                            self.downloads[job]["done_bytes"] = done
+                os.replace(tmp, dest / fn)
+                with self._download_lock:
+                    self.downloads[job]["files"].append({"name": fn, "size": int(f.get("size") or 0)})
+            with self._download_lock:
+                self.downloads[job].update(state="completed", current="", done_bytes=done,
+                                           finished=time.time())
+            print(f"[bridge] IMU 会话已下载: {dest}", flush=True)
+        except Exception as exc:  # noqa: BLE001 下载线程不能把桥带崩
+            with self._download_lock:
+                self.downloads[job].update(state="error", error=str(exc), finished=time.time())
+            print(f"[bridge] IMU 会话下载失败 {name}: {exc}", flush=True)
+
     def snapshot_events(self) -> list[dict]:
         with self._lock:
             motors = list(self.motors.values())
@@ -334,6 +441,18 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.split("?")[0] == "/record/download":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            job = (q.get("job") or [""])[0]
+            res = self.hub.download_status(job)
+            body = json.dumps(res, ensure_ascii=False).encode()
+            self.send_response(200 if res.get("ok", True) is not False else 404)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.split("?")[0] == "/events":
             self._sse()
             return
@@ -344,6 +463,44 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?")[0]
+        if path == "/record/download":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                res = self.hub.start_download(str(obj.get("name") or ""))
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200 if res.get("ok") else 409
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/record/delete":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                res = self.hub.delete_remote_session(str(obj.get("name") or ""))
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200 if res.get("ok") else 409
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/record":
             try:
                 n = int(self.headers.get("Content-Length", "0"))

@@ -16,9 +16,12 @@
 """
 import json
 import os
+import re
+import shutil
 import sys
 import tempfile
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -26,6 +29,31 @@ SCHEMA = "armgo2.input-map.v1"
 PORT = int(os.environ.get("PORT", "8899"))
 STORE = os.environ.get("ARMG02_INPUT_MAP") or os.path.expanduser("~/.config/armgo2/input-map.json")
 CTL = os.environ.get("ARMG02_GAMEPAD_CTL") or os.path.expanduser("~/.config/armgo2/gamepad-ctl.json")
+IMU_ROOT = os.environ.get("ARMG02_IMU_DATA") or os.path.expanduser("~/imu_data")
+SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def imu_session_dir(name):
+    """只允许 ~/imu_data 下的单层目录名；拒绝路径穿越，也只返回目录。"""
+    if not name or not SAFE_NAME.match(name) or name in (".", ".."):
+        return None
+    root = os.path.realpath(IMU_ROOT)
+    path = os.path.realpath(os.path.join(root, name))
+    if not (path == root or path.startswith(root + os.sep)):
+        return None
+    return path if os.path.isdir(path) else None
+
+
+def imu_session_files(name):
+    path = imu_session_dir(name)
+    if not path:
+        return None
+    out = []
+    for fn in sorted(os.listdir(path)):
+        fp = os.path.join(path, fn)
+        if os.path.isfile(fp) and SAFE_NAME.match(fn):
+            out.append({"name": fn, "size": os.path.getsize(fp)})
+    return out
 
 
 def load_map():
@@ -106,9 +134,78 @@ class Handler(BaseHTTPRequestHandler):
             data = load_ctl()
             self._json(200, {"ok": True, "store": CTL, "state": data})
             return
+        if self.path.startswith("/api/imu-files"):
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            name = (q.get("session") or [""])[0]
+            files = imu_session_files(name)
+            if files is None:
+                self._json(404, {"ok": False, "error": "会话不存在或目录名非法"})
+            else:
+                self._json(200, {"ok": True, "session": name, "root": IMU_ROOT, "files": files})
+            return
+        if self.path.startswith("/api/imu-file"):
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            name = (q.get("session") or [""])[0]
+            fn = (q.get("file") or [""])[0]
+            session = imu_session_dir(name)
+            if not session or not SAFE_NAME.match(fn or "") or fn in (".", ".."):
+                self._json(404, {"ok": False, "error": "文件不存在或路径非法"})
+                return
+            fp = os.path.realpath(os.path.join(session, fn))
+            if not (fp.startswith(session + os.sep) and os.path.isfile(fp)):
+                self._json(404, {"ok": False, "error": "文件不存在"})
+                return
+            try:
+                size = os.path.getsize(fp)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", "attachment; filename=\"" + fn + "\"")
+                self.send_header("Content-Length", str(size))
+                self._cors()
+                self.end_headers()
+                with open(fp, "rb") as fh:
+                    while True:
+                        chunk = fh.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except OSError as e:
+                print("[imu] 读取失败 %s: %s" % (fp, e), flush=True)
+            return
         self._json(404, {"ok": False, "error": "未知路径"})
 
     def do_POST(self):
+        if self.path == "/api/imu-delete":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(n).decode("utf-8"))
+                name = str((data or {}).get("session") or "")
+            except Exception as e:
+                self._json(400, {"ok": False, "error": "读不到合法 JSON：%s" % e})
+                return
+            path = imu_session_dir(name)
+            if not path:
+                self._json(404, {"ok": False, "error": "会话不存在或目录名非法"})
+                return
+            meta = {}
+            try:
+                with open(os.path.join(path, "meta.json"), "r", encoding="utf-8") as fh:
+                    meta = json.load(fh)
+            except Exception:
+                pass
+            if meta.get("state") == "recording":
+                self._json(409, {"ok": False, "error": "会话正在录制，先停止录制"})
+                return
+            try:
+                shutil.rmtree(path)
+            except Exception as e:
+                self._json(500, {"ok": False, "error": "删除失败：%s" % e})
+                return
+            print("[imu] 已删除会话 %s" % path, flush=True)
+            self._json(200, {"ok": True, "session": name, "deleted": path})
+            return
         if self.path not in ("/api/input-map", "/api/gamepad-ctl"):
             self._json(404, {"ok": False, "error": "未知路径"})
             return
