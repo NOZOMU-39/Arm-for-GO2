@@ -31,6 +31,7 @@ import queue
 import socket
 import os
 import struct
+import subprocess
 import threading
 import time
 import urllib.error
@@ -50,6 +51,10 @@ MAX_FRAME = 4096
 # IMU 会话下载到本机：大文件走 Jetson input-map-sync(8899) 的 HTTP 文件接口，
 # 不经过网关、不占用控制连接；默认按用户习惯放 D 盘。
 DOWNLOAD_ROOT = Path(os.environ.get("ARMG02_DOWNLOAD_DIR") or r"D:\CodexCache\ArmGO2_imu")
+
+# imu_core/record.py 的 imu-record-v1：64 B/条，全小端。
+IMU_RECORD = struct.Struct("<QII3f3f4fHb5x")
+IMU_CSV_HEADER = ("role,t_rel_s,t_rx_ns,seq,t_sys_ms,ax,ay,az,gx,gy,gz,qw,qx,qy,qz,status,temp\n")
 
 
 def encode_frame(ftype: int, payload: bytes = b"") -> bytes:
@@ -99,6 +104,7 @@ class Hub:
         self.rx_count = 0
         self.cmd_seq = 0
         self.downloads: dict[str, dict] = {}
+        self.exports: dict[str, dict] = {}
         self._download_lock = threading.Lock()
 
     # ---------- 订阅 ----------
@@ -321,6 +327,172 @@ class Hub:
             st = self.downloads.get(str(job))
             return dict(st) if st else {"ok": False, "error": "下载任务不存在"}
 
+    def pick_folder(self) -> dict:
+        """Windows 原生选文件夹对话框（浏览器 file:// 的目录选择器会被系统目录拦）。"""
+        script = (
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            "$d.Description = '选择 IMU 数据保存文件夹'; "
+            "$d.SelectedPath = 'D:\\CodexCache\\ArmGO2_imu'; "
+            "$d.ShowNewFolderButton = $true; "
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
+            "[Console]::Out.Write($d.SelectedPath) }"
+        )
+        try:
+            # 这里不能用 -WindowStyle Hidden/CREATE_NO_WINDOW：会让 FolderBrowserDialog 一起看不见，
+            # 用户只看到界面卡住。PowerShell 控制台会闪一下，但原生文件夹对话框可靠。
+            p = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-STA", "-Command", script],
+                capture_output=True, timeout=300)
+            path = p.stdout.decode("utf-8", "replace").strip()
+            if path and os.path.isdir(path):
+                return {"ok": True, "path": path}
+            return {"ok": False, "cancelled": True}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"打开文件夹选择器失败: {exc}"}
+
+    def start_export(self, name: str, fmt: str, dest: str) -> dict:
+        if not self.link_up:
+            return {"ok": False, "error": "遥测链路未连接"}
+        name = str(name or "")
+        fmt = str(fmt or "csv").lower()
+        if not name or Path(name).name != name:
+            return {"ok": False, "error": "会话名非法"}
+        if fmt not in ("csv", "json", "jsonl", "txt", "bin"):
+            return {"ok": False, "error": "格式必须是 csv/json/jsonl/txt/bin"}
+        if not dest:
+            return {"ok": False, "error": "还没有选择保存文件夹"}
+        dest_path = Path(dest).expanduser()
+        if not dest_path.is_absolute():
+            return {"ok": False, "error": "保存文件夹必须是绝对路径"}
+        with self._download_lock:
+            for job, st in self.exports.items():
+                if st.get("session") == name and st.get("state") == "running":
+                    return {"ok": True, "job": job, "state": "running", "reused": True}
+            job = str(int(time.time() * 1000))
+            self.exports[job] = {
+                "job": job, "session": name, "format": fmt, "state": "running",
+                "done_bytes": 0, "total_bytes": 0, "current": "",
+                "path": str(dest_path / name), "error": "", "started": time.time(),
+            }
+        threading.Thread(target=self._export_session, args=(job, name, fmt, str(dest_path)),
+                         daemon=True).start()
+        return {"ok": True, "job": job, "state": "running"}
+
+    def export_status(self, job: str) -> dict:
+        with self._download_lock:
+            st = self.exports.get(str(job))
+            return dict(st) if st else {"ok": False, "error": "导出任务不存在"}
+
+    @staticmethod
+    def _http_file_url(host: str, session: str, fn: str) -> str:
+        q = urllib.parse.urlencode
+        return f"http://{host}:8899/api/imu-file?" + q({"session": session, "file": fn})
+
+    def _export_session(self, job: str, name: str, fmt: str, dest: str) -> None:
+        base = f"http://{self.jetson}:8899"
+        q = urllib.parse.urlencode
+        outdir = Path(dest) / name
+        try:
+            with urllib.request.urlopen(base + "/api/imu-files?" + q({"session": name}), timeout=15) as resp:
+                listing = json.loads(resp.read().decode("utf-8"))
+            files = listing.get("files") or []
+            bins = [f for f in files if str(f.get("name") or "").lower().endswith(".bin")]
+            if not listing.get("ok") or not bins:
+                raise OSError("Jetson 没有返回该会话的 bin 文件")
+            total = sum(int(f.get("size") or 0) for f in bins)
+            with self._download_lock:
+                self.exports[job].update(total_bytes=total, path=str(outdir))
+            outdir.mkdir(parents=True, exist_ok=True)
+            meta = next((f for f in files if f.get("name") == "meta.json"), None)
+            if meta:
+                with urllib.request.urlopen(
+                        self._http_file_url(self.jetson, name, "meta.json"), timeout=15) as resp:
+                    (outdir / "meta.json").write_bytes(resp.read())
+            done = 0
+            if fmt == "bin":
+                for f in bins:
+                    fn = str(f.get("name") or "")
+                    with urllib.request.urlopen(
+                            self._http_file_url(self.jetson, name, fn), timeout=30) as resp, \
+                            open(outdir / fn, "wb") as fh:
+                        while True:
+                            chunk = resp.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            fh.write(chunk)
+                            done += len(chunk)
+                            with self._download_lock:
+                                self.exports[job].update(done_bytes=done, current=fn)
+            else:
+                ext = {"csv": "csv", "json": "json", "jsonl": "jsonl", "txt": "txt"}[fmt]
+                out_path = outdir / ("imu." + ext)
+                with open(out_path, "w", encoding="utf-8", newline="") as out:
+                    if fmt == "csv":
+                        out.write(IMU_CSV_HEADER)
+                    elif fmt == "json":
+                        out.write("[")
+                    elif fmt == "txt":
+                        out.write("# role\tt_rel_s\tt_rx_ns\tseq\tt_sys_ms\tax\tay\taz\tgx\tgy\tgz\tqw\tqx\tqy\tqz\tstatus\ttemp\n")
+                    first_json = True
+                    for f in bins:
+                        fn = str(f.get("name") or "")
+                        role = fn[:-4] if fn.lower().endswith(".bin") else fn
+                        t0 = None
+                        carry = b""
+                        with urllib.request.urlopen(
+                                self._http_file_url(self.jetson, name, fn), timeout=30) as resp:
+                            while True:
+                                chunk = resp.read(64 * 4096)
+                                if not chunk:
+                                    break
+                                done += len(chunk)
+                                carry += chunk
+                                n = len(carry) // IMU_RECORD.size
+                                for i in range(n):
+                                    (t_rx_ns, seq, t_sys_ms, ax, ay, az, gx, gy, gz,
+                                     qw, qx, qy, qz, status, temp) = IMU_RECORD.unpack_from(
+                                         carry, i * IMU_RECORD.size)
+                                    if t0 is None:
+                                        t0 = t_rx_ns
+                                    t_rel = (t_rx_ns - t0) / 1e9
+                                    if fmt == "csv":
+                                        out.write(f"{role},{t_rel:.9f},{t_rx_ns},{seq},{t_sys_ms},"
+                                                  f"{ax:.9g},{ay:.9g},{az:.9g},{gx:.9g},{gy:.9g},{gz:.9g},"
+                                                  f"{qw:.9g},{qx:.9g},{qy:.9g},{qz:.9g},{status},{temp}\n")
+                                    elif fmt in ("json", "jsonl"):
+                                        item = json.dumps({
+                                            "role": role, "t_rel_s": round(t_rel, 9),
+                                            "t_rx_ns": int(t_rx_ns), "seq": int(seq),
+                                            "t_sys_ms": int(t_sys_ms),
+                                            "acc_g": [ax, ay, az], "gyr_dps": [gx, gy, gz],
+                                            "quat_wxyz": [qw, qx, qy, qz],
+                                            "status": int(status), "temp_c": int(temp),
+                                        }, ensure_ascii=False)
+                                        if fmt == "json":
+                                            out.write(("" if first_json else ",") + item)
+                                            first_json = False
+                                        else:
+                                            out.write(item + "\n")
+                                    else:
+                                        out.write(f"{role}\t{t_rel:.9f}\t{t_rx_ns}\t{seq}\t{t_sys_ms}\t"
+                                                  f"{ax:.9g}\t{ay:.9g}\t{az:.9g}\t{gx:.9g}\t{gy:.9g}\t{gz:.9g}\t"
+                                                  f"{qw:.9g}\t{qx:.9g}\t{qy:.9g}\t{qz:.9g}\t{status}\t{temp}\n")
+                                carry = carry[n * IMU_RECORD.size:]
+                                with self._download_lock:
+                                    self.exports[job].update(done_bytes=done, current=fn)
+                    if fmt == "json":
+                        out.write("]")
+            with self._download_lock:
+                self.exports[job].update(state="completed", current="", done_bytes=done,
+                                         finished=time.time())
+            print(f"[bridge] IMU 导出完成: {outdir} ({fmt})", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            with self._download_lock:
+                self.exports[job].update(state="error", error=str(exc), finished=time.time())
+            print(f"[bridge] IMU 导出失败 {name}: {exc}", flush=True)
+
     def delete_remote_session(self, name: str) -> dict:
         """删除 Jetson ~/imu_data/<name>；真正的路径校验和「录制中拒绝」在 Jetson 端。"""
         if not self.link_up:
@@ -453,6 +625,28 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.split("?")[0] == "/record/export":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            job = (q.get("job") or [""])[0]
+            res = self.hub.export_status(job)
+            body = json.dumps(res, ensure_ascii=False).encode()
+            self.send_response(200 if res.get("ok", True) is not False else 404)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.split("?")[0] == "/record/pick-folder":
+            res = self.hub.pick_folder()
+            body = json.dumps(res, ensure_ascii=False).encode()
+            self.send_response(200 if res.get("ok") else 200)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.split("?")[0] == "/events":
             self._sse()
             return
@@ -470,6 +664,26 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(obj, dict):
                     raise ValueError("body must be object")
                 res = self.hub.start_download(str(obj.get("name") or ""))
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200 if res.get("ok") else 409
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/record/export":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                res = self.hub.start_export(str(obj.get("name") or ""), str(obj.get("format") or "csv"),
+                                            str(obj.get("dest") or ""))
                 body = json.dumps(res, ensure_ascii=False).encode()
                 code = 200 if res.get("ok") else 409
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
