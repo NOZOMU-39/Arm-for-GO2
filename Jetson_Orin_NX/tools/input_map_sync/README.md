@@ -38,6 +38,9 @@ PORT=8899 ARMG02_INPUT_MAP=/home/nvidia/armgo2/input-map.json python3 server.py
 |---|---|---|
 | GET | /api/health | 健康检查，返回保存路径与是否已有配置 |
 | GET | /api/input-map | 取回当前保存的映射 |
+| GET | /api/imu-files?session=<会话名> | 列出 `~/imu_data/<会话名>` 下的文件与大小 |
+| GET | /api/imu-file?session=<会话名>&file=<文件名> | 流式下载一个 IMU 原始文件 |
+| POST | /api/imu-delete | 删除一个已结束的 IMU 会话目录；录制中的会话拒绝 |
 | POST | /api/input-map | 写入映射，校验 schema=armgo2.input-map.v1，原子替换文件 |
 | GET | /api/gamepad-ctl | 读取界面→手柄的控制状态（急停/失能请求） |
 | POST | /api/gamepad-ctl | 写入界面→手柄控制状态；body 例 `{"estop":true}` 或 `{"stopDisable":true}` |

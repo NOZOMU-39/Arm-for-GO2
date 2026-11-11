@@ -438,14 +438,13 @@
         kb.title = x.keep ? "取消保留：配额清理时可以删" : "保留：配额清理不会删这个会话";
         kb.onclick = function (ev) { ev.stopPropagation(); mock.setKeep(x.name, !x.keep); };
         line1.appendChild(kb);
-        var db = U.el("button", "ghost", "路径");
-        db.title = "复制 Jetson 上的会话目录";
-        db.onclick = function (ev) {
-          ev.stopPropagation();
-          var p = "~/imu_data/" + x.name;
-          if (navigator.clipboard) navigator.clipboard.writeText(p).catch(function () {});
-          log.info("真机会话路径：" + p);
-        };
+        var dl = U.el("button", "primary", "下载");
+        dl.title = "选择本机文件夹，把这段会话（base.bin / muzzle.bin / meta.json）保存进去";
+        dl.onclick = function (ev) { ev.stopPropagation(); mock.downloadSession(x.name); };
+        line1.appendChild(dl);
+        var db = U.el("button", "ghost", "删除");
+        db.title = "从 Jetson ~/imu_data 删除这个会话";
+        db.onclick = function (ev) { ev.stopPropagation(); mock.removeSession(x.name); };
         line1.appendChild(db);
         var metaEl = U.el("div", "rec-session-meta", U.fmt(x.sizeMB, 1) + " MB · " + (x.state === "recording" ? "录制中" : (x.state || "已关闭")) + (x.keep ? " · 锁定" : ""));
         row.appendChild(line1); row.appendChild(metaEl);
@@ -1314,14 +1313,16 @@
       var restOut = U.el("div", "hint"); restOut.id = "restCheckResult"; restOut.textContent = "尚未核对";
       var restBtn = U.el("button", "ghost", "核对上电位置");
       restBtn.onclick = function () {
-        if (!confirm("上电位置核对的前提：整臂已人工摆到上电参考位。\n如果当前只是工作姿态，整数圈结果没有意义。\n继续核对？")) return;
-        var rs = mock.checkRest();
-        restOut.innerHTML = "";
-        if (!rs.length) { restOut.textContent = "没有可核对的 V4 上电位置档案"; return; }
-        rs.forEach(function (r) {
-          var line = U.el("div", null, r.text);
-          line.style.color = (!r.ok || r.N !== 0 || r.stale) ? "#fbbf24" : "#8fd18f";
-          restOut.appendChild(line);
+        UI.confirm("核对上电位置", "前提：整臂已人工摆到上电参考位。\n如果当前只是工作姿态，整数圈结果没有意义。", "继续核对").then(function (ok) {
+          if (!ok) return;
+          var rs = mock.checkRest();
+          restOut.innerHTML = "";
+          if (!rs.length) { restOut.textContent = "没有可核对的 V4 上电位置档案"; return; }
+          rs.forEach(function (r) {
+            var line = U.el("div", null, r.text);
+            line.style.color = (!r.ok || r.N !== 0 || r.stale) ? "#fbbf24" : "#8fd18f";
+            restOut.appendChild(line);
+          });
         });
       };
       var br = U.el("div", "btnrow"); br.appendChild(restBtn); card4.appendChild(br);
@@ -1803,6 +1804,37 @@
     if (mask) mask.classList.add("hidden");
   };
 
+  /* 统一的居中确认框。不要再用浏览器 window.confirm：在 Edge 应用窗口里
+     它像网页调试弹窗，和界面本身的安全弹窗不是一套。 */
+  UI.confirm = function (title, message, okLabel, danger) {
+    return new Promise(function (resolve) {
+      var mask = U.$("#confirmModalMask");
+      var t = U.$("#confirmModalTitle"), msg = U.$("#confirmModalMsg");
+      var ok = U.$("#btnConfirmOk"), cancel = U.$("#btnConfirmCancel");
+      if (!mask || !ok || !cancel) { resolve(window.confirm(message)); return; }
+      if (t) t.textContent = title || "确认";
+      if (msg) msg.textContent = message || "";
+      ok.textContent = okLabel || "确定";
+      ok.className = danger === false ? "warn" : "danger";
+      mask.classList.remove("hidden");
+      function close(v) {
+        mask.classList.add("hidden");
+        ok.onclick = null; cancel.onclick = null; mask.onclick = null;
+        document.removeEventListener("keydown", onKey);
+        resolve(!!v);
+      }
+      function onKey(ev) {
+        if (ev.key === "Escape") close(false);
+        else if (ev.key === "Enter") close(true);
+      }
+      ok.onclick = function () { close(true); };
+      cancel.onclick = function () { close(false); };
+      mask.onclick = function (ev) { if (ev.target === mask) close(false); };
+      document.addEventListener("keydown", onKey);
+      setTimeout(function () { cancel.focus(); }, 0);
+    });
+  };
+
   UI.flashStopDisable = function (source) {
     var b = U.$("#btnStopDisable");
     if (!b) return;
@@ -1921,14 +1953,17 @@
     U.$("#btnLimitHome").onclick = function () {
       var mid = UI.limitModalId;
       UI.closeLimitModal();
-      if (!confirm("按末端→基座顺序回默认位置，未设默认位置的电机停止保持。\n确认移动路径上无障碍？")) return;
-      if (APP.limit) APP.limit.recoverDefault();
-      log.warn("限幅恢复：用户选择回默认位置（来源 #" + mid + "）");
+      UI.confirm("回默认位置", "按末端→基座顺序回默认位置，未设默认位置的电机停止保持。\n确认移动路径上无障碍？", "回默认").then(function (ok) {
+        if (!ok) return;
+        if (APP.limit) APP.limit.recoverDefault();
+        log.warn("限幅恢复：用户选择回默认位置（来源 #" + mid + "）");
+      });
     };
     U.$("#btnEnable").onclick = function () {
       if (mock.estop) { log.error("急停保持中：先解除急停，再使能"); return; }
-      if (!confirm("确认整臂周围无人、运动路径无障碍，再给四台发使能（0x88）？")) return;
-      mock.enableAll();
+      UI.confirm("使能四台电机", "确认整臂周围无人、运动路径无障碍，再给四台发使能（0x88）？", "使能", false).then(function (ok) {
+        if (ok) mock.enableAll();
+      });
     };
     U.$("#btnStopDisable").onclick = function () {
       mock.motors.forEach(function (m) { mock.disable(m.id); });
