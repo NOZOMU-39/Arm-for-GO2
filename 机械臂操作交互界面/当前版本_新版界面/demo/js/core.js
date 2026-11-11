@@ -1105,6 +1105,38 @@ window.APP = window.APP || {};
       log.ok("已设为整机默认位置（一组关节角，" + this.motors.length + " 个）：" + snap.date);
       bus.emit("motors-changed");
       bus.emit("pose-changed");
+      return this.pushDefaultPose();
+    },
+    /* 把整机默认位置同步到控制器档案（每台 defaultPosDeg）。
+       为什么必须同步：手柄接在 Jetson 上、脱离界面运行，它双击 Y 只能发「回默认位置」的语义命令，
+       目标角由控制器档案决定；界面本地快照不下发，两条路径就会各回各的姿态（2026-11-12 用户报）。
+       只写档案、不发运动；失败逐台记日志，界面本地快照仍然有效。 */
+    pushDefaultPose: function () {
+      var self = this;
+      if (!APP.real || !APP.real.active || !APP.real.link) {
+        log.info("默认位置只记在本机（真机未连接）：手柄回默认仍用控制器档案里的旧姿态");
+        return Promise.resolve();
+      }
+      var snap = (store.cfg.poses || {}).def;
+      var chain = Promise.resolve(), okN = 0, failN = 0;
+      this.motors.forEach(function (m) {
+        var v = snap && snap.angles ? snap.angles[m.id] : null;
+        if (v == null) v = m.defaultPosDeg;
+        if (v == null || !isFinite(Number(v))) return;
+        chain = chain.then(function () {
+          var e = registryEntry(m, true);
+          e.default_pos_deg = round2(Number(v));
+          return APP.real.pushRegistry(e).then(function () { okN++; })
+            .catch(function (err) {
+              failN++;
+              log.error("默认位置同步到控制器失败：#" + m.id + " " + m.name + "：" + err.message);
+            });
+        });
+      });
+      return chain.then(function () {
+        if (okN) log.ok("默认位置已同步到控制器：" + okN + " 台（手柄脱离界面也回同一姿态）");
+        if (failN) log.warn("默认位置同步：成功 " + okN + " 台、失败 " + failN + " 台");
+      });
     },
     /* 按电机编号从后往前依次回默认位置（每台间隔 stepMs，前一台到不了位不影响后一台） */
     goDefaultAllSeq: function (stepMs, force) {
@@ -1798,6 +1830,13 @@ window.APP = window.APP || {};
       return "";
     },
 
+    /* 反馈速度报警线（命令上限 + 余量），命令侧仍用 limMaxSpd 硬拦。
+       余量 60%/最低 10：真机实测命令 50°/s 时反馈峰值 62~66°/s（驱动器加减速超调
+       约 1.3 倍），贴上限比较会让每次按上限运动都自己触发停止。 */
+    spdTrip: function (lim) {
+      return Math.abs(lim) + Math.max(10, Math.abs(lim) * 0.6);
+    },
+
     /* 运行中监控：越限先停再报警；回差 2° 解锁 */
     monitor: function (m) {
       if (!m || !m.online || this.bypass || m.disabled) return;
@@ -1815,7 +1854,11 @@ window.APP = window.APP || {};
         else if (!over && back && st.ang) { st.ang = false; cleared = true; }
       }
       if (limSpd !== null && typeof spd === "number" && isFinite(spd)) {
-        var overS = Math.abs(spd) > limSpd;
+        /* 反馈报警线 = 上限 + max(5, 20%)：limMaxSpd 同时是命令上限和报警线，
+           按上限运动时采样噪声/加减速尖峰必然偶尔越线，旧实现一比就自动停，
+           表现为「回默认位置偶发失效」「推到上限附近自己停」（2026-11-12 真机）。
+           命令侧仍是硬上限，见 block/blockJog。 */
+        var overS = Math.abs(spd) > this.spdTrip(limSpd);
         if (overS && !st.spd) { st.spd = true; if (!first) first = "速度"; }
         else if (!overS && st.spd) { st.spd = false; cleared = true; }
       }
