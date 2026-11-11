@@ -1,7 +1,7 @@
 # Jetson 侧手柄执行程序
 
 接收器插在 Jetson 上时，浏览器（Windows）的 Gamepad API 看不到设备，所以必须由这个程序直接读
-`/dev/input/js0`，再把动作发成 ROS 2 `/arm/joint_cmd`。它不碰 CAN、不碰串口；限幅、在线、急停、
+`/dev/input/js0`，再把动作发成 ROS 2 `/arm/remote_cmd`（外部映射低频通道）。它不碰 CAN、不碰串口；限幅、在线、急停、
 350 ms 速度看门狗仍由 `arm_controller` 负责。
 
 ## 跑之前

@@ -5,7 +5,7 @@
 用途（2026-11-11 用户要求）：把“手柄原始按键/轴 → gamepad_node 解码动作 →
 JointCmd → controller 结果 → 电机状态变化”按同一时间轴写成 JSONL，用于判断
 双击回默认、失能、点动停止、加速倍率、方向键映射和电机一顿一顿的真实原因。
-本程序不写 /arm/joint_cmd，不碰 CAN；只读日志。
+本程序不写 /arm/remote_cmd，不碰 CAN；只读日志。
 
 运行：
   source /opt/ros/humble/setup.bash
@@ -58,7 +58,7 @@ class HandMotorLog(Node):
         self.started = time.monotonic()
         self.last_summary = 0.0
         q = _qos()
-        self.create_subscription(JointCmd, "/arm/joint_cmd", self._on_cmd, q)
+        self.create_subscription(JointCmd, "/arm/remote_cmd", self._on_cmd, q)
         self.create_subscription(MotorState, "/arm/motor_states", self._on_motor, q)
         self.create_subscription(String, "/arm/cmd_result", self._on_result, q)
         self.create_subscription(String, "/arm/gamepad_event", self._on_pad_event, q)

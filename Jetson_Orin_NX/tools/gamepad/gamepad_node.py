@@ -5,7 +5,7 @@
 接收器；接收器插在 Jetson 上时，浏览器根本看不到设备，必须由本程序直接读 /dev/input/js0。
 
 边界：
-- 只发 /arm/joint_cmd，不直接碰 CAN、不碰串口；限幅/在线/急停/看门狗仍由 arm_controller 负责。
+- 只发 /arm/remote_cmd（外部映射低频通道），不直接碰 CAN、不碰串口；限幅/在线/急停/看门狗仍由 arm_controller 负责。
 - 映射用交互界面同步到 ~/.config/armgo2/input-map.json 的同一份 JSON；
   文件不在时用内置默认映射（Xbox 360 布局），保证换机/没开界面也能先动。
 - 急停是本地锁存：触发后挡住点动，再触发一次解除；触发瞬间给所有在线电机发 stop-hold。
@@ -179,14 +179,15 @@ class GamepadNode(Node):
         self.ctl_request_id = ""
         self.reload_at = time.monotonic()
         qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
-        self.pub = self.create_publisher(JointCmd, "/arm/joint_cmd", qos)
+        # 外部映射设备只走低频遥控通道；controller 负责排队/限幅/急停安全链。
+        self.pub = self.create_publisher(JointCmd, "/arm/remote_cmd", qos)
         self.pub_event = self.create_publisher(String, "/arm/gamepad_event", qos)
         self.pub_raw = self.create_publisher(String, "/arm/gamepad_raw", qos)
         self.create_subscription(MotorState, "/arm/motor_states", self._on_state, qos)
         self.create_subscription(String, "/arm/cmd_result", self._on_cmd_result, qos)
         self.create_timer(0.02, self._tick)
         self._read_ctl(force=True)
-        print("[ok] gamepad_node 已启动：topic=/arm/joint_cmd，映射=%s" % STORE, flush=True)
+        print("[ok] gamepad_node 已启动：topic=/arm/remote_cmd，映射=%s" % STORE, flush=True)
 
     def _mtime(self):
         try:

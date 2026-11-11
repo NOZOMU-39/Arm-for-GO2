@@ -12,6 +12,7 @@
 | `arm_controller/limit.py` | 限幅判定纯函数（发送前拦截 / 运行中监控，越限锁只放反向） |
 | `arm_controller/state.py` | 单台电机运行时状态（回复帧 → 角度/速度/在线更新，只 9C/92 驱动角度） |
 | `arm_controller/supervisor.py` | 臂级状态机（全失联 2s → 整臂锁；SafetyReset 校验） |
+| `arm_controller/remote_gate.py` | 外部映射遥控隔离门：安全类直通、运动类每台最新一条低频排队（20Hz 槽、250ms 过期）；`/arm/joint_cmd` 保持算法/高优先级 |
 | `arm_controller/controller_node.py` | ROS2 主节点（轮询线程/7 个服务/状态发布/`/arm/cmd_result` 命令最终结果含 `seq`，接线都在这里） |
 | `config/registry.json` | 档案种子（部署时 scp 到 ~/ROS2/arm_ws/config/registry.json 为权威副本） |
 | `tools/rest_calib.py` | 上电位置校正工具（Jetson 直跑：dry-run 判圈 / `--apply` E4 直设落盘 / `--mark-rest` 显式重标；自动备份） |

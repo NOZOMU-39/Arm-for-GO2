@@ -9,7 +9,7 @@ python3 hand_motor_log.py --out /tmp/claude/armgo2/hand_motor.jsonl
 ```
 
 记录内容：`/dev/input/js0` 原始按键/轴、`/arm/gamepad_event` 解码动作、
-`/arm/joint_cmd`、`/arm/cmd_result`、`/arm/motor_states`、`/arm/status`。
+`/arm/remote_cmd`、`/arm/cmd_result`、`/arm/motor_states`、`/arm/status`。
 所有行共用 `t_mono`，可以直接看“按了什么→发了什么→电机怎么变”。
 
 停止后生成摘要：

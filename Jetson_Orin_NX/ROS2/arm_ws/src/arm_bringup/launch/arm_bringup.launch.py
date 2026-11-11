@@ -89,7 +89,7 @@ def generate_launch_description():
         DeclareLaunchArgument("read_only", default_value="true",
                               description="true=只发查询, 不发 0x81, 拒绝 JointCmd; false=允许语义控制"),
         DeclareLaunchArgument("allow_joint_cmd", default_value="false",
-                              description="true=tcp_gateway 接受 0x07 语义关节指令并转 /arm/joint_cmd"),
+                              description="true=tcp_gateway 接受 0x07 语义关节指令并转 /arm/remote_cmd"),
         DeclareLaunchArgument("backend", default_value="chardev",
                               description="can_bridge 后端: chardev(PCAN字符设备, 当前默认) 或 socketcan(netdev)"),
         DeclareLaunchArgument("chardev_dev", default_value="/dev/pcanusb32",

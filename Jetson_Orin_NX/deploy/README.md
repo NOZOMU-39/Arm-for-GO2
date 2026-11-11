@@ -10,7 +10,7 @@
 | `jetson-performance.service` | `/etc/systemd/system/` | 在 `nvpmodel.service` 之后、IMU/臂栈之前把 CPU governor 设成 `performance`；oneshot |
 | `imu-daemon.service` | `/etc/systemd/system/` | 双路 IMU 1000 Hz 常驻采集（串口唯一主人），崩溃自动拉起 |
 | `imu-ros.service` | `/etc/systemd/system/` | `/imu/<role>/data_raw` 1000 Hz + `/imu/<role>/status` 5 Hz |
-| `gamepad.service` | `/etc/systemd/system/` | Jetson 手柄读 `/dev/input/js0` → `/arm/joint_cmd`；只 `After=arm-telemetry`，**不要加 `Wants`**（否则手动 motion 栈运行时启动手柄会把只读栈一起拉起，抢 pcan/8888） |
+| `gamepad.service` | `/etc/systemd/system/` | Jetson 手柄读 `/dev/input/js0` → `/arm/remote_cmd`；只 `After=arm-telemetry`，**不要加 `Wants`**（否则手动 motion 栈运行时启动手柄会把只读栈一起拉起，抢 pcan/8888） |
 | `input-map-sync.service` | `/etc/systemd/system/` | 界面映射推送到 8899，落盘 `~/.config/armgo2/input-map.json`；独立于臂栈 |
 | `arm-stack.service` | `/etc/systemd/system/` | **旧界面主模式（can0/netdev）**；2026-11-11 起 `disable`，chardev 下等不到 can0，不要与 `arm-telemetry` 同时开 |
 | `arm-ip.sh` | `/usr/local/bin/arm-ip` | 查 Jetson 当前 IP + 控制栈状态（野外填界面 IP 用） |
