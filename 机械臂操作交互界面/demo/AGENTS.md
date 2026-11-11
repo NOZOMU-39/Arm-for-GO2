@@ -140,7 +140,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **状态链**：gateway 每秒读 `status`、每 5 秒读 `sessions`，广播 `type="record"`（recording/tag/dir/usage_bytes/quota_gb/sessions）；bridge 缓存并在新 SSE 订阅时补一帧；界面 `mock.applyRealRecord` 更新会话列表。
 - **语义**：daemon 始终写两路 IMU 的 1000 Hz 原始流，界面「录制通道」勾选只作标记，不裁剪数据；会话字段来自 `quota_mod.list_sessions`：name/path/size/created/keep/state/frames。
 - **界面**：真机模式「开始录制/停止录制」调真实 daemon；会话行显示名称、大小、closed/recording、锁定状态；「保留/取消」走 `keep`；「下载」直接弹 Windows 原生 `SaveFileDialog`（`/record/save-dialog`），一次选文件夹、文件名、保存类型：CSV/JSON/JSONL/TXT/BIN（zip，内含 base.bin/muzzle.bin/meta.json）。保存路径从对话框原样返回，`real_bridge` 直接写这个文件；文本格式旁写 `<文件名>.meta.json`。`showDirectoryPicker`/自绘导出框已弃用。「删除」调 `POST /api/imu-delete`，只删 `~/imu_data` 单层目录、录制中拒绝，界面先确认。
-- **实测**：用户在界面实际开始/停止录制约 5 秒，Jetson 生成 `20261111T011238Z_rec_091238`（340282 B、5272 帧、closed），证明 0x09→daemon 链路可用。之后 `~/imu_data` 触发过配额清理，会话从 14 个降到 11 个（`swap30`、`mount2`、`rec_091238` 已不在列表）；要保留的数据先「保留」或先下载。
+- **实测**：用户在界面实际开始/停止录制约 5 秒，Jetson 生成 `20261111T011238Z_rec_091238`（340282 B、5272 帧、closed），证明 0x09→daemon 链路可用。`~/imu_data` 会话数量从 14 降到 7 是**用户自己删测试会话**，不是配额自动清理；不要再把这件事写成 quota 自动删。要保留的数据仍建议先「保留」或先下载。
 - **导出/删除**：3.8 MB 会话 `20261107T050504Z_portfix30` 已导出 CSV（`imu.csv`，11.3 MB）和 JSON（`imu.json`，23.5 MB，首尾 `[`/`]` 正确）到 `D:\CodexCache\ArmGO2_imu_test\...`，转换按 64 B `imu-record-v1` 逐条解包；临时会话 `__delete_test__` 经 `POST /record/delete` → Jetson `/api/imu-delete` 删除成功。删除只接受 `~/imu_data` 单层目录，`meta.json.state=="recording"` 时返回 409，界面另有不可恢复确认。
 
 ## 6. 安全与操作纪律
