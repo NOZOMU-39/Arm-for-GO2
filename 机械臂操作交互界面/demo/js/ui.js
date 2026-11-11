@@ -1896,6 +1896,11 @@
       if (APP.limit) APP.limit.recoverDefault();
       log.warn("限幅恢复：用户选择回默认位置（来源 #" + mid + "）");
     };
+    U.$("#btnEnable").onclick = function () {
+      if (mock.estop) { log.error("急停保持中：先解除急停，再使能"); return; }
+      if (!confirm("确认整臂周围无人、运动路径无障碍，再给四台发使能（0x88）？")) return;
+      mock.enableAll();
+    };
     U.$("#btnStopDisable").onclick = function () {
       mock.motors.forEach(function (m) { mock.disable(m.id); });
       if (APP.real && APP.real.gamepadCtl) APP.real.gamepadCtl({ stopDisable: true });

@@ -68,6 +68,7 @@
 - 启动：`ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true ...`；默认 `read_only=true`、`allow_joint_cmd=false`，即仍只读。
 - Windows 桥 `real_bridge.py` 默认只读；只有 `--allow-commands` 才接受 `POST /cmd`。网关回 `0x08 CMD_ACK`（只表示已转 `/arm/joint_cmd`，不代表已执行）。已实测 stop-hold 通路与 ACK；9999° 越限被 controller 拦截。
 - P6.3：`/arm/cmd_result`（`std_msgs/String` JSON `motor_id/kind/ok/reason`）随遥测回界面，区分“网关 ACK”与“controller 最终放行/拒绝”；实测 read_only 下 `ok:false reason=read_only=true`。
+- **kind=7 ENABLE（2026-11-11 源码，未部署/未真机）**：`JointCmd.kind=7` → controller `0x88`（V2.4 使能，手册无回复，速度清零）；controller LOCKED 仍允许 kind=7；`real_bridge` 放行 1..7；demo 顶部「使能」按钮。失能后 UI 用 `Motor.disabled` 拦截运动，必须在界面先使能。
 - **2026-11-11 00:48 首次真实小运动通过**：#4 手腕Pitch `-6.67° → -3.66°`（3.01°，5°/s），再回 `-6.67°`，最后 stop-hold；全程 ACK `ok:true`、controller 放行、遥测 deg 与目标一致、err=0。**副作用坑**：0x07 短连接也会被网关当普通 TCP 客户端收到 CAN 推送帧，桥原实现读到第一帧不是 0x08 就报“ACK 类型异常”；已改为循环跳过非 0x08 帧直到 ACK。
 - **命令序号与超时（2026-11-11）**：`JointCmd` 增 `uint32 seq`；桥每条命令自增序号，网关 ACK 与 `/arm/cmd_result` 原样带回，桥校验 ACK 序号；桥在 `link_up=false` 或最近 2 s 无遥测时直接拒绝命令。实测 ACK `seq:1`、结果 `seq:1`。
 - **按住点动（2026-11-11，真机首测后修正）**：旧 `index.html` 的点动是 **0xA2 速度模式**（每 100 ms 重发速度，松手 0x81）；新 demo 首版误用 0.5° 相对位置增量，真机“一帧一帧”。已改回同语义：`JointCmd.kind=6`（JOG_SPEED，`spd_dps` 带符号），controller 发 `0xA2`（V3 直接速度，V4/V43/V44 力矩上限 50%），demo 每 100 ms 发一次 ±spd，松手/失焦发 kind=3。限幅用注册表 limMaxSpd 与软限位，越限拒发。
