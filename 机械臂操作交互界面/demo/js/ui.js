@@ -1378,18 +1378,22 @@
     function set(id, v) { var n = document.getElementById(id); if (n) n.textContent = v; }
     var m = (typeof UI.sel === "number") ? mock.find(UI.sel) : null;
     if (m) {
-      set("live_angle", U.fmt(m.angle(), 2) + "°");
-      set("live_online", m.online ? "在线" : "离线");
-      set("live_raw", U.fmt(m.raw, 2) + "°");
-      set("live_cur", U.fmt(m.realCur != null ? m.realCur : m.current, 2) + " A");
-      set("live_temp", U.fmt(m.temp, 1) + " ℃");
+      /* 真机模式没有遥测时，不能把 Motor 默认的 0 当作真实角度显示。
+         超过 2 s 无新帧统一显示“—”，避免用户误以为实机真的在 0°。 */
+      var realMode = (store.cfg.mode === "real") && APP.real && APP.real.active;
+      var fresh = !realMode || (APP.real.lastTelemetryMs && (Date.now() - APP.real.lastTelemetryMs) < 2000);
+      set("live_angle", fresh ? (U.fmt(m.angle(), 2) + "°") : "—");
+      set("live_online", fresh ? (m.online ? "在线" : "离线") : "未连接");
+      set("live_raw", fresh ? (U.fmt(m.raw, 2) + "°") : "—");
+      set("live_cur", fresh ? (U.fmt(m.realCur != null ? m.realCur : m.current, 2) + " A") : "—");
+      set("live_temp", fresh ? (U.fmt(m.temp, 1) + " ℃") : "—");
       set("live_lim", (m.limMinDeg == null ? "—" : m.limMinDeg) + " ~ " + (m.limMaxDeg == null ? "—" : m.limMaxDeg) + "°");
-      var alarmText = m.alarm || "";
-      if (m.realErr) alarmText += (alarmText ? "；" : "") + "驱动器告警 0x" + Number(m.realErr).toString(16).toUpperCase().padStart(4, "0");
-      set("live_alarm", alarmText || "无");
+      var alarmText = fresh ? (m.alarm || "") : "";
+      if (fresh && m.realErr) alarmText += (alarmText ? "；" : "") + "驱动器告警 0x" + Number(m.realErr).toString(16).toUpperCase().padStart(4, "0");
+      set("live_alarm", fresh ? (alarmText || "无") : "—");
       set("live_rest", m.restDeg == null ? "未标定" : U.fmt(m.restDeg, 2) + "°（" + (m.restDegDate || "") + "）");
       set("live_def", m.defaultPosDeg == null ? "—" : U.fmt(m.defaultPosDeg, 2) + "°");
-      set("cal_now", U.fmt(m.angle(), 2) + "°");
+      set("cal_now", fresh ? (U.fmt(m.angle(), 2) + "°") : "—");
       var ps = mock.poses();
       set("live_rest_snap", mock.poseText(ps.rest));
       set("live_def_snap", mock.poseText(ps.def));
