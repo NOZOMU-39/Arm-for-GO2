@@ -811,10 +811,10 @@ window.APP = window.APP || {};
       if (patch.proto && patch.proto !== oldProto) { m.raw = m.out2rot(patch.E4 != null ? patch.E4 : 0); }
       log.ok("电机设置已更新：#" + m.id + " " + m.name + "（" + m.proto + "，减速比 " + m.gear + "，方向 " + m.dir + "）");
       persistMotors();
-      this.pushMotorConfig(m, oldId);
+      this.pushMotorConfig(m, oldId, true);   /* 设置页只同步名称/协议/减速比/方向，不覆盖已标定字段 */
       bus.emit("motors-changed");
     },
-    pushMotorConfig: function (m, oldId) {
+    pushMotorConfig: function (m, oldId, metaOnly) {
       /* 档案是配置，不发运动；真机链路断开时只留本地，不冒充已同步。 */
       if (!m || !APP.real || !APP.real.active || !APP.real.link) return;
       var self = this;
@@ -824,7 +824,7 @@ window.APP = window.APP || {};
           log.error("旧电机档案删除失败：#" + oldId + "：" + e.message);
         });
       }
-      chain.then(function () { return APP.real.pushRegistry(registryEntry(m)); })
+      chain.then(function () { return APP.real.pushRegistry(registryEntry(m, metaOnly)); })
         .then(function () { log.info("控制器档案已更新：#" + m.id); })
         .catch(function (e) { log.error("控制器档案同步失败：#" + m.id + "：" + e.message); });
     },
@@ -1132,7 +1132,7 @@ window.APP = window.APP || {};
      事件: {type:"motor",id,t,online,deg,vel,cur,src,err} / {type:"status",mode,...} / {type:"link",up} */
   /* 控制器档案条目：字段名与 arm_interfaces/msg/RegistryEntry.msg 一一对应。
      null 在网关上转成 NaN，表示“未设/未标定”。 */
-  function registryEntry(m) {
+  function registryEntry(m, metaOnly) {
     function n(v) { return (v == null || v === "") ? null : round2(v); }
     return {
       id: Number(m.id),
@@ -1140,18 +1140,19 @@ window.APP = window.APP || {};
       proto: String(m.proto || "V44"),
       gear: Math.max(1, Number(m.gear) || 1),
       dir: Number(m.dir) === -1 ? -1 : 1,
-      e0_deg: n(m.E0),
-      e0_date: String(m.E0Date || ""),
-      e4_deg: n(m.E4),
-      lim_min_deg: n(m.limMinDeg),
-      lim_max_deg: n(m.limMaxDeg),
-      lim_max_spd: n(m.limMaxSpd),
-      lim_max_iq: n(m.limMaxIq),
-      default_pos_deg: n(m.defaultPosDeg),
+      /* metaOnly：不传空值以外的标定字段，控制器保留已有值（设置页不覆盖标定）。 */
+      e0_deg: metaOnly ? null : n(m.E0),
+      e0_date: metaOnly ? "" : String(m.E0Date || ""),
+      e4_deg: metaOnly ? null : n(m.E4),
+      lim_min_deg: metaOnly ? null : n(m.limMinDeg),
+      lim_max_deg: metaOnly ? null : n(m.limMaxDeg),
+      lim_max_spd: metaOnly ? null : n(m.limMaxSpd),
+      lim_max_iq: metaOnly ? null : n(m.limMaxIq),
+      default_pos_deg: metaOnly ? null : n(m.defaultPosDeg),
       note: String(m.note || ""),
-      rest_deg: n(m.restDeg),
-      rest_deg_date: String(m.restDegDate || ""),
-      turn_deg: n(m.turnDeg)
+      rest_deg: metaOnly ? null : n(m.restDeg),
+      rest_deg_date: metaOnly ? "" : String(m.restDegDate || ""),
+      turn_deg: metaOnly ? null : n(m.turnDeg)
     };
   }
 
