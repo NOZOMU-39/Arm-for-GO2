@@ -635,7 +635,7 @@ class ArmControllerNode(Node):
             "gear": e.gear, "dir": int(e.dir),
             "E0": None if e.e0_deg != e.e0_deg else float(e.e0_deg),
             "E0Date": e.e0_date or None,
-            "E4": 0.0 if e.e4_deg != e.e4_deg else float(e.e4_deg),
+            "E4": None if e.e4_deg != e.e4_deg else float(e.e4_deg),
             "limMinDeg": None if e.lim_min_deg != e.lim_min_deg else float(e.lim_min_deg),
             "limMaxDeg": None if e.lim_max_deg != e.lim_max_deg else float(e.lim_max_deg),
             "limMaxSpd": None if e.lim_max_spd != e.lim_max_spd else float(e.lim_max_spd),
@@ -680,11 +680,13 @@ class ArmControllerNode(Node):
             entry = self._entry_to_dict(request.entry)
             old = self.store.get(entry["id"])
             if old is not None:
-                # 旧客户端不带 rest/turn/note 字段时不清空已有档案。
-                for k in ("restDeg", "turnDeg"):
+                # 空值表示“本次不改这一项”：设置页只更新名称/协议/减速比/方向时，
+                # 不得用界面缓存里的旧 E0/E4/限位/默认位置覆盖控制器已标定的值。
+                for k in ("E0", "E4", "limMinDeg", "limMaxDeg", "limMaxSpd",
+                          "limMaxIq", "defaultPosDeg", "restDeg", "turnDeg"):
                     if entry.get(k) is None and old.get(k) is not None:
                         entry[k] = old[k]
-                for k in ("restDegDate", "note"):
+                for k in ("E0Date", "restDegDate", "note"):
                     if not entry.get(k) and old.get(k):
                         entry[k] = old[k]
             m = self.store.upsert(entry)
