@@ -63,7 +63,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 | 电机列表、状态、设置、安全限位、标定、原始页 | 界面完成；真机已过 stop/失能/#4 小运动，#1/#2/#3 各 1° 小点动也通过 |
 | 连接、电机遥测 | 完成：0x06→SSE→界面 |
 | 速率与预算 | 完成：真机/虚拟分组，显示与界面间隔用 ms（最少 50），数据年龄；真机顶栏不再显示 24 帧/秒 |
-| 曲线 | 电机位置/速度/电流真机，电机状态回传 30 Hz（`STATE_HZ=30`）；IMU 姿态/角速度真机（20 Hz 显示，设备仍 1000 Hz）；真机/虚拟统一按界面刷新节拍采样，所有已选通道长度对齐、同一时间轴 |
+| 曲线 | 电机位置/速度/电流真机，电机状态回传 30 Hz（`STATE_HZ=30`）；IMU 姿态/角速度真机（20 Hz 显示，设备仍 1000 Hz）；每个图表一条时间戳 `item.t`，所有已选通道按下标对齐；中途勾选的通道用 NaN 补齐左侧，只在右端开始、随时间左移 |
 | 三维、场景树、关节/连杆/传感器编辑器 | 完成代理几何与 FK；SLDPRT 未导入，STL 只在内存 |
 | 输入映射 | 界面完成，键鼠可用；输入映射同步服务已常驻；Jetson 手柄已实测（切换/日志/#4 点动），Windows 手柄待测 |
 | IMU 面板 | 完成：真机姿态/角速度/加计/温度/质量位/UUID；掉线或 >2 s 无新样本显示「—」 |
@@ -149,7 +149,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - `demo/README.md` 顶部已同步为“电机与 IMU 接真机、桌面启动器与 exe 打包完成、真机 IMU 录制未完成”；不要再按旧版本“全部虚拟”理解 demo。
 - `imu_ctl` 不在 PATH；用 `ros2 run imu_hi12s2 imu_ctl ...` 或 install 全路径。
 - 旧结论「0x06 遥测没有 IMU」已作废：2026-11-11 起 gateway 会发 `type="imu"`（50 Hz 抽帧）。
-- 界面显示降频按**样本时间戳分桶**，不按网络到达时刻；SSE 会突发（实测 3 s 内 151 条/路、间隔 0–91 ms），按到达时刻抽帧会把 20 Hz 打成 13 Hz。曲线不要按电机/IMU 事件各自往通道塞点：各通道数组长度不齐，新勾选的通道会从自己的起点插进来，横轴对不上；现在真机/虚拟统一由 `ui-tick` 调 `chartPush`，所有已选通道同一拍写入。
+- 界面显示降频按**样本时间戳分桶**，不按网络到达时刻；SSE 会突发（实测 3 s 内 151 条/路、间隔 0–91 ms），按到达时刻抽帧会把 20 Hz 打成 13 Hz。曲线不要按电机/IMU 事件各自往通道塞点：各通道数组长度不齐，新勾选的通道会从自己的起点插进来，横轴对不上；现在真机/虚拟统一由 `ui-tick` 调 `chartPush`，每个图表只维护一条 `item.t`，所有已选通道按下标对齐，中途勾选的通道先用 NaN 补齐左侧、只在右端开始。
 - `~/imu_data` 已 2093 MB / 2 GB；再 `record start` 会触发配额清理，验收用 dump。
 - `imu-daemon.service` 的 ExecStartPre 会在启动前把两 policy 切 `performance`；如果手工绕过服务起 daemon，仍要自己检查 governor（schedutil 下 1 kHz 可能掉到 937 fps）。systemd 的 PATH 不含 workspace install 的 lib 目录，服务里必须用绝对路径 `/home/nvidia/ROS2/arm_ws/install/imu_hi12s2/lib/imu_hi12s2/imu_daemon`。
 - IMU ROS 节点开机竞态：subscribe 应答（第一行 JSON）和二进制流可能同包到达；旧 `endswith(b"\n")` 写法会卡死，现在按第一个换行切并保留 rest，`imu-ros.service` 启动前也等 daemon socket。若开机后 `/imu/*` 话题无发布者，先看 `journalctl -u imu-ros` 是否停在「连不上 daemon」或 `while not head...`。

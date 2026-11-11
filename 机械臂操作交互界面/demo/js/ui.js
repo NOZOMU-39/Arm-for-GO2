@@ -1419,27 +1419,31 @@
   }
 
   function makeChart(unit) {
-    var item = { id: ++chartSeq, unit: unit || "mpos", sel: {}, buf: {}, max: 900, canvas: null, ctx: null };
+    var item = { id: ++chartSeq, unit: unit || "mpos", sel: {}, buf: {}, t: [], max: 900, canvas: null, ctx: null };
     chartChannels(item).slice(0, 4).forEach(function (ch) { item.sel[ch.id] = true; });
     return item;
   }
 
   function chartPush(item) {
     if (item.paused) return;
-    /* 真机与虚拟统一按「界面刷新节拍」采样：所有已选通道同一拍写入，
-       数组长度始终对齐，横轴才真正是同一个时间轴。真机事件只更新电机/IMU
-       当前值，不再单独往某个通道塞点，否则新勾选的通道会从自己的起点插进来。 */
+    /* 每个图表只有一条时间轴 item.t，所有已选通道按同一下标对齐。
+       中途勾选的通道用 NaN 补齐它勾选之前的时刻，只在右端开始画；
+       这样新曲线不会被当成从左边老时刻开始。 */
+    item.t = item.t || [];
+    item.t.push(Date.now() / 1000);
+    if (item.t.length > item.max) item.t.shift();
     chartChannels(item).forEach(function (ch) {
       if (!item.sel[ch.id]) return;
       var b = item.buf[ch.id] = item.buf[ch.id] || [];
+      while (b.length < item.t.length - 1) b.push(NaN);
       b.push(ch.get());
       if (b.length > item.max) b.shift();
     });
   }
 
   function chartWindow(item) {
-    var len = 0;
-    Object.keys(item.buf).forEach(function (k) { len = Math.max(len, item.buf[k].length); });
+    var len = item.t ? item.t.length : 0;
+    Object.keys(item.buf).forEach(function (k) { if (!item.t || !item.t.length) len = Math.max(len, item.buf[k].length); });
     if (!len) return { len: 0, start: 0, end: 0, n: 0 };
     var n = Math.max(10, Math.round(len * (item.zoom || 1)));
     if (n > len) n = len;
@@ -1464,6 +1468,7 @@
     keys.forEach(function (k) {
       var d = item.buf[k];
       for (var i = win.start; i <= win.end && i < d.length; i++) {
+        if (!isFinite(d[i])) continue;
         if (d[i] < min) min = d[i];
         if (d[i] > max) max = d[i];
       }
@@ -1481,13 +1486,19 @@
     }
     var hz = 1000 / Math.max(50, Number(store.cfg.rates.uiPushMs) || 50);
     var count = win.n || 1;
+    var t0 = (item.t && item.t[win.start] != null) ? item.t[win.start] : 0;
+    var t1 = (item.t && item.t[win.end] != null) ? item.t[win.end] : 0;
+    var useT = !!(item.t && t1 > t0);
+    var spanT = useT ? (t1 - t0) : 0;
     c.textAlign = "center";
     for (var tx = 0; tx <= 4; tx++) {
-      var xx = pad.l + iw * tx / 4;
+      var tt = useT ? (t0 + spanT * tx / 4) : 0;
+      var xx = useT ? (pad.l + iw * tx / 4) : (pad.l + iw * tx / 4);
       c.strokeStyle = "#1b232c";
       c.beginPath(); c.moveTo(xx, pad.t); c.lineTo(xx, pad.t + ih); c.stroke();
-      var idx = win.start + Math.round((count - 1) * tx / 4);
-      var sec = (idx - (win.len - 1)) / hz;
+      var sec;
+      if (useT) sec = tt - t1;
+      else { var idx = win.start + Math.round((count - 1) * tx / 4); sec = (idx - (win.len - 1)) / hz; }
       c.fillStyle = "#8b98a8";
       c.fillText((Math.abs(sec) < 0.05 ? "0.0" : U.fmt(sec, 1)) + "s", xx, pad.t + ih + 13);
     }
@@ -1500,10 +1511,13 @@
       c.strokeStyle = CHART_COLORS[i % CHART_COLORS.length];
       c.lineWidth = 1.3;
       c.beginPath();
+      var began = false;
       for (var j = win.start; j <= win.end && j < d.length; j++) {
-        var x = pad.l + iw * (j - win.start) / (count - 1);
+        if (!isFinite(d[j])) { began = false; continue; }
+        var x = useT ? (pad.l + iw * (item.t[j] - t0) / spanT)
+                     : (pad.l + iw * (j - win.start) / (count - 1));
         var yy = pad.t + ih * (1 - (d[j] - min) / (max - min));
-        if (j === win.start) c.moveTo(x, yy); else c.lineTo(x, yy);
+        if (!began) { c.moveTo(x, yy); began = true; } else c.lineTo(x, yy);
       }
       c.stroke();
     });
