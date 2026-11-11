@@ -34,6 +34,7 @@ from arm_protocol import parse as arm_parse
 from arm_protocol.bytes_ops import pad8
 
 from .commands import plan_command
+from .enable_guard import DisableTracker, command_allowed
 from .registry import RegistryStore, load_list
 from .state import MotorView, SRC_92, SRC_9C, SRC_NONE, update_from_parse
 from .supervisor import MODE_LOCKED
@@ -150,6 +151,11 @@ class ArmControllerNode(Node):
         self._last_pub_ts = {}
         self._jog_until = {}          # mid -> (deadline, seq)：速度点动看门狗
         self._last_motion = {}        # mid -> monotonic：最近一次运动命令时刻；限幅只在 2s 内才补 0x81
+        # 使能闩锁: mid -> True/False; 缺省=未知(冷启动放行)。kind=4 后 False, kind=7 后 True。
+        # 失能后拒绝 0x81/0xA2 等运动帧, 直到显式使能(2026-11-11 主动力事故补丁)。
+        self._armed = {}
+        self._disables = DisableTracker()
+        self._disable_lock = threading.Lock()
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
         # JointCmd 用互斥回调组串行处理：MultiThreadedExecutor 下若并发进入
         # _on_joint_cmd，stop 与 jog 可能乱序（表现为某台不响应/停不下来）。
@@ -165,6 +171,7 @@ class ArmControllerNode(Node):
         self.create_timer(1.0 / STATE_HZ, self._publish_states)
         self.create_timer(1.0 / STATUS_HZ, self._publish_status)
         self.create_timer(0.05, self._jog_watchdog)
+        self.create_timer(0.02, self._tick_disables, callback_group=self._cmd_group)
         _sched = str(self.get_parameter("schedule").value)
         if _sched == "interleaved":
             _n = max(len(self.motors), 1)
@@ -240,6 +247,9 @@ class ArmControllerNode(Node):
         """速度点动看门狗：超过 350ms 没刷新就发 0x81。"""
         now = time.monotonic()
         for mid, (deadline, _seq) in list(self._jog_until.items()):
+            if self._armed.get(mid) is False:
+                self._jog_until.pop(mid, None)
+                continue
             if now < deadline:
                 continue
             self._jog_until.pop(mid, None)
@@ -248,6 +258,22 @@ class ArmControllerNode(Node):
                 self.get_logger().error(f"JOG 看门狗 #{mid}: 350ms 无刷新，已发 0x81 停止")
             except Exception as exc:  # noqa: BLE001
                 self.get_logger().error(f"JOG 看门狗 #{mid} 停车失败: {exc}")
+
+    def _tick_disables(self):
+        """0x80 回显确认: 超时重发(≤3 次); 仍无回显则向界面报失败并置 last_alarm。"""
+        with self._disable_lock:
+            actions = self._disables.tick(time.monotonic())
+        for act, mid, tries, seq in actions:
+            m = self._motor(mid)
+            name = m["name"] if m else f"#{mid}"
+            if act == "retry":
+                self._send(mid, bytes([0x80, 0, 0, 0, 0, 0, 0, 0]))
+                self.get_logger().warn(
+                    f"DISABLE #{name} 未回显，重发 {tries}/{self._disables.max_tries}")
+            else:
+                self._last_alarm = f"#{name} 失能未回显（已重发 {tries} 次）"
+                self.get_logger().error(self._last_alarm)
+                self._cmd_result(seq, mid, 4, False, f"失能未回显（已重发 {tries} 次）")
 
     def _send(self, mid: int, data: bytes, silent: bool = False):
         if not silent:
@@ -276,6 +302,13 @@ class ArmControllerNode(Node):
         pr = arm_parse.parse_reply(m["proto"], cid, bytes(msg.data[:msg.dlc]), m)
         if pr is None:
             return
+        if pr.get("cmd") == 0x80:
+            # 失能回显: 与发出去的 0x80 对应(全零回显帧), 用于确认失能真的落地。
+            with self._disable_lock:
+                ack_seq = self._disables.on_echo(n)
+            if ack_seq is not None:
+                self.get_logger().info(f"DISABLE #{m['name']} 回显确认")
+                self._cmd_result(ack_seq, n, 4, True, "失能回显确认")
         now = time.time()
         first = update_from_parse(m, self.views[n], pr, self.tracks, now)
         if first:
@@ -286,6 +319,10 @@ class ArmControllerNode(Node):
                 return
             # 越限新触发: 只有 2s 内刚发过运动命令才补 0x81；失能/上电初始化时
             # 不能因反馈越限把 0x80 的电机重新施力（2026-11-11 主动力事故教训）。
+            if self._armed.get(n) is False:
+                self._last_alarm = f"#{m['name']} 反馈{first}越限(已失能, 未发 0x81)"
+                self.get_logger().warn(self._last_alarm)
+                return
             last = self._last_motion.get(n)
             if last is not None and time.monotonic() - last <= 2.0:
                 self._send(m["id"], bytes([0x81, 0, 0, 0, 0, 0, 0, 0]))
@@ -326,6 +363,35 @@ class ArmControllerNode(Node):
             why = "整臂 LOCKED，运动指令不放行"
             self.get_logger().error(f"JointCmd 拒绝: {why}, #{m['name']}")
             self._cmd_result(seq, mid, kind, False, why)
+            return
+        if not command_allowed(kind, self._armed.get(mid)):
+            # 失能后 0x81/0xA2 会把电机重新施力；只放行 kind=4/7(幂等失能/显式使能)。
+            why = "已失能，需先使能"
+            self.get_logger().warn(f"JointCmd 拒绝 #{m['name']}: {why}")
+            self._cmd_result(seq, mid, kind, False, why)
+            return
+        if kind == 4:
+            # 失能: 单发 0x80 后等回显, 由 _tick_disables 重发/报失败; 结果不立即报成功。
+            self._jog_until.pop(mid, None)
+            self._last_motion.pop(mid, None)
+            self._armed[mid] = False
+            with self._disable_lock:
+                old = self._disables.start(mid, seq, time.monotonic())
+            if old is not None and old != seq:
+                self._cmd_result(old, mid, 4, False, "被新的失能命令取代")
+            self._send(mid, bytes([0x80, 0, 0, 0, 0, 0, 0, 0]))
+            self.get_logger().info(f"DISABLE #{m['name']} 0x80 已发，等待回显")
+            return
+        if kind == 7:
+            # 使能: 0x88 无回显; 若还有未完成的失能确认则取消, 防重发把电机重新失能。
+            self._armed[mid] = True
+            with self._disable_lock:
+                old = self._disables.cancel(mid)
+            if old is not None:
+                self._cmd_result(old, mid, 4, False, "使能命令取消了未完成的失能")
+            self._send(mid, bytes([0x88, 0, 0, 0, 0, 0, 0, 0]))
+            self.get_logger().info(f"ENABLE #{m['name']} 0x88 已发(无回显)")
+            self._cmd_result(seq, mid, kind, True, "使能")
             return
         if kind == 6:
             # 连续速度点动：与旧界面 0xA2 同语义；刷新只维持速度，松手由 kind=3 发 0x81。
@@ -578,6 +644,9 @@ class ArmControllerNode(Node):
             # V4 三步(节奏 500/1000/10000ms 为 2026-08-26 实测二次修复值)
             self.get_logger().info(f"设零 #{m['name']} 1/3 失能(0x80)")
             self._send(mid, bytes([0x80, 0, 0, 0, 0, 0, 0, 0]))
+            self._armed[mid] = False
+            with self._disable_lock:
+                self._disables.cancel(mid)
             time.sleep(0.5)
             self.get_logger().info("设零 2/3 写零点(0x64)")
             self._send(mid, bytes([0x64, 0, 0, 0, 0, 0, 0, 0]))
