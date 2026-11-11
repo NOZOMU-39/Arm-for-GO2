@@ -28,6 +28,7 @@ FRAME_TELEMETRY = 0x06   # 遥测推送(JSON, 订阅后才有; 旧客户端不�
 FRAME_JOINT_CMD = 0x07   # 语义关节指令(JSON) → /arm/joint_cmd, 由 controller 做限幅/安全链
 FRAME_CMD_ACK = 0x08     # 0x07 的网关级应答(JSON: ok/error/motor_id)
 FRAME_RECORD_CMD = 0x09  # IMU 录制控制(JSON) → imu_daemon ctl.sock；不经过运动链
+FRAME_SET_LIMITS = 0x0A  # 软限幅设置(JSON) → /set_limits 服务；写 registry，不动电机
 
 # 命令码
 CMD_ENABLE_BATCH = 0x0A13
@@ -39,6 +40,7 @@ CMD_TELEMETRY = 0x0A20    # 订阅遥测(READ-ONLY): 之后该连接只收 0x06,
 
 MAX_FRAME = 4096
 JOINT_KINDS = (1, 2, 3, 4, 5, 6, 7)   # 与 arm_interfaces/JointCmd.msg 一致（6=JOG_SPEED, 7=ENABLE）
+_LIMIT_FIELDS = ("lim_min_deg", "lim_max_deg", "lim_max_spd", "lim_max_iq")
 
 
 def decode_joint_cmd(payload: bytes) -> dict | None:
@@ -67,6 +69,40 @@ def decode_joint_cmd(payload: bytes) -> dict | None:
     if not math.isfinite(deg) or not math.isfinite(spd):
         return None
     return {"seq": seq, "motor_id": motor_id, "kind": kind, "deg": deg, "spd_dps": spd}
+
+
+def decode_set_limits(payload: bytes) -> dict | None:
+    """0x0A 载荷 → {seq, motor_id, lim_min_deg, lim_max_deg, lim_max_spd, lim_max_iq}。
+
+    null 表示清除该项；其余必须是有限数。服务端仍会校验 lim_min < lim_max。
+    """
+    try:
+        obj = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    try:
+        seq = int(obj.get("seq", 0))
+        motor_id = int(obj.get("motor_id", 0))
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= seq <= 0xFFFFFFFF) or not (1 <= motor_id <= 32):
+        return None
+    out = {"seq": seq, "motor_id": motor_id}
+    for k in _LIMIT_FIELDS:
+        v = obj.get(k)
+        if v is None:
+            out[k] = None
+            continue
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(x):
+            return None
+        out[k] = x
+    return out
 
 
 # ---------- 解码(收) ----------

@@ -43,6 +43,7 @@ from pathlib import Path
 
 FRAME_TELEMETRY = 0x06
 FRAME_JOINT_CMD = 0x07
+FRAME_SET_LIMITS = 0x0A
 FRAME_CMD_ACK = 0x08
 FRAME_RECORD_CMD = 0x09
 FRAME_CMD_REQ = 0x01
@@ -275,6 +276,36 @@ class Hub:
                     self._cmd_sock = None
                 raise OSError(f"网关命令连接发送失败: {exc}") from exc
             return {"ok": True, "seq": seq, "motor_id": obj.get("motor_id"), "sent": True}
+
+    def send_limits(self, obj: dict) -> dict:
+        """发软限幅写入(0x0A JSON)；写入寄存器，不碰电机。
+
+        和关节指令共用常驻连接；网关把结果回在 0x08 ACK（kind=limits），
+        后台读线程只记日志，界面侧先按“已发送”返回。
+        """
+        if not self.allow_commands:
+            raise PermissionError("real_bridge 未开启 --allow-commands")
+        if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
+            raise PermissionError("遥测链路超时，拒绝限幅写入")
+        with self._cmd_lock:
+            self._cmd_connect()
+            with self._cmd_state_lock:
+                self.cmd_seq = (self.cmd_seq + 1) & 0xFFFFFFFF
+                seq = self.cmd_seq
+            obj = dict(obj)
+            obj["seq"] = seq
+            payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            body = bytes([FRAME_SET_LIMITS]) + payload
+            sock = self._cmd_sock
+            if sock is None:
+                raise OSError("网关命令连接不可用")
+            try:
+                sock.sendall(struct.pack(">H", len(body)) + body)
+            except OSError as exc:
+                with self._cmd_state_lock:
+                    self._cmd_sock = None
+                raise OSError(f"限幅写入发送失败: {exc}") from exc
+            return {"ok": True, "sent": True, "seq": seq, "motor_id": obj.get("motor_id")}
 
     def send_record_cmd(self, obj: dict) -> dict:
         """发 IMU 录制控制(0x09 JSON)；只写文件，不经过 controller/运动链。
@@ -785,6 +816,37 @@ class Handler(BaseHTTPRequestHandler):
                 if op not in ("start", "stop", "sessions", "keep", "status"):
                     raise ValueError("op 必须是 start/stop/sessions/keep/status")
                 res = self.hub.send_record_cmd(obj)
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200
+            except PermissionError as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 403
+            except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/limits":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                mid = int(obj.get("motor_id", 0))
+                if not (1 <= mid <= 32):
+                    raise ValueError("motor_id 非法")
+                def _lim(k):
+                    v = obj.get(k)
+                    return None if v is None or v == "" else float(v)
+                cmd = {"motor_id": mid,
+                       "lim_min_deg": _lim("lim_min_deg"), "lim_max_deg": _lim("lim_max_deg"),
+                       "lim_max_spd": _lim("lim_max_spd"), "lim_max_iq": _lim("lim_max_iq")}
+                res = self.hub.send_limits(cmd)
                 body = json.dumps(res, ensure_ascii=False).encode()
                 code = 200
             except PermissionError as exc:

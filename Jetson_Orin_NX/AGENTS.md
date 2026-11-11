@@ -68,6 +68,7 @@
 - 启动：`ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true ...`；默认 `read_only=true`、`allow_joint_cmd=false`，即仍只读。
 - Windows 桥 `real_bridge.py` 默认只读；只有 `--allow-commands` 才接受 `POST /cmd`。网关回 `0x08 CMD_ACK`（只表示已转 `/arm/joint_cmd`，不代表已执行）。已实测 stop-hold 通路与 ACK；9999° 越限被 controller 拦截。
 - P6.3：`/arm/cmd_result`（`std_msgs/String` JSON `motor_id/kind/ok/reason`）随遥测回界面，区分“网关 ACK”与“controller 最终放行/拒绝”；实测 read_only 下 `ok:false reason=read_only=true`。
+- **0x0A 软限幅写入（2026-11-11 实现，gateway/controller 已联测）**：`tcp_gateway` 收到 0x0A JSON（`seq/motor_id/lim_min_deg/lim_max_deg/lim_max_spd/lim_max_iq`，null=清除）后转 controller `/set_limits` 服务，controller 写 `registry.json`；不经过 CAN、不碰电机。界面安全页保存限幅时由 `real_bridge /limits` 触发。
 - **kind=7 ENABLE（2026-11-11 已部署/已验证）**：`JointCmd.kind=7` → controller `0x88`（V2.4 使能，手册无回复，速度清零）；controller LOCKED 仍允许 kind=7；`real_bridge` 放行 1..7；demo 顶部「使能」按钮。2026-11-11 实测四台 `0x88 → 0x80` 的 CAN tx/rx，0x80 后无 0x81。失能后 UI 用 `Motor.disabled` 拦截运动，必须在界面先使能。
 - **2026-11-11 00:48 首次真实小运动通过**：#4 手腕Pitch `-6.67° → -3.66°`（3.01°，5°/s），再回 `-6.67°`，最后 stop-hold；全程 ACK `ok:true`、controller 放行、遥测 deg 与目标一致、err=0。**副作用坑**：0x07 短连接也会被网关当普通 TCP 客户端收到 CAN 推送帧，桥原实现读到第一帧不是 0x08 就报“ACK 类型异常”；已改为循环跳过非 0x08 帧直到 ACK。
 - **命令序号与超时（2026-11-11）**：`JointCmd` 增 `uint32 seq`；桥每条命令自增序号，网关 ACK 与 `/arm/cmd_result` 原样带回，桥校验 ACK 序号；桥在 `link_up=false` 或最近 2 s 无遥测时直接拒绝命令。实测 ACK `seq:1`、结果 `seq:1`。
@@ -188,7 +189,7 @@ daemon 没起时节点每 2 s 重试；daemon 起来后自动接上。
 
 `imu_ros_node` 每个 role 另发 `/imu/<role>/status`（5 Hz，`std_msgs/String` JSON：role/uuid/t_rx_ns/temp/status/acc_sat/gyr_sat/static/utc_unsync/sout_pulse/seq/rate_hz），参数 `status_hz` 默认 5.0。`tcp_gateway` 订阅两路 `data_raw` 与 status，按 **50 Hz** 抽帧合并成 `type="imu"` 遥测（role/t/quat/gyro deg/s/acc g/euler/temp/status/...），经 Windows `real_bridge.py` SSE 推到 demo；界面默认 **20 Hz** 入图，设备与录制始终 1000 Hz。gateway 参数：`imu_enable`、`imu_rate_hz`、`imu_stale_s`、`imu_topics`、`imu_status_topics`。实现与验证见 `机械臂操作交互界面\demo\AGENTS.md` §5。
 
-当前运行态（2026-11-11）：`imu_daemon` 与 `imu_ros_node` 由 systemd 管理（`imu-daemon.service` / `imu-ros.service`），重启后自动拉起；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 `performance`（`imu-daemon` 的 ExecStartPre 兜底），daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额），只读验收用 `imu_ctl dump --last 30`，不要再 `record start` 触发清理。
+当前运行态（2026-11-11）：`imu_daemon` 与 `imu_ros_node` 由 systemd 管理（`imu-daemon.service` / `imu-ros.service`），重启后自动拉起；**`imu_ros_node` 在双路 1000 Hz 下约占单核 90%（Python/GIL 单线程），是整体完成后的优化项**（拆分 base/muzzle、C++ 发布，或给界面单独 50 Hz 话题）；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 `performance`（`imu-daemon` 的 ExecStartPre 兜底），daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额），只读验收用 `imu_ctl dump --last 30`，不要再 `record start` 触发清理。
 
 开机竞态（2026-11-11 实锤并修复）：`imu_ros_node` 的 subscribe 应答第一行 JSON 后面紧跟二进制流，二者可能落在同一个 `recv`；旧代码 `while not head.endswith(b"\n")` 会在 ACK+二进制同包时一直读二进制、永远等不到结尾换行（表现为开机后节点卡住、话题无发布者）。现在按第一个换行切、`rest` 保留进 `self.buf`，并在 `imu-ros.service` 启动前等 `/home/nvidia/.local/share/imu/ctl.sock`。
 

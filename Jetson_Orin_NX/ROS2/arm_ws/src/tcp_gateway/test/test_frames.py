@@ -7,8 +7,9 @@ import pytest
 from tcp_gateway.frames import (CMD_ENABLE_BATCH, FRAME_CAN_BATCH, FRAME_CAN_PUSH,
                                 FRAME_CAN_SEND, FRAME_CMD_REQ, FRAME_CMD_RESP,
                                 decode_batch, decode_can_block, decode_can_send,
-                                decode_frame, decode_joint_cmd, encode_batch_push,
-                                encode_can_block, encode_frame, encode_single_push)
+                                decode_frame, decode_joint_cmd, decode_set_limits,
+                                encode_batch_push, encode_can_block, encode_frame,
+                                encode_single_push)
 
 
 def test_frame_envelope():
@@ -36,6 +37,20 @@ def test_batch_push_frame():
     assert total == 1 + 2 + 2 * 18    # 类型 + 帧数2B + 2×18B 帧块
     frames = decode_batch(f[3:])
     assert len(frames) == 2 and frames[0][0] == 0x141 and frames[1][0] == 0x242
+
+
+def test_decode_set_limits_ok():
+    payload = json.dumps({"seq": 7, "motor_id": 2, "lim_min_deg": -40,
+                          "lim_max_deg": 95, "lim_max_spd": 5, "lim_max_iq": None}).encode()
+    got = decode_set_limits(payload)
+    assert got == {"seq": 7, "motor_id": 2, "lim_min_deg": -40.0, "lim_max_deg": 95.0,
+                   "lim_max_spd": 5.0, "lim_max_iq": None}
+
+
+def test_decode_set_limits_bad():
+    assert decode_set_limits(b"{}") is None                  # 无 motor_id
+    assert decode_set_limits(b"{\"motor_id\":2,\"lim_min_deg\":\"x\"}") is None
+    assert decode_set_limits(b"{\"motor_id\":2,\"lim_min_deg\":NaN}") is None
 
 
 def test_decode_can_send_implicit_dlc():
