@@ -788,11 +788,11 @@ window.APP = window.APP || {};
         }
       }
       if (!fromGamepad) {
-        if (on) log.error("紧急停止（保持）：全部运动指令已锁定，保持当前位置；解除后才能再动");
-        else log.ok("急停已解除：可以继续下发运动指令");
+        if (on) log.error("已锁定：全部运动指令已锁定，保持当前位置；解除后才能再动");
+        else log.ok("已解除锁定：可以继续下发运动指令");
         if (APP.real && APP.real.gamepadCtl) APP.real.gamepadCtl({ estop: this.estop });
       } else if (was !== this.estop) {
-        log.warn(this.estop ? "手柄急停已同步到界面：保持停止" : "手柄解除急停：界面同步放行");
+        log.warn(this.estop ? "手柄已锁定并同步到界面：保持停止" : "手柄已解除锁定：界面同步放行");
       }
       bus.emit("estop-changed", this.estop);
     },
@@ -815,7 +815,7 @@ window.APP = window.APP || {};
     moveTo: function (id, deg, force) {
       var m = this.find(id);
       if (!m) return;
-      if (this.estop) { log.error("急停保持中：已拦截运动指令（先解除急停）"); return; }
+      if (this.estop) { log.error("已锁定：已拦截运动指令（先解除锁定）"); return; }
       if (m.disabled) rearmStopHold(m);
       if (!force && APP.limit && !APP.limit.block(m, { deg: Number(deg) })) return;
       if (!force && !m.inLimit(deg)) { log.error("移动到 " + U.fmt(deg) + "° 被拦截：" + m.name + " 超出软限位 [" + m.limMinDeg + ", " + m.limMaxDeg + "]"); return; }
@@ -1033,7 +1033,7 @@ window.APP = window.APP || {};
     },
     /* 按电机编号从后往前依次回默认位置（每台间隔 stepMs，前一台到不了位不影响后一台） */
     goDefaultAllSeq: function (stepMs, force) {
-      if (this.estop) { log.error("急停保持中：已拦截『回默认位置』"); return; }
+      if (this.estop) { log.error("已锁定：已拦截『回默认位置』"); return; }
       var self = this, gap = Math.max(0, Number(stepMs) || 200);
       var snap = (store.cfg.poses || {}).def;
       var list = this.motors.slice().sort(function (a, b) { return b.id - a.id; });
@@ -1048,7 +1048,7 @@ window.APP = window.APP || {};
       log.info("回默认位置：按编号从后往前依次下发，" + n + " 台，间隔 " + gap + " ms" + (snap ? "（快照 " + snap.date + "）" : "（无快照，用各电机默认角）"));
     },
     goDefaultAll: function () {
-      if (this.estop) { log.error("急停保持中：已拦截『回默认位置』"); return; }
+      if (this.estop) { log.error("已锁定：已拦截『回默认位置』"); return; }
       var snap = (store.cfg.poses || {}).def;
       var self = this, n = 0;
       if (snap) {
@@ -1256,7 +1256,7 @@ window.APP = window.APP || {};
       rec.timer = setTimeout(function () {
         if (REAL.disableWatch[id] !== rec) return;
         delete REAL.disableWatch[id];
-        log.error("失能没有收到执行确认：#" + id + "；请立即急停并检查链路");
+        log.error("失能没有收到执行确认：#" + id + "；请立即锁定并检查链路");
         bus.emit("disable-failed", { motor_id: id, reason: "没收到执行确认" });
       }, 2500);
       REAL.disableWatch[id] = rec;
@@ -1336,7 +1336,7 @@ window.APP = window.APP || {};
         else if (Number(obj.kind) === 4) {
           /* 失能是安全指令：controller 只有收到 0x80 回显才报成功；失败必须显眼，
              不能让界面继续显示“已失能”而电机实际还带力。 */
-          log.error("失能没有成功：" + head + "（" + plainReason(obj.reason) + "）——请立即急停并检查总线");
+          log.error("失能没有成功：" + head + "（" + plainReason(obj.reason) + "）——请立即锁定并检查总线");
           bus.emit("disable-failed", { motor_id: obj.motor_id, reason: plainReason(obj.reason) });
         } else log.warn("控制器拒绝：" + head + "（" + plainReason(obj.reason) + "）");
       } else if (obj.type === "record") {
@@ -1439,7 +1439,7 @@ window.APP = window.APP || {};
 
   function jogStart(id, dir, speedDps) {
     var m = mock.find(id); if (!m) return false;
-    if (mock.estop) { log.error("急停保持中：已拒绝点动（先解除急停）"); return false; }
+    if (mock.estop) { log.error("已锁定：已拒绝点动（先解除锁定）"); return false; }
     if (m.disabled) rearmStopHold(m);
     if (!m.online) { log.error(m.name + " 离线，点动未发送"); return false; }
     var sp = Number(speedDps);
@@ -1694,7 +1694,7 @@ window.APP = window.APP || {};
     /* 报警恢复：按 ID 从高到低回默认位置；未设默认的台停止保持。
        恢复动作绕过 limitBlock（报警电机处于锁定态，拦截会阻止恢复）。 */
     recoverDefault: function () {
-      if (mock.estop) { log.error("急停保持中：已拦截限幅恢复回默认位置"); return; }
+      if (mock.estop) { log.error("已锁定：已拦截限幅恢复回默认位置"); return; }
       var self = this;
       var withDef = [], noDef = [];
       mock.motors.forEach(function (m) {

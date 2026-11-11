@@ -47,7 +47,7 @@
     list.push({ id: "fast", label: "加速", desc: "按住时步长乘倍率", group: "动作" });
     list.push({ id: "prevMotor", label: "切换↑", desc: "当前电机换上一台（ID 从大到小）", group: "动作" });
     list.push({ id: "nextMotor", label: "切换↓", desc: "当前电机换下一台（ID 从小到大）", group: "动作" });
-    list.push({ id: "estopToggle", label: "紧急停止(保持)/解除停止", desc: "短按双击切换：双击进入保持停止，再双击解除（其它安全锁导致的保持也一并解除）", group: "动作" });
+    list.push({ id: "estopToggle", label: "锁定/解除锁定", desc: "短按双击切换：双击锁定，再双击解除锁定（其它安全锁导致的锁定也一并解除）", group: "动作" });
     list.push({ id: "stopDisable", label: "停止(失能)", desc: "短按双击：全部电机失能", group: "动作" });
     list.push({ id: "goDefault", label: "回到默认位置", desc: "按电机编号从后往前依次回到默认位置", group: "动作" });
     return list;
@@ -485,7 +485,7 @@
     if (a === "estopToggle") {
       var on = !mock.estop;
       mock.setEstop(on);
-      log.warn(on ? "紧急停止（保持）：输入映射触发" : "解除停止：输入映射解除");
+      log.warn(on ? "已锁定：输入映射触发" : "已解除锁定：输入映射解除");
     } else if (a === "stopDisable") {
       mock.motors.forEach(function (m) { mock.disable(m.id); });
       log.warn("停止（失能）：输入映射触发，全部失能指令已下发，等待逐台确认");
@@ -551,7 +551,7 @@
       var res = mock.jogBy(mid, dir * step * mul * n);
       var key = "move" + mid;
       if (res === "estop") {
-        if (!jogLogged.estop) { log.error("急停保持中：点动被拦截（先解除急停）"); jogLogged.estop = true; }
+        if (!jogLogged.estop) { log.error("已锁定：点动被拦截（先解除锁定）"); jogLogged.estop = true; }
       } else if (res === "limit") {
         if (!jogLogged["lim" + mid]) { log.warn("电机 #" + mid + " 已到软限位，点动停止"); jogLogged["lim" + mid] = true; }
       } else if (res === "offline") {

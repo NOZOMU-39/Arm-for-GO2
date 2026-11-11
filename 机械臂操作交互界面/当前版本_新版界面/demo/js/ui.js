@@ -1241,7 +1241,7 @@
       card.appendChild(br);
       card.appendChild(hint("点动用输入映射里的「点动+ / 点动−」键；按住连续、松开立即 stop-hold。"));
       card.appendChild(hint("绝对 = 直接走到这个角度；相对 = 在当前角度上加减（到限位会被夹住）。"));
-      card.appendChild(hint("急停保持中时，这里的运动指令会被拦截。"));
+      card.appendChild(hint("锁定中时，这里的运动指令会被拦截。"));
       host.appendChild(card);
     }
 
@@ -1814,7 +1814,7 @@
     UI.hideLimitBanner();
     if (UI._bannerSafety) {
       UI._bannerSafety = false;
-      log.warn("警告已收起；失能仍未确认，请急停并检查控制器");
+      log.warn("警告已收起；失能仍未确认，请立即锁定并检查控制器");
       return;
     }
     log.info("限幅横幅已收起；限幅锁存仍在，角度回到限幅内后会自动解除");
@@ -1829,7 +1829,7 @@
       al.classList.remove("hidden");
     } else if (mock.estop) {
       al.className = "badge warn";
-      al.textContent = "急停保持";
+      al.textContent = "已锁定";
       al.classList.remove("hidden");
     } else {
       al.classList.add("hidden");
@@ -1931,7 +1931,7 @@
     bus.on("limit-block", function (d) { if (d && d.msg) UI.showLimitBanner(d.msg, false); });
     bus.on("disable-failed", function (d) {
       UI.showSafetyBanner("⛔ #" + (d && d.motor_id) + " 失能没有成功：" +
-        ((d && d.reason) || "没收到电机确认") + "；请立即急停并检查总线");
+        ((d && d.reason) || "没收到电机确认") + "；请立即锁定并检查总线");
     });
     bus.on("limit-clear", function (d) {
       if (!APP.limit || APP.limit.activeCount() === 0) {
@@ -1945,7 +1945,7 @@
     bus.on("estop-changed", function (on) {
       var b = U.$("#btnEStop"), r = U.$("#btnRelease");
       b.classList.toggle("latched", on);
-      b.textContent = on ? "急停保持中" : "紧急停止（保持）";
+      b.textContent = on ? "已锁定" : "锁定";
       r.classList.toggle("hidden", !on);
       UI.syncAlarmBadge();
     });
@@ -1994,9 +1994,9 @@
     };
     U.$("#btnResetLayout").onclick = resetLayout;
     U.$("#btnEStop").onclick = function () {
-      /* 急停是锁存动作：再点一次不能解除，避免按钮“不灵敏”时连点两下把急停解掉；
-         解除只走单独的「解除急停」。 */
-      if (mock.estop) { log.warn("急停已保持；要解除请按「解除急停」"); return; }
+      /* 锁定是锁存动作：再点一次不能解除，避免按钮“不灵敏”时连点两下把锁定解掉；
+         解除只走单独的「解除锁定」。 */
+      if (mock.estop) { log.warn("已锁定；要解除请按「解除锁定」"); return; }
       mock.setEstop(true);
     };
     U.$("#btnRelease").onclick = function () { mock.setEstop(false); };
@@ -2026,7 +2026,7 @@
     U.$("#btnGoDefaultAll").onclick = function () {
       /* 顶栏也走“末端→基座逐台”的序列；过去这里调 goDefaultAll() 会四台同时下发，
          大臂/小臂一起动，路径不可控。回默认是运动指令，先确认路径无障碍。 */
-      if (mock.estop) { log.error("急停保持中：已拦截回默认位置"); return; }
+      if (mock.estop) { log.error("已锁定：已拦截回默认位置"); return; }
       UI.confirm("回默认位置", "按末端→基座顺序逐台回默认位置，间隔 0.5 秒。\n确认移动路径上无障碍？", "回默认").then(function (ok) {
         if (!ok) return;
         mock.goDefaultAllSeq(500);
