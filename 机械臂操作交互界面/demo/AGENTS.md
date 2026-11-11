@@ -2,7 +2,7 @@
 
 > 最后更新：2026-11-11
 > 本文件只管 `机械臂操作交互界面\demo\`。上级 `机械臂操作交互界面\AGENTS.md` 的 §1–10 描述的是旧正式界面（`index.html` + `main.py` + pywebview），不是本 demo 现状；两边不要混读。
-> 人类向说明见同目录 `README.md`（已同步：电机与 IMU 接真机；真机录制/部署未完成）；完成度以本文件 §4 为准。
+> 人类向说明见同目录 `README.md`（已同步：电机与 IMU 接真机；桌面启动器与 exe 打包完成；真机 IMU 录制未完成）；完成度以本文件 §4 为准。
 
 ## 1. 当前状态（2026-11-11）
 
@@ -12,7 +12,7 @@
 - **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。测完是否回只读由用户决定；本会话按用户要求保持 motion-enabled。
 - **四台电机**：1 基座云台Yaw（约 0.32°）、2 大臂Pitch（约 93.55°，error=2 为上限锁存；界面限位 95°，静态姿态不再自动 0x81）、3 小臂Pitch（约 -170.79°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -5.68°）。部分「无响应」还要看方向；#2 上限 95°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
-- **最近提交**：`982f04c`（限位落盘 + 手柄点动 10 Hz + 状态回传 30 Hz）、`c0c6e0c`（文档）；此前 `f5db4ee`（上电位置核对 + 手柄松手阈值纠正）、`b7862b8`（速率栏 + 键鼠点动链路）。
+- **最近提交**：`02f2d01`（P0 启动器 + 限位导入 + 静态越限不补 0x81）；此前 `982f04c`（限位落盘 + 手柄点动 10 Hz + 状态回传 30 Hz）、`c0c6e0c`（文档）。本轮窄屏布局、去 DEMO、曲线时间轴、PyInstaller 打包尚未提交。
 
 ## 2. 文件地图
 
@@ -31,7 +31,8 @@
 │   │   └── inputui.js      输入映射面板
 │   └── vendor\three.min.js three r152 UMD，离线内置
 ├── real_bridge.py          Jetson 0x06 遥测 → SSE；/cmd → 0x07
-├── demo_launcher.py        桌面启动器（2026-11-11 初版）
+├── demo_launcher.py        桌面启动器（支持 frozen/--bridge）
+├── demo_app.spec           PyInstaller onedir 打包描述
 ├── 启动Demo.bat            双击入口
 ├── index.html              旧正式界面（不要改）
 ├── main.py                 旧 pywebview 宿主（不要改）
@@ -62,12 +63,12 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 | 电机列表、状态、设置、安全限位、标定、原始页 | 界面完成；真机已过 stop/失能/#4 小运动，#1/#2/#3 各 1° 小点动也通过 |
 | 连接、电机遥测 | 完成：0x06→SSE→界面 |
 | 速率与预算 | 完成：真机/虚拟分组，显示与界面间隔用 ms（最少 50），数据年龄；真机顶栏不再显示 24 帧/秒 |
-| 曲线 | 电机位置/速度/电流真机，电机状态回传 30 Hz（`STATE_HZ=30`，2026-11-11 由 10 Hz 提高）；IMU 姿态/角速度真机（20 Hz 显示，设备仍 1000 Hz） |
+| 曲线 | 电机位置/速度/电流真机，电机状态回传 30 Hz（`STATE_HZ=30`）；IMU 姿态/角速度真机（20 Hz 显示，设备仍 1000 Hz）；真机/虚拟统一按界面刷新节拍采样，所有已选通道长度对齐、同一时间轴 |
 | 三维、场景树、关节/连杆/传感器编辑器 | 完成代理几何与 FK；SLDPRT 未导入，STL 只在内存 |
 | 输入映射 | 界面完成，键鼠可用；输入映射同步服务已常驻；Jetson 手柄已实测（切换/日志/#4 点动），Windows 手柄待测 |
 | IMU 面板 | 完成：真机姿态/角速度/加计/温度/质量位/UUID；掉线或 >2 s 无新样本显示「—」 |
 | 录制 | 只有界面和模拟会话；真机 IMU 录制没接进界面 |
-| 桌面启动器 | 初版完成：`demo_launcher.py` + `启动Demo.bat`，固定真机、隐藏虚拟开关、复用/启动 real_bridge；正式 exe 打包未做 |
+| 桌面启动器 | 完成：`demo_launcher.py` + `启动Demo.bat` + `demo_app.spec`；固定真机、隐藏虚拟开关、复用/启动 real_bridge；onedir exe 已生成并实测（开窗/`--bridge` 子进程/关窗回收桥） |
 | 使能（enable） | 已部署并验证：界面顶部「使能」→ kind=7 → controller 0x88；失能后运动被 UI 拦截，必须先在界面使能。2026-11-11 在真机模式的实际界面点「使能」→ 四台 CAN tx 首字节 136（0x88），点「停止（失能）」→ 四台 128（0x80），0x80 后无 0x81；界面默认按失能态进入 |
 
 ## 5. IMU 实装（2026-11-11 完成）
@@ -145,10 +146,10 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 
 ## 7. 已知坑
 
-- `demo/README.md` 顶部已同步为“电机与 IMU 接真机、真机录制/部署未完成”；不要再按旧版本“全部虚拟”理解 demo。
+- `demo/README.md` 顶部已同步为“电机与 IMU 接真机、桌面启动器与 exe 打包完成、真机 IMU 录制未完成”；不要再按旧版本“全部虚拟”理解 demo。
 - `imu_ctl` 不在 PATH；用 `ros2 run imu_hi12s2 imu_ctl ...` 或 install 全路径。
 - 旧结论「0x06 遥测没有 IMU」已作废：2026-11-11 起 gateway 会发 `type="imu"`（50 Hz 抽帧）。
-- 界面显示降频按**样本时间戳分桶**，不按网络到达时刻；SSE 会突发（实测 3 s 内 151 条/路、间隔 0–91 ms），按到达时刻抽帧会把 20 Hz 打成 13 Hz。
+- 界面显示降频按**样本时间戳分桶**，不按网络到达时刻；SSE 会突发（实测 3 s 内 151 条/路、间隔 0–91 ms），按到达时刻抽帧会把 20 Hz 打成 13 Hz。曲线不要按电机/IMU 事件各自往通道塞点：各通道数组长度不齐，新勾选的通道会从自己的起点插进来，横轴对不上；现在真机/虚拟统一由 `ui-tick` 调 `chartPush`，所有已选通道同一拍写入。
 - `~/imu_data` 已 2093 MB / 2 GB；再 `record start` 会触发配额清理，验收用 dump。
 - `imu-daemon.service` 的 ExecStartPre 会在启动前把两 policy 切 `performance`；如果手工绕过服务起 daemon，仍要自己检查 governor（schedutil 下 1 kHz 可能掉到 937 fps）。systemd 的 PATH 不含 workspace install 的 lib 目录，服务里必须用绝对路径 `/home/nvidia/ROS2/arm_ws/install/imu_hi12s2/lib/imu_hi12s2/imu_daemon`。
 - IMU ROS 节点开机竞态：subscribe 应答（第一行 JSON）和二进制流可能同包到达；旧 `endswith(b"\n")` 写法会卡死，现在按第一个换行切并保留 rest，`imu-ros.service` 启动前也等 daemon socket。若开机后 `/imu/*` 话题无发布者，先看 `journalctl -u imu-ros` 是否停在「连不上 daemon」或 `while not head...`。

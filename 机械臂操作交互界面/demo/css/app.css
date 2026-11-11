@@ -2,7 +2,7 @@
   --bg:#0f1216; --panel:#161b22; --panel2:#1b222b; --border:#232a33;
   --text:#d7dee8; --muted:#8b98a8; --accent:#3ea6ff; --ok:#3ecf8e;
   --warn:#f5a524; --danger:#ff5c5c;
-  --sideW:480px; --ctxW:300px; --stageH:38%; --logH:170px;
+  --sideW:360px; --ctxW:300px; --stageH:55%; --logH:150px; --topH:46px;
   --radius:6px;
 }
 *{box-sizing:border-box}
@@ -24,7 +24,7 @@ input[type=checkbox]{width:auto;vertical-align:-2px}
 .hidden{display:none!important}
 
 /* 顶栏 */
-#topbar{height:46px;display:flex;align-items:center;gap:14px;padding:0 12px;background:var(--panel);border-bottom:1px solid var(--border)}
+#topbar{height:var(--topH);display:flex;align-items:center;gap:14px;padding:0 12px;background:var(--panel);border-bottom:1px solid var(--border)}
 .brand{font-weight:700;letter-spacing:.5px}
 .brand .tag{margin-left:6px;font-size:11px;font-weight:500;color:#0f1216;background:var(--accent);border-radius:3px;padding:1px 5px}
 .conn{display:flex;align-items:center;gap:8px;flex:1}
@@ -38,9 +38,9 @@ input[type=checkbox]{width:auto;vertical-align:-2px}
 /* 主布局 */
 #layout{display:grid;grid-template-columns:var(--sideW) 5px 1fr 5px var(--ctxW);height:calc(100% - 46px - var(--logH))}
 #sidebar,#context{background:var(--panel);overflow:hidden;display:flex;flex-direction:column}
-/* 侧栏内容保持可读宽度：拉得比这窄时只切掉右边，不压缩控件 */
-#sidebarBody{min-width:460px}
-#sidebarBody .inp{min-width:440px}
+/* 侧栏内容随栏宽收缩，避免 480px 的死宽度把中间视图挤没 */
+#sidebarBody{min-width:0}
+#sidebarBody .inp{min-width:0}
 #center{display:grid;grid-template-rows:var(--stageH) 5px 1fr;min-width:0;background:var(--bg)}
 .splitter{background:transparent;position:relative;z-index:5}
 .splitter.v{cursor:col-resize}
@@ -121,7 +121,7 @@ table.grid td.num{text-align:right;font-variant-numeric:tabular-nums}
 button.warn{background:#2a1f08;border-color:#6b4a12;color:#ffd08a}
 button.warn:hover{border-color:var(--warn)}
 button.latched{background:var(--warn);border-color:var(--warn);color:#1a1205;font-weight:600}
-#workspace{display:grid;grid-template-rows:1fr 5px var(--logH);height:calc(100% - 46px)}
+#workspace{display:grid;grid-template-rows:1fr 5px var(--logH);height:calc(100% - var(--topH))}
 #layout{grid-template-columns:var(--sideW) 5px 1fr 5px var(--ctxW);height:auto;min-height:0}
 #center{grid-template-rows:var(--stageH) 5px 1fr}
 
@@ -214,6 +214,20 @@ body.col-chart #chartList{display:none}
 .trow .tname:hover{color:#3ea6ff;text-decoration:underline}
 .tdel{margin-left:auto;color:#ff7b72;cursor:pointer;padding:0 6px;font-size:15px;line-height:1}
 .tdel:hover{color:#fff;background:#5a1f1f;border-radius:3px}
+
+/* 窄屏：三栏不互相挤死，顶栏允许两行 */
+@media (max-width:1250px){
+  :root{--sideW:300px;--ctxW:260px;--topH:86px;}
+  #topbar{flex-wrap:wrap;align-content:center;padding:4px 10px;gap:4px 12px}
+  .tb-left,.tb-status,.tb-safety{flex-wrap:wrap;gap:6px}
+  .tb-left button,.tb-safety button{padding:3px 7px;font-size:12px}
+  .tb-sep{display:none}
+  .brand{font-size:14px}
+  #stage > .pane-head .muted, #chartPanel > .pane-head .muted{display:none}
+}
+@media (max-width:1000px){
+  :root{--sideW:300px;--ctxW:240px;--logH:130px;}
+}
 
 /* 场景树：节点类型徽标与操作菜单 */
 .tree.scene .trow{display:flex;align-items:center;gap:6px;padding-top:2px;padding-bottom:2px;border-radius:4px}

@@ -38,11 +38,18 @@
       sp.addEventListener("dblclick", resetLayout);
     });
   }
+  function defaultWidths() {
+    var w = window.innerWidth || 1440;
+    if (w <= 1000) return { side: 300, ctx: 240 };
+    if (w <= 1250) return { side: 300, ctx: 260 };
+    return { side: 360, ctx: 300 };
+  }
   function applyLayout() {
     var b = document.body.classList, root = document.documentElement;
     function v(n, d) { return (root.style.getPropertyValue(n) || "").trim() || d; }
-    var sideW = b.contains("col-side") ? "30px" : v("--sideW", "480px");
-    var ctxW = b.contains("col-ctx") ? "30px" : v("--ctxW", "320px");
+    var dw = defaultWidths();
+    var sideW = b.contains("col-side") ? "30px" : v("--sideW", dw.side + "px");
+    var ctxW = b.contains("col-ctx") ? "30px" : v("--ctxW", dw.ctx + "px");
     U.$("#layout").style.gridTemplateColumns = sideW + " 5px 1fr 5px " + ctxW;
     var stageCollapsed = b.contains("col-stage"), chartCollapsed = b.contains("col-chart");
     var stageH = stageCollapsed ? "30px" : (chartCollapsed ? "1fr" : v("--stageH", "62%"));
@@ -81,8 +88,9 @@
 
   function resetLayout() {
     var root = document.documentElement;
-    root.style.setProperty("--sideW", "480px");
-    root.style.setProperty("--ctxW", "320px");
+    var dw = defaultWidths();
+    root.style.setProperty("--sideW", dw.side + "px");
+    root.style.setProperty("--ctxW", dw.ctx + "px");
     root.style.setProperty("--stageH", "62%");
     root.style.setProperty("--logH", "150px");
     ["side", "ctx", "stage", "chart", "log"].forEach(function (w) { document.body.classList.remove("col-" + w); });
@@ -252,19 +260,19 @@
     var fps = mock.framesPerSec, budget = Number(cfg.rates.busBudgetFps) || 200;
     var cls = fps > budget ? "err" : (fps > budget * 0.8 ? "warn" : "");
     var rows = isReal ? [
-      row("Jetson 轮询", ro("20 ms/轮 · 轮询约 45.5/s/台，状态回传 30 Hz/台")),
-      row("CAN 负载", ro("约 550 帧/秒（4 台 × 3 帧）")),
+      row("Jetson 轮询", ro("20 ms/轮")),
+      row("CAN 负载", ro("约550帧/s")),
       row("IMU 采集", devHz),
-      row("IMU 传输", ro("50 Hz/路（Jetson 网关抽帧）")),
-      row("IMU 显示间隔", dispMs),
-      row("界面刷新间隔", uiMs),
+      row("IMU 传输", ro("50 Hz/路")),
+      row("显示间隔", dispMs),
+      row("界面刷新", uiMs),
       row("数据年龄", ageIn)
     ] : [
       row("电机轮询", poll),
       row("虚拟总线", ro((fps || 0) + " 帧/秒")),
       row("IMU 模拟", devHz),
-      row("IMU 显示间隔", dispMs),
-      row("界面刷新间隔", uiMs)
+      row("显示间隔", dispMs),
+      row("界面刷新", uiMs)
     ];
     var hints = isReal ? [
       hint("真机链路只读：Jetson 轮询/总线/IMU 采集由板上 controller 与 gateway 决定，界面不参与实机轮询。"),
@@ -1418,7 +1426,9 @@
 
   function chartPush(item) {
     if (item.paused) return;
-    if (APP.real && APP.real.active) return;   /* 真机: 由 pushRealSample 按样本入图, 不按刷新率重复采样 */
+    /* 真机与虚拟统一按「界面刷新节拍」采样：所有已选通道同一拍写入，
+       数组长度始终对齐，横轴才真正是同一个时间轴。真机事件只更新电机/IMU
+       当前值，不再单独往某个通道塞点，否则新勾选的通道会从自己的起点插进来。 */
     chartChannels(item).forEach(function (ch) {
       if (!item.sel[ch.id]) return;
       var b = item.buf[ch.id] = item.buf[ch.id] || [];
@@ -1621,40 +1631,14 @@
     setTimeout(chartResizeAll, 30);
   }
 
-  /* 真机样本直入图表: 事件到达就记一个点(不插值、不按界面刷新率重复), 时间轴仍按样本序号 */
+  /* 真机样本只更新 motor 当前值；曲线由 ui-tick 统一采样，避免各通道时间轴错位。 */
   UI.pushRealSample = function (obj) {
-    var pairs = [["mpos", obj.deg], ["mvel", obj.vel], ["mcur", obj.cur]];
-    charts.forEach(function (item) {
-      pairs.forEach(function (p) {
-        if (item.unit !== p[0]) return;
-        var key = p[0] + ":" + obj.id;
-        if (!item.sel[key]) return;
-        var b = item.buf[key] = item.buf[key] || [];
-        b.push(p[1] == null ? NaN : Number(p[1]));
-        if (b.length > item.max) b.shift();
-      });
-    });
+    void obj;
   };
 
-  /* 真机 IMU 样本入图：与 pushRealSample 同规则（事件到达记一点，不插值）。
-     传入的是 Jetson 0x06 遥测里的 type="imu" 对象（单位 ° 与 g）。 */
+  /* 真机 IMU 样本只更新 mock.imus 当前值；曲线由 ui-tick 统一采样。 */
   UI.pushRealImu = function (obj) {
-    var im = null;
-    (mock.imus || []).forEach(function (x) { if (x.id === obj.role || x.role === obj.role) im = x; });
-    if (!im) return;
-    var units = ["iatt", "igyr"];
-    var axes = ["roll", "pitch", "yaw"];
-    charts.forEach(function (item) {
-      if (units.indexOf(item.unit) < 0) return;
-      axes.forEach(function (ax, idx) {
-        var key = item.unit + ":" + im.id + ":" + ax;
-        if (!item.sel[key]) return;
-        var v = item.unit === "iatt" ? im[ax] : [im.gx, im.gy, im.gz][idx];
-        var b = item.buf[key] = item.buf[key] || [];
-        b.push(v == null ? NaN : Number(v));
-        if (b.length > item.max) b.shift();
-      });
-    });
+    void obj;
   };
 
   UI.chart = {
@@ -1932,6 +1916,11 @@
       UI.renderSidebar();
     };
     updateTopMode();
+    var resizeTimer = null;
+    window.addEventListener("resize", function () {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(applyLayout, 120);
+    });
 
     /* 桌面启动器固定真机：?real=1 时不再让用户切虚拟数据，避免演示时误切。 */
     var qs = (typeof URLSearchParams !== "undefined") ? new URLSearchParams(location.search) : null;
