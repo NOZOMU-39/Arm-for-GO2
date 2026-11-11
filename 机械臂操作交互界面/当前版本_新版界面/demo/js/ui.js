@@ -865,10 +865,10 @@
         /* 轴向对应：建模 X / Y 各指到 IMU 的哪根轴（含正负），第三根按右手系
            自动算（叉乘），所以永远凑不出镜像，也不会出现“改一根另一根被拒”。 */
         var axWrap = U.el("div", "row");
-        axWrap.appendChild(U.el("label", null, "轴向对应（建模 ← IMU）"));
+        axWrap.appendChild(U.el("label", null, "轴向对应（建模轴 ← IMU 轴）"));
         var axSels = [];
         ["X", "Y"].forEach(function (nm) {
-          var s = U.el("select"); s.style.maxWidth = "86px";
+          var s = U.el("select"); s.style.maxWidth = "92px";
           var opC = U.el("option", null, "（自定义）"); opC.value = ""; s.appendChild(opC);
           ["+x", "-x", "+y", "-y", "+z", "-z"].forEach(function (v) {
             var op = U.el("option", null, nm + " ← " + v.toUpperCase()); op.value = v; s.appendChild(op);
@@ -878,7 +878,7 @@
         var zLbl = U.el("span", "meta", "Z ← 自动"); axWrap.appendChild(zLbl);
         form.appendChild(axWrap);
         var mw = U.el("div", "row");
-        mw.appendChild(U.el("label", null, "安装朝向 R/P/Y °"));
+        mw.appendChild(U.el("label", null, "附加旋转 R/P/Y °"));
         var mIn = [];
         [0, 1, 2].forEach(function (k) {
           var i = U.el("input"); i.type = "number"; i.step = "1"; i.style.maxWidth = "62px";
@@ -886,8 +886,11 @@
         });
         form.appendChild(mw);
         var zeroBtn = U.el("button", "ghost", "以当前姿态为零");
-        zeroBtn.title = "把此刻 IMU 的读数当作建模坐标系的零姿态，反算安装朝向并立即保存；之后只显示相对这个姿态的变化";
-        var mBtnRow = U.el("div", "btnrow"); mBtnRow.appendChild(zeroBtn); form.appendChild(mBtnRow);
+        zeroBtn.title = "把此刻 IMU 的读数当作建模坐标系的零姿态，反算出变换并立即保存；之后基座显示相对这个姿态的变化";
+        var resetBtn = U.el("button", "ghost", "重置为单位变换");
+        resetBtn.title = "清掉轴向对应与附加旋转，让基座直接用 IMU 原始读数（RGB 轴一一对应）";
+        var mBtnRow = U.el("div", "btnrow");
+        mBtnRow.appendChild(zeroBtn); mBtnRow.appendChild(resetBtn); form.appendChild(mBtnRow);
         var effHint = hint(""); effHint.id = "base_eff"; form.appendChild(effHint);
         var liveHint = hint(""); liveHint.id = "base_live"; form.appendChild(liveHint);
         var curImu = function () {
@@ -905,7 +908,7 @@
           mw.style.display = on ? "" : "none";
           mBtnRow.style.display = on ? "" : "none";
           effHint.textContent = on
-            ? "轴向对应 = 每根建模轴在 IMU 上实际指的是哪根轴（含正负），第三根自动补齐；对不上就先用「以当前姿态为零」抓一次基准，再按需微调角度。改完立即保存。"
+            ? "基座是整条运动链的根：这里的变换决定 IMU 读数怎么变成基座姿态，所以改它的时候整臂会一起转到新姿态——这是预期行为，不是故障。轴向对应只定建模 X / Y 各指 IMU 的哪根轴，第三根按右手系自动补齐；不是 90° 的装配偏差填「附加旋转」。改完立即保存，刷新后仍在。"
               + (im ? "" : " 当前没有可用的 IMU 设备。")
             : "";
         };
@@ -944,7 +947,7 @@
             var mr = (im.mountRpy || [0, 0, 0]).slice();
             mr[k] = parseFloat(inp.value) || 0;
             mock.setImuMount(im.id, mr);
-            log.ok("安装朝向已保存：" + im.id + " " + fmtRpy(mr) + "°");
+            log.ok("附加旋转已保存：" + im.id + " " + fmtRpy(mr) + "°");
             syncMount();
           };
         });
@@ -954,7 +957,13 @@
           var rpy = APP.view3d.baseMountZero();
           if (!rpy) { log.warn("这台 IMU 还没有实时数据，无法取当前姿态作基准"); return; }
           mock.setImuMount(im.id, rpy);
-          log.ok("已把当前姿态设为基准：" + im.id + " 安装朝向 " + fmtRpy(rpy) + "°");
+          log.ok("已把当前姿态设为基准：" + im.id + " 变换 " + fmtRpy(rpy) + "°");
+          syncMount();
+        };
+        resetBtn.onclick = function () {
+          var im = curImu(); if (!im) return;
+          mock.setImuMount(im.id, [0, 0, 0]);
+          log.ok("已重置为单位变换：" + im.id + "（基座直接用 IMU 原始读数）");
           syncMount();
         };
         var bdRow = bd.parentNode, beRow = be[0].parentNode;
@@ -1571,8 +1580,8 @@
       var bst = APP.view3d.baseState();
       var f1 = function (v) { return U.fmt(v, 1); };
       bLive.textContent = bst.imuEuler
-        ? ("当前基座 R/P/Y：" + bst.euler.map(f1).join(" / ") + "°（已含安装朝向；IMU 原始 " + bst.imuEuler.map(f1).join(" / ") + "°）")
-        : ("当前基座 R/P/Y：" + bst.euler.map(f1).join(" / ") + "°（未取 IMU 输入）");
+        ? ("IMU 原始 R/P/Y：" + bst.imuEuler.map(f1).join(" / ") + "°　→　基座 R/P/Y：" + bst.euler.map(f1).join(" / ") + "°")
+        : ("基座 R/P/Y：" + bst.euler.map(f1).join(" / ") + "°（未取 IMU 输入）");
     }
   };
 
