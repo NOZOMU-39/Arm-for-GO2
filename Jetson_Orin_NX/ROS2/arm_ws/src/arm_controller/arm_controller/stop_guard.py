@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from typing import Dict, List
 
-DEFAULT_INTERVAL_S = 0.2
-DEFAULT_REPEATS = 5
+DEFAULT_INTERVAL_S = 0.05
+DEFAULT_REPEATS = 10
 
 
 class StopRepeater:
