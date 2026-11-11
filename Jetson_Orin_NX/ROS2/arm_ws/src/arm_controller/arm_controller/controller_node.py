@@ -149,6 +149,7 @@ class ArmControllerNode(Node):
         self._last_pub = {}
         self._last_pub_ts = {}
         self._jog_until = {}          # mid -> (deadline, seq)：速度点动看门狗
+        self._last_motion = {}        # mid -> monotonic：最近一次运动命令时刻；限幅只在 2s 内才补 0x81
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
         # JointCmd 用互斥回调组串行处理：MultiThreadedExecutor 下若并发进入
         # _on_joint_cmd，stop 与 jog 可能乱序（表现为某台不响应/停不下来）。
@@ -283,9 +284,14 @@ class ArmControllerNode(Node):
                 self._last_alarm = f"#{m['name']} 反馈{first}越限(只读模式, 未发停止帧)"
                 self.get_logger().warn(self._last_alarm)
                 return
-            # 越限新触发: 先发 0x81 停止保持, 再报警(先停后报; 持续越限不重复触发)
-            self._send(m["id"], bytes([0x81, 0, 0, 0, 0, 0, 0, 0]))
-            self._last_alarm = f"#{m['name']} 反馈{first}越限, 已发 0x81 停止保持"
+            # 越限新触发: 只有 2s 内刚发过运动命令才补 0x81；失能/上电初始化时
+            # 不能因反馈越限把 0x80 的电机重新施力（2026-11-11 主动力事故教训）。
+            last = self._last_motion.get(n)
+            if last is not None and time.monotonic() - last <= 2.0:
+                self._send(m["id"], bytes([0x81, 0, 0, 0, 0, 0, 0, 0]))
+                self._last_alarm = f"#{m['name']} 反馈{first}越限, 已发 0x81 停止保持"
+            else:
+                self._last_alarm = f"#{m['name']} 反馈{first}越限(无近期运动命令, 未发 0x81)"
             self.get_logger().warn(self._last_alarm)
 
     def _motor(self, mid: int):
@@ -351,11 +357,15 @@ class ArmControllerNode(Node):
             rot = arm_angles.out2rot(spd, m)
             frame = arm_build.BUILD_V3["SPEED"](rot) if m["proto"] == "V3" else arm_build.BUILD_V44["SPEED"](50, rot)
             self._send(mid, frame)
+            self._last_motion[mid] = time.monotonic()
             self._jog_until[mid] = (time.monotonic() + 0.35, seq)
             self.get_logger().info(f"JOG #{m['name']} {spd:+.2f}°/s")
             self._cmd_result(seq, mid, kind, True, f"jog {spd:+.2f}°/s")
             return
         self._jog_until.pop(mid, None)   # 位置/停止/失能/回位命令都撤销速度看门狗
+        if kind in (3, 4, 7):
+            self._last_motion.pop(mid, None)   # 停止/失能/使能后，限幅反馈不得再补 0x81
+
         v3_ready = self.tracks.of(int(msg.motor_id)).lastEnc is not None if m["proto"] == "V3" else True
         ok, why, frame = plan_command(m, v.alarm if v else None, int(msg.kind),
                                       float(msg.deg), float(msg.spd_dps),
@@ -366,6 +376,8 @@ class ArmControllerNode(Node):
             self._cmd_result(seq, mid, kind, False, why)
             return
         self._send(mid, frame)
+        if kind in (1, 2, 5):
+            self._last_motion[mid] = time.monotonic()
         self.get_logger().info(f"JointCmd #{m['name']} kind={kind}: {why}")
         self._cmd_result(seq, mid, kind, True, why)
 
