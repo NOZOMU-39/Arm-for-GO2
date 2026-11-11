@@ -1,0 +1,13 @@
+# 标定/偏移：把当前位置的显示角度定义为 calib_deg，只写 registry，不重写电机内部零位。
+# 与 SetZero(物理设零) 区分：本服务不会发 0x64/0x76，可回滚。
+int8 motor_id
+float32 calib_deg
+---
+bool ok
+string msg
+float32 new_e0
+float32 new_e4
+float32 lim_min_deg
+float32 lim_max_deg
+float32 rest_deg
+float32 default_pos_deg

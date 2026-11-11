@@ -1,17 +1,19 @@
 # AGENTS.md — 机械臂操作交互界面 DEMO（AI 接手文档）
 
-> 最后更新：2026-11-11
+> 最后更新：2026-11-12
 > 本文件只管 `机械臂操作交互界面\当前版本_新版界面\demo\`。旧正式界面的文档已移至 `机械臂操作交互界面\历史版本_旧正式界面\AGENTS_旧界面.md`；不要按旧文档操作本 demo。
 > 人类向说明见同目录 `README.md`（已同步：电机与 IMU 接真机；桌面启动器与 exe 打包完成；真机 IMU 录制已短录验证，会话可下载到本机/主动删除）；完成度以本文件 §4 为准。
 
 ## 1. 当前状态（2026-11-11）
 
 - **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动）；旧界面的限位/报警停止安全链与弹窗已移植进 demo；急停/失能在界面与 Jetson 手柄本地状态之间双向联动。2026-11-11 19:25 起为恢复真实遥测，`arm-telemetry.service` 以只读模式重新启动（controller read_only=true、gateway allow_joint_cmd=false/allow_can_send=false）；未发运动命令，#3 当前保持使能见下。电机当天一直上电。
-- **机械臂（2026-11-11 23:5x 只读遥测，用户断电重启后）**：四台在线；真实角度约 #1 **0.275°**、#2 **93.72°**、#3 **-130.43°**、#4 **-3.26°**；速度/电流 0、error 0。用户已断电重启并把 #3 放回上电位置；**#3 当前是否可失能/掉力必须现场确认，不能仅凭角度判断**；#4 在低处。23:4x 已用键盘与 Jetson 手柄验证首次运动自动恢复上力，均正常。`gamepad.service` **active**。**任何运动前先由用户现场确认、再切 motion 栈；界面已无「使能」按钮，首次运动自动发停止保持恢复上力。**#1 实际姿态仍需现场核实/重标。
+- **机械臂（2026-11-11 23:5x 只读遥测，用户断电重启后）**：四台在线；真实角度约 #1 **0.275°**、#2 **93.72°**、#3 **-171.29°**（显示已修正；上电位置档案 -171.46°）、#4 **-3.26°**；速度/电流 0、error 0。用户已断电重启并把 #3 放回上电位置；**#3 当前是否可失能/掉力必须现场确认，不能仅凭角度判断**；#4 在低处。23:4x 已用键盘与 Jetson 手柄验证首次运动自动恢复上力，均正常。`gamepad.service` **active**。**任何运动前先由用户现场确认、再切 motion 栈；界面已无「使能」按钮，首次运动自动发停止保持恢复上力。**#1 实际姿态仍需现场核实/重标。
 - **Jetson 当前栈（2026-11-11 19:25 起）**：`arm-telemetry.service` **active**（只读遥测：can_bridge + controller read_only=true + gateway allow_joint_cmd=false/allow_can_send=false）；tmux `ops:motion` 手动栈**已停**，无运动栈。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` **1000 Hz** + status 5 Hz）常驻；`input-map-sync.service`（8899）常驻；`gamepad.service` **active**（23:12:34 恢复，`/dev/input/js0` 已打开）。`can0` 不存在；旧 `arm-stack.service` 已 disable。恢复运动前先停只读 `arm-telemetry`、确认 8888/pcan 无旧进程，再按 §6 起手动 motion 栈。
 - **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。但 Jetson 侧 gateway `allow_joint_cmd=false`，最终闸门仍禁发；不要只看 bridge 的 `allow_commands=true` 就认为可以运动。
-- **四台电机**：1 基座云台Yaw（约 0.355°）、2 大臂Pitch（约 93.82°；界面限位 95°，静态姿态不再自动 0x81）、3 小臂Pitch（约 -170.54°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -4.72°）。部分「无响应」还要看方向；#2 上限 95°。
+- **四台电机**：1 基座云台Yaw（约 0.355°）、2 大臂Pitch（约 93.82°；界面限位 95°，静态姿态不再自动 0x81）、3 小臂Pitch（约 -171.29°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -4.72°）。部分「无响应」还要看方向；#2 上限 95°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量约 1.04 GB / 2 GB，`quota_removed=0`（会话减少是用户自己删测试）。
+- **2026-11-12 01:1x 控制/急停/界面标定实装（未真机运动）**：界面标定改为「只写控制器档案」：新增 controller `/set_calib`（`arm_controller/calib.py`，只改 E0/E4 并把限位/restDeg/defaultPosDeg 同步平移，不重写电机内部零位、不发 0x64/0x76）；bridge 新增 `POST /calib`，网关新增 0x0B → `/set_calib`。标定按钮先弹确认框，真机等控制器返回后才落本地；失败不写本地。输入设备 enabled 开关真正生效；点动速度上限 20→30°/s、rateHz 从输入映射读取。急停锁存、失能逐台确认、回默认逐台逻辑未改。
+- **验证**：`node --check` core/ui/input 通过；arm_controller pytest 113 passed（标定 4 项单跑通过）；无头 Edge 虚拟模式验证键盘点动、急停锁存/解除、标定确认框、真机分支用桩 `setCalib` 调通、无 console/page 错误。Jetson 已 colcon build（arm_interfaces/arm_controller/tcp_gateway），Windows bridge 已重启；**当前只读栈仍是旧进程，新 controller/gateway 未激活；未发运动/设零命令**。现场四台约 #1 0.27°、#2 93.71°、#3 -171.29°、#4 -4.74°，电流 0；#3 内部零位仍是上一轮误设后的状态，不得再用设零去修。
 - **最近提交**：`eb5f8c9`（修正 #2 5/2 测试残留记录）、`68920c3`（真机无遥测时角度显示“—”）、`af0c299`（界面通用文案去协议码/型号）、`b6d2a1d`（0x0A 限幅同步）、`6d298af`/`70b3885`（IMU 1000 Hz/30 min 验收）。
 
 ## 2. 文件地图
@@ -102,6 +104,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **限位静态越限不再自动 0x81（2026-11-11）**：`monitor` 只有在本台 1.5 s 内刚发过运动命令时才 `_stop`（0x81）；静态遥测越限只报警并提示反向，避免把 0x80 失能电机重新施力。#2 当前约 93.82°，界面上限 95°，不会触发。
 - **点动**：`jogStart` 先过 `blockJog`，`jogTick` 每 50–100 ms 检查 `jogStopReason`，到限位/锁存直接停并重发 stop-hold；点动速度受 `limMaxSpd` 限制。
 - **界面限幅同步 controller（2026-11-11 实现）**：安全页「保存限位」落盘后，真机模式下 `APP.real.pushLimits()` → `POST /limits` → bridge 发 0x0A → `tcp_gateway` 调 `/set_limits` 服务 → controller `RegistryStore.set_limits` 并 `_persist()` 写 `registry.json`。只写限幅，不发运动；controller 自己校验 `min<max`。服务结果由网关 0x08 ACK 回给 bridge 日志。2026-11-11 已在 Jetson 上联测：`/set_limits` 直连成功（#1/#2 写入）；独立 gateway 收 0x0A 后回 `{"kind":"limits","ok":true,...}`，registry 落盘成功；UI→bridge `/limits` 与整机联测待补。
+- **界面标定同步 controller（2026-11-12 实现，未真机调用）**：标定按钮先 `UI.confirm`，真机分支 `APP.real.setCalib(id, target)` → `POST /calib` → bridge 发 0x0B → `tcp_gateway` 调 `/set_calib` → `arm_controller/calib.py` 只改 registry 的 E0/E4 并把 `limMinDeg/limMaxDeg/restDeg/defaultPosDeg` 同步平移；**不重写电机内部零位、不发 0x64/0x76**。控制器成功返回后才 `mock.applyCalibResult`；失败不写本地。bridge `/calib` 用独立短连接等 ACK（15s），网关 ACK 带新 E0/E4/限位/参考位/默认位置。若标定后角度/限位与现场不符，先查 registry 备份与控制器返回值，不要再用物理设零。
 
 ## 5.3 手柄通信与安全状态联动（2026-11-11）
 
@@ -136,9 +139,9 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 ## 5.4 上电位置档案（2026-11-11 复查）
 
 - **旧版为什么记**：无抱闸，急停/掉电后关节可能无电甩动，V4 多圈计数丢整圈；旧界面在**人把臂摆到上电参考位**后比较显示差 ≈ N×turnDeg（容差 2°），N≠0 就把本地 registry 的 E4 直设为 `restDeg − raw`，只改显示层，不写 ROM。
-- **当前差异**：demo 的角度是 **Jetson controller 已换算后的显示角**，不是 demo 自己从 raw 算的；在 demo 改 E4 只会让显示与实机脱节，所以**不能在 demo 自动改 E4**。Jetson 侧已有 `arm_controller/rest.py` 纯函数和 `tools/rest_calib.py`（`--apply` 写 registry E4），是实际校正入口。
+- **当前差异**：demo 的角度是 **Jetson controller 已换算后的显示角**，不是 demo 自己从 raw 算的；在 demo 本地改 E4 只会让显示与实机脱节，所以 demo 的 `setZero` 只改本地配置，不直接写档案。真正写档案现在有两条路：①界面标定走 `POST /calib` → controller `/set_calib`，按用户指定角度软件平移 E0/E4 + 限位/参考位/默认位置（2026-11-12，不重写内部零位）；②丢圈/上电参考位校正仍走 `arm_controller/rest.py` + `tools/rest_calib.py --apply`。**两条都不是物理设零；不要用 SetZero 去替代标定。**
 - **当前 demo 实装**：安全页新增「核对上电位置」按钮；点之前确认整臂已在上电参考位（不是工作姿态）。核对逐台计算 `short=restDeg-angle`、`N=round(short/turnDeg)`、残差 ≤2° 判整数圈；只写日志/面板/横幅，**不写 E4、不发运动命令**。`turnDeg` 默认 V43=10°、V44=12.78°，`记录上电位置` 时自动补。设零后 `restStale=true`，核对会提示重标。
-- **结论**：需要保留上电位置偏差判断，但分成两层——demo 只做**人工触发的核对/告警**；真正 E4 修正走 Jetson `rest_calib.py --apply`。原因是没有“臂已在参考位”的可靠传感器，自动改正会在工作姿态下误校。
+- **结论**：需要保留上电位置偏差判断，但分成两层——demo 只做**人工触发的核对/告警**；丢圈校正走 Jetson `rest_calib.py --apply`，用户指定角度的软件坐标标定走界面 `/calib` → `/set_calib`。原因是没有“臂已在参考位”的可靠传感器，自动改正会在工作姿态下误校；两条路径都不得自动触发。
 
 ## 5.7 真机 IMU 录制（2026-11-11 接入）
 

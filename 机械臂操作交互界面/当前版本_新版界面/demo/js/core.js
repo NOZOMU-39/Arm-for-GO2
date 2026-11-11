@@ -857,19 +857,43 @@ window.APP = window.APP || {};
     },
     setZero: function (id, x) {
       var m = this.find(id);
-      if (!m) return;
-      var v = Number(x || 0);
+      if (!m) return false;
+      var v = Number(x);
+      if (!isFinite(v)) { log.error("标定角度不是数字"); return false; }
+      var cur = m.angle();
+      var delta = v - cur;
       if (m.proto === "V3") {
         m.E0 = m.raw - v * m.gear * m.dir;
         m.E0Date = new Date().toISOString().slice(0, 10);
       } else {
         m.E4 = v - m.raw / m.gear * m.dir;
       }
-      log.ok("标定完成：" + m.name + " 的当前位置定义为 " + U.fmt(v, 2) + "°" + (v === 0 ? "（零点）" : "（偏移）"));
-      if (m.restDeg != null) {
-        m.restStale = true;
-        log.warn("上电位置档案已失效：" + m.name + " 的零点/偏移变了，参考位显示角随之改变；请把臂摆回上电参考位后重新记录。");
+      /* 标定改变的是显示坐标；限位/上电参考/默认位置都在同一物理行程上，必须一起平移。 */
+      ["limMinDeg", "limMaxDeg", "restDeg", "defaultPosDeg"].forEach(function (k) {
+        if (m[k] != null && isFinite(Number(m[k]))) m[k] = Number(m[k]) + delta;
+      });
+      log.ok("标定完成：" + m.name + " 的当前位置定义为 " + U.fmt(v, 2) + "°" + (v === 0 ? "（零点）" : "（偏移）") + "；限位与参考位已同步平移");
+      persistMotors();
+      bus.emit("motor-cfg-changed", m);
+      return true;
+    },
+    applyCalibResult: function (id, r) {
+      /* 控制器已改 registry；把同一组值同步到界面本地配置，避免刷新后两边不一致。 */
+      var m = this.find(id);
+      if (!m || !r) return;
+      function num(k) {
+        var v = r[k];
+        return (v == null || v === "") ? null : (isFinite(Number(v)) ? Number(v) : null);
       }
+      var e0 = num("new_e0"), e4 = num("new_e4");
+      var lmin = num("lim_min_deg"), lmax = num("lim_max_deg");
+      var rest = num("rest_deg"), def = num("default_pos_deg");
+      if (e0 != null) m.E0 = e0;
+      if (e4 != null) m.E4 = e4;
+      if (lmin != null) m.limMinDeg = lmin;
+      if (lmax != null) m.limMaxDeg = lmax;
+      if (rest != null) m.restDeg = rest;
+      if (def != null) m.defaultPosDeg = def;
       persistMotors();
       bus.emit("motor-cfg-changed", m);
     },
@@ -1170,6 +1194,15 @@ window.APP = window.APP || {};
           else log.info("限幅已同步到 Jetson controller：" + id);
         }).catch(function (e) { log.warn("限幅同步请求失败：" + e.message); });
     },
+    setCalib: function (id, calibDeg) {
+      /* 界面标定 → bridge /calib → gateway 0x0B → controller /set_calib。
+         只写 controller 档案（E0/E4 + 限位/参考位/默认位置一起平移），不写 ROM。 */
+      if (!REAL.active) return Promise.reject(new Error("真机未连接"));
+      return fetch(realUrl() + "/calib", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ motor_id: Number(id), calib_deg: Number(calibDeg) })
+      }).then(function (r) { return r.json(); });
+    },
     readGamepadCtl: function () {
       /* 连接/刷新时把 Jetson 手柄本地急停状态拉回界面，避免两边状态不一致。 */
       if (!REAL.active || !REAL.jetsonHost) return;
@@ -1413,7 +1446,11 @@ window.APP = window.APP || {};
     if (!isFinite(sp) || sp <= 0) sp = 10;
     if (m.limMaxSpd != null && sp > m.limMaxSpd) { log.warn("点动速度 " + sp + "°/s 被限到 " + m.limMaxSpd + "°/s"); sp = m.limMaxSpd; }
     if (APP.limit && !APP.limit.blockJog(m, dir > 0 ? 1 : -1, sp)) return false;
-    JOG.speedDps = Math.max(0.5, Math.min(20, sp));
+    /* 20°/s 硬顶会把加速倍率 2 和 5 都压成同一速度；controller 侧只到 30，
+       这里放到 30，让 fastMul 真正生效。 */
+    JOG.speedDps = Math.max(0.5, Math.min(30, sp));
+    var rateCfg = Number((mock.cfg && mock.cfg.inputs && mock.cfg.inputs.jog && mock.cfg.inputs.jog.rateHz) || 10);
+    JOG.rateHz = Math.max(5, Math.min(20, isFinite(rateCfg) ? rateCfg : 10));
     if (JOG.timer) jogStop(JOG.id);
     JOG.stopToken++;                  // 取消上一轮尚未发完的停止重发
     JOG.id = Number(id); JOG.dir = dir > 0 ? 1 : -1;

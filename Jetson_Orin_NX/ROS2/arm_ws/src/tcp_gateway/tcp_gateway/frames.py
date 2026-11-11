@@ -29,6 +29,7 @@ FRAME_JOINT_CMD = 0x07   # 语义关节指令(JSON) → /arm/remote_cmd, 由 con
 FRAME_CMD_ACK = 0x08     # 0x07 的网关级应答(JSON: ok/error/motor_id)
 FRAME_RECORD_CMD = 0x09  # IMU 录制控制(JSON) → imu_daemon ctl.sock；不经过运动链
 FRAME_SET_LIMITS = 0x0A  # 软限幅设置(JSON) → /set_limits 服务；写 registry，不动电机
+FRAME_SET_CALIB = 0x0B   # 零点/偏移标定(JSON) → /set_calib 服务；只写 registry，不动电机
 
 # 命令码
 CMD_ENABLE_BATCH = 0x0A13
@@ -69,6 +70,27 @@ def decode_joint_cmd(payload: bytes) -> dict | None:
     if not math.isfinite(deg) or not math.isfinite(spd):
         return None
     return {"seq": seq, "motor_id": motor_id, "kind": kind, "deg": deg, "spd_dps": spd}
+
+
+def decode_set_calib(payload: bytes) -> dict | None:
+    """0x0B 载荷 → {seq, motor_id, calib_deg}；只写 registry，服务端仍校验角度有限。"""
+    try:
+        obj = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    try:
+        seq = int(obj.get("seq", 0))
+        motor_id = int(obj.get("motor_id", 0))
+        calib_deg = float(obj.get("calib_deg", 0.0))
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= seq <= 0xFFFFFFFF) or not (1 <= motor_id <= 32):
+        return None
+    if not math.isfinite(calib_deg):
+        return None
+    return {"seq": seq, "motor_id": motor_id, "calib_deg": calib_deg}
 
 
 def decode_set_limits(payload: bytes) -> dict | None:

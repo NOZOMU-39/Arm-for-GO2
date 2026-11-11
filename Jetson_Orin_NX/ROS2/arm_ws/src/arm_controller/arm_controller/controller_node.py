@@ -27,12 +27,13 @@ from std_msgs.msg import String
 
 from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState, RegistryEntry
 from arm_interfaces.srv import (GetRegistry, RemoveRegistryEntry, SafetyReset,
-                                Scan, SetLimits, SetRegistry, SetZero)
+                                Scan, SetCalib, SetLimits, SetRegistry, SetZero)
 from arm_protocol import angles as arm_angles
 from arm_protocol import build as arm_build
 from arm_protocol import parse as arm_parse
 from arm_protocol.bytes_ops import pad8
 
+from .calib import apply_calibration
 from .commands import plan_command
 from .enable_guard import DisableTracker, command_allowed
 from .stop_guard import StopRepeater
@@ -148,11 +149,13 @@ class ArmControllerNode(Node):
                          ("remove_registry_entry", self._on_remove_entry),
                          ("set_limits", self._on_set_limits),
                          ("scan", self._on_scan),
+                         ("set_calib", self._on_set_calib),
                          ("set_zero", self._on_set_zero)):
             self.create_service({"safety_reset": SafetyReset, "get_registry": GetRegistry,
                                  "set_registry": SetRegistry,
                                  "remove_registry_entry": RemoveRegistryEntry,
                                  "set_limits": SetLimits, "scan": Scan,
+                                 "set_calib": SetCalib,
                                  "set_zero": SetZero}[name], name, cb)
 
         self.pub_state = self.create_publisher(MotorState, "/arm/motor_states", Q())
@@ -722,6 +725,43 @@ class ArmControllerNode(Node):
         response.ok = True
         response.online_ids = online
         response.diag = " | ".join(diag)
+        return response
+
+    def _on_set_calib(self, request, response):
+        """界面的零点/偏移标定：只改 registry 显示坐标，不重写电机内部零位。
+
+        用户 2026-11-12 明确：上电姿态不是零点，零点只能由用户在界面上显式定义。
+        因此这里不做 0x64/0x76，也不动电机；V4 调 E4、V3 调 E0，并把限位、
+        上电参考位、默认位置一起平移，保持同一物理行程。结果可回滚、可复核。
+        """
+        mid = int(request.motor_id)
+        m = self._motor(mid)
+        if m is None:
+            response.ok = False
+            response.msg = f"#{mid} 不在注册表中"
+            return response
+        v = self.views.get(mid)
+        if v is None or not isinstance(v.last_angle, (int, float)):
+            response.ok = False
+            response.msg = "尚未收到该电机角度反馈, 请稍候再操作"
+            return response
+        try:
+            result = apply_calibration(m, float(v.last_angle), float(request.calib_deg))
+        except ValueError as exc:
+            response.ok = False
+            response.msg = str(exc)
+            return response
+        self._persist()
+        # 立即把显示角改成目标值；下一次轮询会用新 E0/E4 重算，不会回到旧值。
+        v.last_angle = float(request.calib_deg)
+        response.ok = True
+        response.msg = f"#{m['name']} 已标定: 当前位置 = {float(request.calib_deg):.2f}° (只写档案)"
+        response.new_e0 = float(result["new_e0"])
+        response.new_e4 = float(result["new_e4"])
+        response.lim_min_deg = float(result["lim_min_deg"])
+        response.lim_max_deg = float(result["lim_max_deg"])
+        response.rest_deg = float(result["rest_deg"])
+        response.default_pos_deg = float(result["default_pos_deg"])
         return response
 
     def _on_set_zero(self, request, response):
