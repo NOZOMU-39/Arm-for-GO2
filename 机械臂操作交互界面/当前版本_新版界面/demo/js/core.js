@@ -166,8 +166,8 @@ window.APP = window.APP || {};
       },
       keyboard: { enabled: true },
       mouse: { enabled: true },
-      /* 按住连续点动：频率 × 步长 = 速度；加速键乘 fastMul */
-      jog: { rateHz: 10, stepDeg: 0.5, fastMul: 5 },
+      /* 按住连续点动：基础速度 10°/s，按住加速键乘 fastMul（默认 1，最大 5），总上限 maxDps=50 */
+      jog: { rateHz: 10, stepDeg: 0.5, baseDps: 10, maxDps: 50, fastMul: 1 },
       /* 动作 → 绑定的映射表，首次运行由 js/input.js 生成默认值 */
       map: null,
       /* 映射同步到 Jetson：连上后自动推，端口是 Jetson 上同步服务的端口 */
@@ -1551,9 +1551,11 @@ window.APP = window.APP || {};
     if (!isFinite(sp) || sp <= 0) sp = 10;
     if (m.limMaxSpd != null && sp > m.limMaxSpd) { log.warn("点动速度 " + sp + "°/s 被限到 " + m.limMaxSpd + "°/s"); sp = m.limMaxSpd; }
     if (APP.limit && !APP.limit.blockJog(m, dir > 0 ? 1 : -1, sp)) return false;
-    /* 20°/s 硬顶会把加速倍率 2 和 5 都压成同一速度；controller 侧只到 30，
-       这里放到 30，让 fastMul 真正生效。 */
-    JOG.speedDps = Math.max(0.5, Math.min(30, sp));
+    /* 速度上限来自输入映射的 maxDps（默认 50）：基础 10°/s × 倍率 5 = 50。
+       控制器那边同样放到 50，界面显示多少就发多少，不再被静默截断。 */
+    var maxCfg = Number(mock.cfg && mock.cfg.inputs && mock.cfg.inputs.jog && mock.cfg.inputs.jog.maxDps);
+    if (!isFinite(maxCfg) || maxCfg <= 0) maxCfg = 50;
+    JOG.speedDps = Math.max(0.5, Math.min(maxCfg, sp));
     var rateCfg = Number((mock.cfg && mock.cfg.inputs && mock.cfg.inputs.jog && mock.cfg.inputs.jog.rateHz) || 10);
     JOG.rateHz = Math.max(5, Math.min(20, isFinite(rateCfg) ? rateCfg : 10));
     if (JOG.timer) jogStop(JOG.id);

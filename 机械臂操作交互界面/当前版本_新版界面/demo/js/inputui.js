@@ -147,33 +147,50 @@
     /* 点动参数 */
     var card1 = U.el("div", "inp-card");
     card1.appendChild(U.el("div", "inp-cardtitle", "点动参数"));
-    function numRow(label, val, step, onSet, unit) {
-      var r = U.el("div", "row");
+    /* 统一格式：名称 + 滑动条 + 可直接编辑的数字框（两处联动） */
+    function sliderRow(label, opt) {
+      var r = U.el("div", "row inp-slide");
       r.appendChild(U.el("label", null, label));
-      var i = U.el("input"); i.type = "number"; i.step = step || "1"; i.value = val;
-      i.onchange = function () { onSet(parseFloat(i.value) || 0); };
-      r.appendChild(i);
-      if (unit) r.appendChild(U.el("span", "inp-unit", unit));
+      var range = U.el("input", "inp-range"); range.type = "range";
+      var num = U.el("input", "inp-num"); num.type = "number";
+      [range, num].forEach(function (el) { el.min = opt.min; el.max = opt.max; el.step = opt.step; });
+      function clamp(v) {
+        var x = Number(v);
+        if (!isFinite(x)) x = opt.value;
+        return Math.max(opt.min, Math.min(opt.max, x));
+      }
+      function show(v) {
+        var x = clamp(v);
+        range.value = x;
+        num.value = x.toFixed(opt.digits);
+      }
+      range.oninput = function () { var v = clamp(range.value); num.value = v.toFixed(opt.digits); opt.onSet(v); };
+      num.onchange = function () { var v = clamp(num.value); show(v); opt.onSet(v); };
+      r.appendChild(range);
+      r.appendChild(num);
+      if (opt.unit) r.appendChild(U.el("span", "inp-unit", opt.unit));
+      show(opt.value);
       card1.appendChild(r);
-      return i;
+      return r;
     }
-    numRow("加速倍率", ci.jog.fastMul, "0.5", function (v) { ci.jog.fastMul = Math.max(1, v); store.save(); if (IN.syncSchedule) IN.syncSchedule(); }, "×");
-    /* 摇杆死区：滑杆实时生效，越大越不灵敏 */
-    var dzRow = U.el("div", "row");
-    dzRow.appendChild(U.el("label", null, "摇杆死区"));
-    var dzIn = U.el("input", "inp-range"); dzIn.type = "range"; dzIn.min = "0.05"; dzIn.max = "0.60"; dzIn.step = "0.01";
-    var dzVal = (ci.gamepad && ci.gamepad.deadzone) || 0.35;
-    dzIn.value = dzVal;
-    var dzOut = U.el("span", "inp-unit", Number(dzVal).toFixed(2));
-    dzIn.oninput = function () {
-      ci.gamepad = ci.gamepad || {};
-      ci.gamepad.deadzone = Math.max(0.05, Math.min(0.6, parseFloat(dzIn.value) || 0.35));
-      dzOut.textContent = ci.gamepad.deadzone.toFixed(2);
-      store.save();
-      if (IN.syncSchedule) IN.syncSchedule();
-    };
-    dzRow.appendChild(dzIn); dzRow.appendChild(dzOut);
-    card1.appendChild(dzRow);
+    card1.appendChild(U.el("div", "inp-note", "基础速度 10°/s，按住加速键按倍率提速，最高 50°/s（倍率 5 倍正好到顶）。"));
+    sliderRow("加速倍率", {
+      min: 1, max: 5, step: 0.1, digits: 1, unit: "×", value: Number(ci.jog.fastMul) || 1,
+      onSet: function (v) {
+        ci.jog.fastMul = Math.round(v * 10) / 10;
+        store.save();
+        if (IN.syncSchedule) IN.syncSchedule();
+      }
+    });
+    sliderRow("摇杆死区", {
+      min: 0.05, max: 0.6, step: 0.01, digits: 2, unit: "", value: Number(ci.gamepad && ci.gamepad.deadzone) || 0.35,
+      onSet: function (v) {
+        ci.gamepad = ci.gamepad || {};
+        ci.gamepad.deadzone = Math.round(v * 100) / 100;
+        store.save();
+        if (IN.syncSchedule) IN.syncSchedule();
+      }
+    });
     card1.appendChild(U.el("div", "inp-note", "死区越大越不灵敏：推过死区才算按下，退回死区的六成才算松开。斜推只认一个方向；一旦拨动，必须回正到中心后才能换方向（不能从上直接转到右）。Jetson 手柄同样生效，改完约 1 秒同步到板上；切换电机另有 180ms 冷却。"));
     right.appendChild(card1);
 

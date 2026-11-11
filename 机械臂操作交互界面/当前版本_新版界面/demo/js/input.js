@@ -126,14 +126,19 @@
   function ensureMap() {
     var c = cfg();
     ensureDeadzone();
-    /* 2026-11-11：旧配置里 rateHz=30 会在界面一连上就推回 Jetson，
-       把板上刚改好的 10 Hz 又覆盖掉；fastMul=2 也让加速看起来没效果。
-       只迁一次，之后用户在面板里改仍有效。 */
+    /* 2026-11-11：旧配置里 rateHz=30 会在界面一连上就推回 Jetson，把板上刚改好的 10 Hz 又覆盖掉。 */
     var j = c.jog || (c.jog = {});
     if (j.rateMigrated !== 2) {
       if (!isFinite(Number(j.rateHz)) || Number(j.rateHz) === 30) j.rateHz = 10;
-      if (!isFinite(Number(j.fastMul)) || Number(j.fastMul) === 2) j.fastMul = 5;
       j.rateMigrated = 2;
+      store.save();
+    }
+    /* 2026-11-12：加速模型改为「基础 10°/s，倍率 1–5，上限 50°/s」；旧的倍率值一律回到 1。 */
+    if (j.modelVersion !== 3) {
+      if (!isFinite(Number(j.baseDps)) || Number(j.baseDps) <= 0) j.baseDps = 10;
+      if (!isFinite(Number(j.maxDps)) || Number(j.maxDps) < Number(j.baseDps)) j.maxDps = 50;
+      j.fastMul = 1;
+      j.modelVersion = 3;
       store.save();
     }
     var broken = !c.map || !c.map.keyboard || !c.map.gamepad || !c.map.mouse || !c.map.keyboard["jog:+"];
@@ -144,6 +149,22 @@
       var k = c.map.keyboard;
       if (k.estop || k.estopReset || k.stopAll || !k.estopToggle || !k.goDefault) c.map = defaultMap();
       c.mapVersion = 2; store.save();
+    }
+    /* 扳机（轴 4/5）静止值是 -1、按下往 +1 走，绑定方向必须是正向，否则静止时就算“已按下”。
+       2026-11-12 用户报「不按加速反而更快」就是旧映射里 fast 绑成 LT 且 dir=-1 造成的。 */
+    var trigFixed = 0;
+    if (c.map && c.map.gamepad) {
+      Object.keys(c.map.gamepad).forEach(function (a) {
+        var b = c.map.gamepad[a];
+        if (b && b.type === "axis" && (Number(b.index) === 4 || Number(b.index) === 5) && Number(b.dir) !== 1) {
+          b.dir = 1; trigFixed += 1;
+        }
+      });
+    }
+    if (trigFixed) {
+      store.save();
+      schedulePush();
+      log.warn("已纠正扳机绑定方向 " + trigFixed + " 处（扳机静止为 -1，必须按正向触发）");
     }
     if (gamepadMapUnsafe(c.map)) {
       /* 2026-11-11 事故：点动+/- 被绑成 LT-（扳机静止值 -1），点动永远有效；
@@ -175,6 +196,7 @@
     var glyph;
     if (b.index === 0 || b.index === 2) glyph = b.dir < 0 ? "←" : "→";
     else if (b.index === 1 || b.index === 3) glyph = b.dir < 0 ? "↑" : "↓";
+    else if (b.index === 4 || b.index === 5) glyph = "";   /* 扳机只有“按下”一个方向 */
     else glyph = b.dir < 0 ? "−" : "+";
     return padAxisName(b.index) + glyph;
   }
@@ -532,7 +554,12 @@
     var jog = c.jog || {};
     var rate = Math.max(1, Number(jog.rateHz) || 10);
     var step = Math.max(0.01, Number(jog.stepDeg) || 1);
-    var mul = act.fast ? Math.max(1, Number(jog.fastMul) || 5) : 1;
+    /* 基础 10°/s；按住加速键乘倍率（1–5）；两者都受 maxDps（默认 50）上限约束。 */
+    var baseDps = Math.max(0.5, Number(jog.baseDps) || 10);
+    var maxDps = Math.max(baseDps, Number(jog.maxDps) || 50);
+    var fMul = Math.min(5, Math.max(1, Number(jog.fastMul) || 1));
+    var speedDps = Math.min(maxDps, act.fast ? baseDps * fMul : baseDps);
+    var mul = speedDps / baseDps;
     var per = dt * rate;
     var jogKeys = Object.keys(act).filter(function (a) { return a.indexOf("jog:") === 0; });
     if (APP.real && APP.real.active) {
@@ -543,7 +570,7 @@
       if (jogKeys.length && mid != null) dir = jogKeys[0] === "jog:+" ? 1 : -1;
       if (dir && (jogReal.id !== mid || jogReal.dir !== dir)) {
         if (jogReal.id != null) APP.jogStop(jogReal.id);
-        if (APP.jogStart(mid, dir, 10 * mul)) { jogReal.id = mid; jogReal.dir = dir; }
+        if (APP.jogStart(mid, dir, speedDps)) { jogReal.id = mid; jogReal.dir = dir; }
         else { jogReal.id = mid; jogReal.dir = dir; }   // 启动失败也别每帧重试刷日志
       } else if (!dir && jogReal.id != null) {
         APP.jogStop(jogReal.id);
@@ -680,7 +707,7 @@
     return {
       schema: MAP_SCHEMA,
       savedAt: new Date().toISOString(),
-      jog: { stepDeg: c.jog.stepDeg, rateHz: c.jog.rateHz, fastMul: c.jog.fastMul },
+      jog: { stepDeg: c.jog.stepDeg, rateHz: c.jog.rateHz, baseDps: c.jog.baseDps, maxDps: c.jog.maxDps, fastMul: c.jog.fastMul },
       /* 界面上已去掉“键鼠/手柄”开关：映射一律生效，同步给 Jetson 的也恒为启用，
          避免旧配置里残留的 enabled=false 让手柄在板上被一直忽略。 */
       gamepad: { enabled: true, deadzone: c.gamepad.deadzone },

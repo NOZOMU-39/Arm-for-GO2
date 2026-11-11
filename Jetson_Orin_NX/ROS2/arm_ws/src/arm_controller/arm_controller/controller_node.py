@@ -506,7 +506,9 @@ class ArmControllerNode(Node):
                 self._cmd_result(seq, mid, kind, False, why)
                 return
             lim = m.get("limMaxSpd")
-            lim = float(lim) if isinstance(lim, (int, float)) and math.isfinite(float(lim)) and lim > 0 else 30.0
+            # 未设注册表限速时的默认上限：2026-11-12 由 30 提到 50，
+            # 与界面「基础 10°/s × 倍率 1–5 = 最高 50°/s」对齐，不再静默截断倍率。
+            lim = float(lim) if isinstance(lim, (int, float)) and math.isfinite(float(lim)) and lim > 0 else 50.0
             spd = max(-lim, min(lim, float(msg.spd_dps)))
             if abs(spd) < 1e-6:
                 why = "速度 0，应使用 STOP_HOLD(kind=3)"
