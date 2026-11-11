@@ -27,6 +27,7 @@ FRAME_CAN_BATCH = 0x05
 FRAME_TELEMETRY = 0x06   # 遥测推送(JSON, 订阅后才有; 旧客户端不会收到)
 FRAME_JOINT_CMD = 0x07   # 语义关节指令(JSON) → /arm/joint_cmd, 由 controller 做限幅/安全链
 FRAME_CMD_ACK = 0x08     # 0x07 的网关级应答(JSON: ok/error/motor_id)
+FRAME_RECORD_CMD = 0x09  # IMU 录制控制(JSON) → imu_daemon ctl.sock；不经过运动链
 
 # 命令码
 CMD_ENABLE_BATCH = 0x0A13

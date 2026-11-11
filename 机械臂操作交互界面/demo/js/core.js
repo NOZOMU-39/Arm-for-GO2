@@ -407,7 +407,7 @@ window.APP = window.APP || {};
     started: false,
     estop: false,
     imus: [],
-    rec: { active: false, startedAt: 0, tag: "", sessions: [] },
+    rec: { active: false, startedAt: 0, tag: "", sessions: [], real: false, dir: "", usageBytes: 0, quotaGb: 0 },
     sync: { lagMs: 0.21, updatedAt: 0 },
     t0: Date.now(),
 
@@ -532,6 +532,44 @@ window.APP = window.APP || {};
       log.ok("扫描完成：共 " + found.length + " 台；换型号请到该设备『设置』里改型号与波特率档位");
       return found;
     },
+    realRecord: function (op, args) {
+      if (!APP.real || !APP.real.active) { log.warn("真机未连接，录制控制跳过"); return; }
+      var body = Object.assign({ op: op }, args || {});
+      var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 3000) : null;
+      var opts = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+      if (ctrl) opts.signal = ctrl.signal;
+      fetch(realUrl() + "/record", opts).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j || !j.ok) log.error("录制控制失败：" + ((j && j.error) || "未知原因"));
+        else log.info("录制控制已下发：" + op + (body.tag ? " · " + body.tag : ""));
+      }).catch(function (e) {
+        log.warn("录制控制发送失败：" + e.message);
+      }).finally(function () { if (timer) clearTimeout(timer); });
+    },
+    applyRealRecord: function (obj) {
+      var r = this.rec;
+      r.real = true;
+      r.active = !!obj.recording;
+      r.tag = obj.tag || "";
+      r.dir = obj.dir || "";
+      r.usageBytes = Number(obj.usage_bytes) || 0;
+      r.quotaGb = Number(obj.quota_gb) || 0;
+      r.sessions = (obj.sessions || []).slice().sort(function (a, b) {
+        return String(b.created || "").localeCompare(String(a.created || ""));
+      }).map(function (s) {
+        return {
+          name: s.name || "", dir: s.path || s.name || "",
+          start: s.created || "", sizeMB: (Number(s.size) || 0) / (1024 * 1024),
+          keep: !!s.keep, state: s.state || "", dur: null, channels: [], real: true
+        };
+      });
+      var sig = JSON.stringify({ a: r.active, t: r.tag, d: r.dir, s: r.sessions.map(function (x) {
+        return [x.name, x.keep, x.state, Math.round(x.sizeMB * 10)];
+      }) });
+      if (sig === r._sig) return;
+      r._sig = sig;
+      bus.emit("rec-changed");
+    },
     recordChannels: function () {
       var cfg = store.cfg.record || {};
       var items = cfg.items || [];
@@ -553,6 +591,14 @@ window.APP = window.APP || {};
       return out;
     },
     startRecord: function (tag) {
+      if (this.rec.real && APP.real.active) {
+        if (this.rec.active) { log.warn("imu_daemon 已经在录制：" + this.rec.tag); return; }
+        var d0 = new Date();
+        function p0(n) { return String(n).length < 2 ? "0" + n : String(n); }
+        var realTag = tag || ("rec_" + p0(d0.getHours()) + p0(d0.getMinutes()) + p0(d0.getSeconds()));
+        this.realRecord("start", { tag: realTag });
+        return;
+      }
       if (this.rec.active) { log.warn("已经在录制中：" + this.rec.tag); return; }
       var chans = this.recordChannels();
       if (!chans.length) { log.error("录制没有选中任何通道：先在左侧『录制』里勾设备与参数"); return; }
@@ -566,6 +612,11 @@ window.APP = window.APP || {};
       bus.emit("rec-changed");
     },
     stopRecord: function () {
+      if (this.rec.real && APP.real.active) {
+        if (!this.rec.active) { log.warn("当前没有在录制"); return; }
+        this.realRecord("stop", {});
+        return;
+      }
       if (!this.rec.active) { log.warn("当前没有在录制"); return; }
       var dur = (Date.now() - this.rec.startedAt) / 1000;
       var frames = Math.round(dur * 1000);
@@ -630,11 +681,13 @@ window.APP = window.APP || {};
       log.warn("已删除 IMU：" + nm);
     },
     setKeep: function (name, on) {
+      if (this.rec.real && APP.real.active) { this.realRecord("keep", { dir: name, keep: !!on }); return; }
       this.rec.sessions.forEach(function (x) { if (x.name === name) x.keep = !!on; });
       log.ok((on ? "已锁定：" : "已解锁：") + name + (on ? "（配额清理不会删）" : ""));
       bus.emit("rec-changed");
     },
     saveSession: function (name) {
+      if (this.rec.real) { log.warn("真机会话在 Jetson ~/imu_data/" + name + "；导出用 imu_core.exporter（界面不下载大文件）"); return null; }
       var s = this.rec.sessions.filter(function (x) { return x.name === name; })[0];
       if (!s) return null;
       var data = { schema: "arm-demo-session-v1", name: s.name, tag: s.tag, startedAt: s.startedAt,
@@ -651,6 +704,7 @@ window.APP = window.APP || {};
       return data;
     },
     removeSession: function (name) {
+      if (this.rec.real) { log.warn("真机会话不能从界面删除；文件在 Jetson ~/imu_data/" + name); return; }
       this.rec.sessions = this.rec.sessions.filter(function (x) { return x.name !== name; });
       log.warn("已从列表删除录制会话：" + name);
       bus.emit("rec-changed");
@@ -982,6 +1036,7 @@ window.APP = window.APP || {};
         if (APP.limit) APP.limit.clear(m.id);
       });
       log.warn("真机连接：四台按「已失能」处理，运动前请先点顶部「使能」");
+      if (mock.rec) { mock.rec.real = true; mock.rec.sessions = []; mock.rec.active = false; mock.rec._sig = ""; }
       /* 真机模式: 第一条 IMU 真数据到达前，界面显示“—”，不把上一轮模拟值当实时值 */
       (mock.imus || []).forEach(function (im) {
         im.realSeen = false; im.lastRealMs = 0; im.realUuid = "";
@@ -995,6 +1050,7 @@ window.APP = window.APP || {};
     stop: function () {
       REAL.active = false;
       REAL.link = false;
+      if (mock.rec) mock.rec.real = false;
       if (REAL.es) { try { REAL.es.close(); } catch (e) {} REAL.es = null; }
       bus.emit("real-link", false);
       log.warn("已停止订阅真机遥测");
@@ -1114,6 +1170,8 @@ window.APP = window.APP || {};
         var head = "控制器 seq=" + (obj.seq == null ? "?" : obj.seq) + " #" + obj.motor_id + " kind=" + obj.kind;
         if (obj.ok) log.ok("控制器放行：" + head + "（" + (obj.reason || "已下发") + "）");
         else log.warn("控制器拒绝：" + head + "（" + (obj.reason || "未知原因") + "）");
+      } else if (obj.type === "record") {
+        mock.applyRealRecord(obj);
       } else if (obj.type === "gamepad") {
         if (obj.action === "home_fail" || obj.action === "cmd_fail") log.warn("手柄：" + (obj.text || ""));
         else log.info("手柄：" + (obj.text || ""));

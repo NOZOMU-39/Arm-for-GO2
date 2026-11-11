@@ -2,7 +2,7 @@
 
 > 最后更新：2026-11-11
 > 本文件只管 `机械臂操作交互界面\demo\`。上级 `机械臂操作交互界面\AGENTS.md` 的 §1–10 描述的是旧正式界面（`index.html` + `main.py` + pywebview），不是本 demo 现状；两边不要混读。
-> 人类向说明见同目录 `README.md`（已同步：电机与 IMU 接真机；桌面启动器与 exe 打包完成；真机 IMU 录制未完成）；完成度以本文件 §4 为准。
+> 人类向说明见同目录 `README.md`（已同步：电机与 IMU 接真机；桌面启动器与 exe 打包完成；真机 IMU 录制已接 UI，但受配额限制未实际开录）；完成度以本文件 §4 为准。
 
 ## 1. 当前状态（2026-11-11）
 
@@ -67,7 +67,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 | 三维、场景树、关节/连杆/传感器编辑器 | 完成代理几何与 FK；SLDPRT 未导入，STL 只在内存 |
 | 输入映射 | 界面完成，键鼠可用；输入映射同步服务已常驻；Jetson 手柄已实测（切换/日志/#4 点动），Windows 手柄待测 |
 | IMU 面板 | 完成：真机姿态/角速度/加计/温度/质量位/UUID；掉线或 >2 s 无新样本显示「—」 |
-| 录制 | 只有界面和模拟会话；真机 IMU 录制没接进界面 |
+| 录制 | 真机已接：0x09 → gateway → imu_daemon ctl.sock；开始/停止/会话/保留/路径；会话来自 ~/imu_data。界面勾选只作标记，daemon 始终录两路 1000 Hz 原始流；大文件导出仍走 imu_core.exporter。因配额 2093 MB / 2 GB，实际开录未测 |
 | 桌面启动器 | 完成：`demo_launcher.py` + `启动Demo.bat` + `demo_app.spec`；固定真机、隐藏虚拟开关、复用/启动 real_bridge；onedir exe 已生成并实测（开窗/`--bridge` 子进程/关窗回收桥） |
 | 使能（enable） | 已部署并验证：界面顶部「使能」→ kind=7 → controller 0x88；失能后运动被 UI 拦截，必须先在界面使能。2026-11-11 在真机模式的实际界面点「使能」→ 四台 CAN tx 首字节 136（0x88），点「停止（失能）」→ 四台 128（0x80），0x80 后无 0x81；界面默认按失能态进入 |
 
@@ -134,6 +134,14 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **当前 demo 实装**：安全页新增「核对上电位置」按钮；点之前确认整臂已在上电参考位（不是工作姿态）。核对逐台计算 `short=restDeg-angle`、`N=round(short/turnDeg)`、残差 ≤2° 判整数圈；只写日志/面板/横幅，**不写 E4、不发运动命令**。`turnDeg` 默认 V43=10°、V44=12.78°，`记录上电位置` 时自动补。设零后 `restStale=true`，核对会提示重标。
 - **结论**：需要保留上电位置偏差判断，但分成两层——demo 只做**人工触发的核对/告警**；真正 E4 修正走 Jetson `rest_calib.py --apply`。原因是没有“臂已在参考位”的可靠传感器，自动改正会在工作姿态下误校。
 
+## 5.7 真机 IMU 录制（2026-11-11 接入）
+
+- **控制链**：界面 `POST /record` → `real_bridge` 的 `send_record_cmd` 走常驻命令连接 0x09 → `tcp_gateway` 的 `_handle_record` 直接连 `~/.local/share/imu/ctl.sock` → `imu_daemon` 的 `record.start/stop`、`sessions`、`keep`。不经过 controller 或运动链。
+- **状态链**：gateway 每秒读 `status`、每 5 秒读 `sessions`，广播 `type="record"`（recording/tag/dir/usage_bytes/quota_gb/sessions）；bridge 缓存并在新 SSE 订阅时补一帧；界面 `mock.applyRealRecord` 更新会话列表。
+- **语义**：daemon 始终写两路 IMU 的 1000 Hz 原始流，界面「录制通道」勾选只作标记，不裁剪数据；会话字段来自 `quota_mod.list_sessions`：name/path/size/created/keep/state/frames。
+- **界面**：真机模式「开始录制/停止录制」调真实 daemon；会话行显示名称、大小、closed/recording、锁定状态；「保留/取消」走 `keep`；「路径」复制 `~/imu_data/<name>`；大文件导出仍用 `imu_core.exporter`，界面不下载。
+- **未实测**：`~/imu_data` 2093 MB / 2 GB，开录可能触发配额清理，本轮只验证状态/会话同步，没有开录；清配额或扩盘后再做开始/停止实机验收。
+
 ## 6. 安全与操作纪律
 
 - 机械臂当前 controller **mode=1 normal**，但四台仍 **0x80 失能**；`read_only=false`/`allow_joint_cmd=true`/bridge `--allow-commands` 只是允许路径，运动前必须先在界面「使能」。先按 §5.6 现场确认姿态，再决定 #1 重标/复位。
@@ -146,7 +154,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 
 ## 7. 已知坑
 
-- `demo/README.md` 顶部已同步为“电机与 IMU 接真机、桌面启动器与 exe 打包完成、真机 IMU 录制未完成”；不要再按旧版本“全部虚拟”理解 demo。
+- `demo/README.md` 顶部已同步为“电机与 IMU 接真机、桌面启动器与 exe 打包完成、真机 IMU 录制已接 UI 但受配额限制未开录”；不要再按旧版本“全部虚拟”理解 demo。
 - `imu_ctl` 不在 PATH；用 `ros2 run imu_hi12s2 imu_ctl ...` 或 install 全路径。
 - 旧结论「0x06 遥测没有 IMU」已作废：2026-11-11 起 gateway 会发 `type="imu"`（50 Hz 抽帧）。
 - 界面显示降频按**样本时间戳分桶**，不按网络到达时刻；SSE 会突发（实测 3 s 内 151 条/路、间隔 0–91 ms），按到达时刻抽帧会把 20 Hz 打成 13 Hz。曲线不要按电机/IMU 事件各自往通道塞点：各通道数组长度不齐，新勾选的通道会从自己的起点插进来，横轴对不上；现在真机/虚拟统一由 `ui-tick` 调 `chartPush`，每个图表只维护一条 `item.t`，所有已选通道按下标对齐，中途勾选的通道先用 NaN 补齐左侧、只在右端开始。
