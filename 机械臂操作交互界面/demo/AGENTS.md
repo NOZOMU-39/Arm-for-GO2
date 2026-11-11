@@ -173,4 +173,5 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - #2 的 `error=2` 是上限锁存，反向点动后角度已回 93.52° 但锁存位不一定自动清；不要把这当成「电机没响应」。
 - 真机点动的停止尾巴现在很小：键盘 E 按住 300 ms（5°/s）实测走 1.52°，与 1.5° 理论值基本一致；如果又出现明显超走，先查 UI 命令队列是否卡住和 bridge 命令连接是否在重连。
 - 限位/设零/默认位置改了但刷新回旧值：根因是 `Motor` 运行态与 `store.cfg.motors` 落盘态是两份对象；`setLimits/setZero/setDefault/markRest/applyMotorCfg` 现在统一走 `persistMotors()`。若仍有，先看保存日志和 `localStorage["armgo2.demo.cfg.v1"]`。
-- 界面限幅现在会通过 0x0A → `/set_limits` 写 controller registry；但**尚未在真机联测**。联测前手柄直发 controller 的最终闸门仍是 registry 旧值；真机联测通过后才算三层一致。
+- 界面限幅现在会通过 0x0A → `/set_limits` 写 controller registry；gateway/controller 已联测，UI→bridge 待整机联测。联测前手柄直发 controller 的最终闸门仍是 registry 旧值；整机联测通过后才算三层一致。
+- **通用文案纪律（2026-11-11 用户再次强调）**：按钮 title、提示、日志等用户可见文案不得出现具体型号、协议码、寄存器/参数名（0x88/0x80/0x81、V3/V4、E0/E4、品牌名）；这些只放代码注释和 AI 文档。界面框架不得为单一电机型号做特判。

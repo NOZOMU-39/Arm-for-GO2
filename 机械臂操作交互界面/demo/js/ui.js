@@ -1142,7 +1142,7 @@
         host.appendChild(hint("名称随便写（中文也行），它本身就是用途标签；将来 ROS 话题名用 ID，所以 ID 建议英文小写（如 base / muzzle），安装细节写备注。"));
         host.appendChild(hint("端口留 auto = 由驱动按 UUID 或物理口自动找；已知端口可直接填（如 1-3.2.1）。"));
         host.appendChild(hint("注意：这里的 ID 是配置里的逻辑编号，不是 USB 口地址。IMU 换口、换插拔顺序都不该影响谁是谁；识别靠 UUID（没有 UUID 的型号才退回到按物理口记，日志会标注『弱身份』）。"));
-        host.appendChild(hint("波特率只能选设备支持的档位：HI12S2 手册附录 C 最高 921600（对应 1000 Hz）；换型号按其手册的档位表选。"));
+        host.appendChild(hint("波特率只能选设备支持的档位，不可超过设备规格；换型号按其手册的档位表选。"));
         return;
       }
 
@@ -1308,8 +1308,8 @@
       host.appendChild(card3);
 
       var card4 = U.el("div", "card");
-      card4.appendChild(U.el("h4", null, "上电位置核对（只核对，不改 E4）"));
-      card4.appendChild(U.el("div", "hint", "先把整臂人工摆到上电参考位，再点核对。当前 demo 收到的是 Jetson 已换算的显示角，改 E4 必须走 Jetson rest_calib.py；这里只判断差是否接近整数圈。"));
+      card4.appendChild(U.el("h4", null, "上电位置核对（只核对，不改零点）"));
+      card4.appendChild(U.el("div", "hint", "先把整臂人工摆到上电参考位，再点核对。当前 demo 收到的是 Jetson 已换算的显示角，改零点必须走 Jetson 校准；这里只判断差是否接近整数圈。"));
       var restOut = U.el("div", "hint"); restOut.id = "restCheckResult"; restOut.textContent = "尚未核对";
       var restBtn = U.el("button", "ghost", "核对上电位置");
       restBtn.onclick = function () {
@@ -1962,7 +1962,7 @@
     };
     U.$("#btnEnable").onclick = function () {
       if (mock.estop) { log.error("急停保持中：先解除急停，再使能"); return; }
-      UI.confirm("使能四台电机", "确认整臂周围无人、运动路径无障碍，再给四台发使能（0x88）？", "使能", false).then(function (ok) {
+      UI.confirm("使能四台电机", "确认整臂周围无人、运动路径无障碍，再恢复全部电机输出？", "使能", false).then(function (ok) {
         if (ok) mock.enableAll();
       });
     };
@@ -1970,7 +1970,7 @@
       mock.motors.forEach(function (m) { mock.disable(m.id); });
       if (APP.real && APP.real.gamepadCtl) APP.real.gamepadCtl({ stopDisable: true });
       UI.flashStopDisable("界面");
-      log.warn("停止（失能）：全部电机已发 0x80，手柄本地也同步失能");
+      log.warn("停止（失能）：全部电机已关闭输出，手柄本地也同步失能");
     };
     U.$("#btnMarkRestAll").onclick = function () { mock.markRestAll(); UI.renderContext(); };
     U.$("#btnSetDefaultAll").onclick = function () { mock.setDefaultAll(); UI.renderContext(); };
