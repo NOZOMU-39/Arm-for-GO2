@@ -1236,9 +1236,20 @@ window.APP = window.APP || {};
         if (APP.limit) APP.limit.monitor(m);
       } else if (obj.type === "cmd_result") {
         REAL.lastCmd = obj;
-        var head = "控制器 seq=" + (obj.seq == null ? "?" : obj.seq) + " #" + obj.motor_id + " kind=" + obj.kind;
-        if (obj.ok) log.ok("控制器放行：" + head + "（" + (obj.reason || "已下发") + "）");
-        else log.warn("控制器拒绝：" + head + "（" + (obj.reason || "未知原因") + "）");
+        var kindNames = { 1: "定位", 2: "相对移动", 3: "停止保持", 4: "失能", 5: "回默认位置", 6: "点动", 7: "使能" };
+        var head = "#" + obj.motor_id + " " + (kindNames[Number(obj.kind)] || "指令");
+        var plainReason = function (r) {
+          return String(r || "未知原因")
+            .replace(/失能回显确认/g, "失能已确认")
+            .replace(/失能未回显/g, "没收到电机确认");
+        };
+        if (obj.ok) log.ok("控制器允许：" + head + "（" + plainReason(obj.reason || "已下发") + "）");
+        else if (Number(obj.kind) === 4) {
+          /* 失能是安全指令：controller 只有收到 0x80 回显才报成功；失败必须显眼，
+             不能让界面继续显示“已失能”而电机实际还带力。 */
+          log.error("失能没有成功：" + head + "（" + plainReason(obj.reason) + "）——请立即急停并检查总线");
+          bus.emit("disable-failed", { motor_id: obj.motor_id, reason: plainReason(obj.reason) });
+        } else log.warn("控制器拒绝：" + head + "（" + plainReason(obj.reason) + "）");
       } else if (obj.type === "record") {
         mock.applyRealRecord(obj);
       } else if (obj.type === "gamepad") {

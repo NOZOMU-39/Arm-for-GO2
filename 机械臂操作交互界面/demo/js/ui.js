@@ -1759,13 +1759,20 @@
 
   UI.limitModalId = null;
   UI._limitBannerTimer = null;
+  UI._bannerSafety = false;
   UI.showLimitBanner = function (text, sticky) {
     var el = U.$("#limitBanner");
     if (!el) return;
+    UI._bannerSafety = false;
     el.textContent = text || "";
     el.classList.remove("hidden");
     clearTimeout(UI._limitBannerTimer);
     if (!sticky) UI._limitBannerTimer = setTimeout(function () { UI.hideLimitBanner(); }, 5000);
+  };
+  /* 失能未确认的横幅必须一直留着，直到用户自己点掉；不能被 5 s 定时器或限幅解除顺手隐藏。 */
+  UI.showSafetyBanner = function (text) {
+    UI.showLimitBanner(text || "", true);
+    UI._bannerSafety = true;
   };
   UI.hideLimitBanner = function () {
     var el = U.$("#limitBanner");
@@ -1775,6 +1782,11 @@
      旧版横幅没有关闭入口，越限状态又必须保留，导致用户只能一直看着它。 */
   UI.dismissLimitBanner = function () {
     UI.hideLimitBanner();
+    if (UI._bannerSafety) {
+      UI._bannerSafety = false;
+      log.warn("警告已收起；失能仍未确认，请急停并检查控制器");
+      return;
+    }
     log.info("限幅横幅已收起；限幅锁存仍在，角度回到限幅内后会自动解除");
   };
   UI.syncAlarmBadge = function () {
@@ -1887,9 +1899,13 @@
     bus.on("gamepad-disable", function (d) { UI.flashStopDisable(d && d.source); });
     bus.on("limit-alarm", function (d) { UI.showLimitAlarm(d || {}); });
     bus.on("limit-block", function (d) { if (d && d.msg) UI.showLimitBanner(d.msg, false); });
+    bus.on("disable-failed", function (d) {
+      UI.showSafetyBanner("⛔ #" + (d && d.motor_id) + " 失能没有成功：" +
+        ((d && d.reason) || "没收到电机确认") + "；请立即急停并检查总线");
+    });
     bus.on("limit-clear", function (d) {
       if (!APP.limit || APP.limit.activeCount() === 0) {
-        UI.hideLimitBanner();
+        if (!UI._bannerSafety) UI.hideLimitBanner();
         UI.closeLimitModal();
       }
       UI.syncAlarmBadge();
