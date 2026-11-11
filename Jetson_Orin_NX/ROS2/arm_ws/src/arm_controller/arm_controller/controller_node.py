@@ -547,7 +547,7 @@ class ArmControllerNode(Node):
             return
         self._send(mid, frame)
         if kind == 3:
-            # 停止保持: 首帧已发, controller 自己再补 5 帧(约 1s); 不依赖客户端重发。
+            # 停止保持: 首帧已发, controller 自己再补 10 帧(50ms, 约0.5s); 不依赖客户端重发。
             self._begin_stop_repeat(mid)
         if kind in (1, 2, 5):
             self._last_motion[mid] = time.monotonic()
