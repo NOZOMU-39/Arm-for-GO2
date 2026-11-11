@@ -811,7 +811,7 @@ window.APP = window.APP || {};
       m.targetOut = deg;
       m.lastMotionMs = Date.now();
       sendRealCmd(id, 1, deg, 0);
-      log.tx("TX 0xA4 " + m.name + " 目标 " + U.fmt(deg, 2) + "°（多圈绝对角）");
+      log.tx("TX 定位 " + m.name + " 目标 " + U.fmt(deg, 2) + "°（多圈绝对角）");
     },
     moveBy: function (id, delta) {
       var m = this.find(id); if (!m) return;
@@ -826,7 +826,7 @@ window.APP = window.APP || {};
       if (!m) return;
       m.targetOut = m.angle();
       sendRealCmd(id, 3, 0, 0);
-      log.tx("TX 0x81 " + m.name + " 停止");
+      log.tx("TX 停止 " + m.name);
     },
     disable: function (id) {
       var m = this.find(id);
@@ -840,7 +840,7 @@ window.APP = window.APP || {};
       m.disabled = true;                       // 0x80 后禁止 UI 再发运动；限幅监控也跳过
       if (APP.limit) APP.limit.clear(id);      // 清掉旧限幅锁存，避免它事后补发 0x81
       sendRealCmd(id, 4, 0, 0);
-      log.tx("TX 0x80 " + m.name + " 失能（掉力）");
+      log.tx("TX 失能 " + m.name + "（掉力）");
     },
     enable: function (id) {
       var m = this.find(id);
@@ -848,13 +848,13 @@ window.APP = window.APP || {};
       if (this.estop) { log.error("急停保持中：先解除急停再使能"); return; }
       sendRealCmd(id, 7, 0, 0);                // kind=7 → 0x88
       m.disabled = false;
-      log.tx("TX 0x88 " + m.name + " 使能");
+      log.tx("TX 使能 " + m.name);
     },
     enableAll: function () {
       if (this.estop) { log.error("急停保持中：先解除急停再使能"); return; }
       var self = this;
       this.motors.forEach(function (m) { if (m.online) self.enable(m.id); });
-      log.warn("整机使能：已向在线电机发 0x88（无回复，运动仍受 controller 限幅/LOCKED 约束）");
+      log.warn("整机使能：已向在线电机发使能（运动仍受 controller 限幅/LOCKED 约束）");
     },
     setZero: function (id, x) {
       var m = this.find(id);
@@ -1325,7 +1325,7 @@ window.APP = window.APP || {};
     if (APP.limit) {
       var why = APP.limit.jogStopReason(m, JOG.dir);
       if (why) {
-        log.error("点动停止：" + m.name + " " + why + "（已发 0x81 / stop-hold）");
+        log.error("点动停止：" + m.name + " " + why + "（已发停止保持）");
         jogStop(JOG.id);
         return;
       }
@@ -1411,7 +1411,7 @@ window.APP = window.APP || {};
       m.targetOut = m.angle();
       if (REAL.active) sendRealCmd(m.id, 3, 0, 0);
       else { m.velDps = 0; m.raw = m.out2rot(m.angle()); }
-      log.tx("TX 0x81 " + m.name + " 限幅自动停止");
+      log.tx("TX 限幅自动停止 " + m.name);
     },
     _blockMsg: function (m, msg) {
       log.error(msg);
@@ -1569,9 +1569,9 @@ window.APP = window.APP || {};
           bus.emit("limit-alarm", { motor_id: m.id, name: m.name, detail: detail,
             text: "⛔ 限幅越限报警（" + m.name + "）：" + detail + "，已自动停止" });
         } else {
-          log.error("⛔ 限幅越限报警（" + m.name + "）：" + detail + "（静态遥测越限，未发 0x81；请反向回限幅内）");
+          log.error("⛔ 限幅越限报警（" + m.name + "）：" + detail + "（静态遥测越限，未发停止保持；请反向回限幅内）");
           bus.emit("limit-alarm", { motor_id: m.id, name: m.name, detail: detail,
-            text: "⛔ 限幅越限报警（" + m.name + "）：" + detail + "，静态越限，未发 0x81" });
+            text: "⛔ 限幅越限报警（" + m.name + "）：" + detail + "，静态越限，未发停止保持" });
         }
       } else if (cleared) {
         if (!st.ang && !st.spd && !st.iq) m.alarm = "";
