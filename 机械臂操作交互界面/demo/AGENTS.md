@@ -6,12 +6,12 @@
 
 ## 1. 当前状态（2026-11-11）
 
-- **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动）；旧界面的限位/报警停止安全链与弹窗已移植进 demo；急停/失能在界面与 Jetson 手柄本地状态之间双向联动。用户 2026-11-11 明确不再切回只读；当前为 motion-enabled 手动栈。
+- **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动）；旧界面的限位/报警停止安全链与弹窗已移植进 demo；急停/失能在界面与 Jetson 手柄本地状态之间双向联动。用户 2026-11-11 明确不再切回只读；但 10:03 起运动栈已停、电机断电，当前只有 IMU 只读链在跑。
 - **机械臂（2026-11-11 08:1x 部署重启后）**：controller 已用新代码重启，`/arm/status` 为 **mode=1 normal**、`lock_reason=0`、四台在线；四台仍是 **0x80 失能**，速度/电流 0。当前角度约 #1 0.32°、#2 93.55°（error=2）、#3 -170.79°、#4 -5.68°。`gamepad.service` 仍 **stop**，`/dev/input/js0` 无节点占用。**运动前先点界面「使能」**；#1 实际姿态仍需现场核实/重标。
-- **Jetson 当前栈**：`arm-telemetry.service` 已 stop；tmux `ops:motion` 手动栈运行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5`（不再写 `poll_order`）。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 1000 Hz + status 5 Hz）、`input-map-sync.service`（8899）常驻；**`gamepad.service` 已 stop（事故后）**。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。Jetson 重启后 systemd 仍会拉起只读 `arm-telemetry`；需要运动时按上面的手动栈覆盖。`can0` 不存在；旧 `arm-stack.service` 已 disable。
+- **Jetson 当前栈（2026-11-11 10:03 起）**：`arm-telemetry.service` 已 stop；tmux `ops:motion` 手动栈**已停**（can_bridge 连续 `[Errno 11]`，用户要求停掉），`/arm_controller`、`/can_bridge`、`/tcp_gateway` 均已退出；**四台电机已由用户断电**。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` **1000 Hz** + status 5 Hz）常驻；`input-map-sync.service`（8899）常驻；`gamepad.service` 已 stop（事故后）。`can0` 不存在；旧 `arm-stack.service` 已 disable。恢复运动前先确认 8888/pcan 无旧进程，再按 §6 起手动栈。
 - **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。测完是否回只读由用户决定；本会话按用户要求保持 motion-enabled。
 - **四台电机**：1 基座云台Yaw（约 0.32°）、2 大臂Pitch（约 93.55°，error=2 为上限锁存；界面限位 95°，静态姿态不再自动 0x81）、3 小臂Pitch（约 -170.79°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -5.68°）。部分「无响应」还要看方向；#2 上限 95°。
-- **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
+- **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量约 1.04 GB / 2 GB，`quota_removed=0`（会话减少是用户自己删测试）。
 - **最近提交**：`02f2d01`（P0 启动器 + 限位导入 + 静态越限不补 0x81）；此前 `982f04c`（限位落盘 + 手柄点动 10 Hz + 状态回传 30 Hz）、`c0c6e0c`（文档）。本轮窄屏布局、去 DEMO、曲线时间轴、PyInstaller 打包尚未提交。
 
 ## 2. 文件地图
@@ -79,7 +79,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **demo**：`core.js` 的 `U.quatEuler`（与 Jetson 同口径）；`APP.real.start()` 清 `realSeen/lastRealMs/realUuid/_lastBucket`；`_apply` 的 `imu` 分支按样本时间戳分桶（默认 `rates.imuDisplayHz=20`）调 `UI.pushRealImu`；UUID 不一致只告警一次。`ui.js` 的 `chartChannels` 中 `igyr` 改取 gx/gy/gz、`iatt` 取 roll/pitch/yaw；`UI.pushRealImu` 按图表选中通道入图；`updateLive` 真机无数据/超 2 s 显示「—」，`imu_rate` 用 `realRateHz/rateHz`。
 - **bridge**：`real_bridge.py` 缓存 `self.imus`，SSE 新订阅者先补一帧最近 IMU。
 - **验证**：`tcp_gateway/test/test_frames.py` 24 passed（含四元数→欧拉；pitch=90 万向锁用例改用 30°）；`colcon build tcp_gateway imu_hi12s2` 成功；Windows SSE 3 秒 302 条 imu（50 Hz×2 路）；无头 Edge 真机模式 IMU 面板显示真实 roll 20.20/pitch 0.47/yaw 1.52、temp 26.0、rate 1000、UUID 正确、STATIC 是；igyr 曲线 60 点/3 s=20 Hz；无 console/page 错误。
-- **验收未做**：30 min 只读比对，等用户睡觉时跑；用 `imu_ctl dump --last 30` 取样（不要 `record start`，当前配额 2093 MB / 2 GB，会触发清理），比对两路 UUID/role、时间戳、角度/角速度与 dump 抽查。
+- **30 min 只读验收通过（2026-11-11 10:09–10:39，ROS 1000 Hz）**：只订阅、不录制、不发运动命令。base/muzzle 各 **1,800,027 / 1,800,021** 条，**999.98 / 999.97 Hz**，最大间隔 **4.3 / 5.4 ms**；UUID 正确；温度 28/25 ℃；状态 0x1A00（6656），STATIC=true、ACC_SAT/GYR_SAT=false、设备 `rate_hz=1000`。daemon CRC **683/710 全程未增**、reconnects 0、last_error 空、`~/imu_data` 用量 1.04 GB / 2 GB、`quota_removed=0`。注意：`imu_ros_node` 在 1000 Hz×2 下约占单核 **90%**，daemon 约 34%；CAN/其他节点在其余核上，但这是 200 Hz 时的数倍负载，后续若影响实时性再回退。
 
 ## 5.1 键鼠/手柄命令链路（2026-11-11）
 
@@ -159,7 +159,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - `imu_ctl` 不在 PATH；用 `ros2 run imu_hi12s2 imu_ctl ...` 或 install 全路径。
 - 旧结论「0x06 遥测没有 IMU」已作废：2026-11-11 起 gateway 会发 `type="imu"`（50 Hz 抽帧）。
 - 界面显示降频按**样本时间戳分桶**，不按网络到达时刻；SSE 会突发（实测 3 s 内 151 条/路、间隔 0–91 ms），按到达时刻抽帧会把 20 Hz 打成 13 Hz。曲线不要按电机/IMU 事件各自往通道塞点：各通道数组长度不齐，新勾选的通道会从自己的起点插进来，横轴对不上；现在真机/虚拟统一由 `ui-tick` 调 `chartPush`，每个图表只维护一条 `item.t`，所有已选通道按下标对齐，中途勾选的通道先用 NaN 补齐左侧、只在右端开始。
-- `~/imu_data` 已约 2.09 GB / 2 GB；长时间录制前先删非保留会话或扩盘；30 min 验收仍用 dump，避免写满。
+- `~/imu_data` 约 1.04 GB / 2 GB；长时间录制前先删非保留会话或扩盘；只读验收不要 `record start`。
 - `imu-daemon.service` 的 ExecStartPre 会在启动前把两 policy 切 `performance`；如果手工绕过服务起 daemon，仍要自己检查 governor（schedutil 下 1 kHz 可能掉到 937 fps）。systemd 的 PATH 不含 workspace install 的 lib 目录，服务里必须用绝对路径 `/home/nvidia/ROS2/arm_ws/install/imu_hi12s2/lib/imu_hi12s2/imu_daemon`。
 - IMU ROS 节点开机竞态：subscribe 应答（第一行 JSON）和二进制流可能同包到达；旧 `endswith(b"\n")` 写法会卡死，现在按第一个换行切并保留 rest，`imu-ros.service` 启动前也等 daemon socket。若开机后 `/imu/*` 话题无发布者，先看 `journalctl -u imu-ros` 是否停在「连不上 daemon」或 `while not head...`。
 - IMU 角色开机竞态：CH340 刚枚举时第一条 LOG VERSION 可能丢，设备会先按 `usb_path:...` 记成 `unassigned`（实测 base 被记成 `usb_path:1-3.2.3`，muzzle 数据被 `unassigned` 流叠加到 387 Hz）。`daemon.py` 的 `open_and_identify()` 现在对弱身份多问两次 UUID，`imu-daemon.service` 也会等两个 `/dev/ttyUSB*` 出现后再 settle 2 s。看到 `unassigned` 先 `ls -l /dev/ttyUSB*` 与 `journalctl -u imu-daemon` 的「已打开 ... -> usb_path」；必要时 `systemctl restart imu-daemon` 再识别。
