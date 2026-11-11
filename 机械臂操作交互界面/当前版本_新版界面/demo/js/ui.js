@@ -1318,13 +1318,20 @@
       host.appendChild(card3);
 
       var card4 = U.el("div", "card");
-      card4.appendChild(U.el("h4", null, "上电位置核对（只核对，不改零点）"));
-      card4.appendChild(U.el("div", "hint", "先把整臂人工摆到上电参考位，再点核对。当前 demo 收到的是 Jetson 已换算的显示角，改零点必须走 Jetson 校准；这里只判断差是否接近整数圈。"));
+      card4.appendChild(U.el("h4", null, "上电位置核对与显示校正"));
+      card4.appendChild(U.el("div", "hint",
+        "先把整臂人工摆到上电参考位，再点核对。核对用控制器档案（上电位置/一圈角度）与实机显示角算差：" +
+        "差接近整数圈说明断电甩动丢了圈，可一键把显示坐标拨回。只改档案里的显示偏移，不写电机、不发运动。"));
       var restOut = U.el("div", "hint"); restOut.id = "restCheckResult"; restOut.textContent = "尚未核对";
       var restBtn = U.el("button", "ghost", "核对上电位置");
       restBtn.onclick = function () {
         UI.confirm("核对上电位置", "前提：整臂已人工摆到上电参考位。\n如果当前只是工作姿态，整数圈结果没有意义。", "继续核对").then(function (ok) {
           if (!ok) return;
+          if (APP.real && APP.real.active && APP.real.link) {
+            restOut.textContent = "核对中…";
+            UI.restCheckReal(restOut);
+            return;
+          }
           var rs = mock.checkRest();
           restOut.innerHTML = "";
           if (!rs.length) { restOut.textContent = "没有可核对的 V4 上电位置档案"; return; }
@@ -1979,6 +1986,90 @@
       b.classList.remove("latched");
       b.textContent = "停止（失能）";
     }, 3000);
+  };
+
+  /* 真机核对上电位置：逐台 POST /rest/fix(apply=false)，判定全部在 Jetson 侧用控制器档案做。
+     绿=与档案一致；黄=整数圈偏差（给「修正本台」）或非整圈；灰=控制器缺档案。 */
+  UI.restCheckReal = function (out) {
+    var list = mock.motors.filter(function (m) { return m.proto !== "V3"; });
+    out.innerHTML = "";
+    if (!list.length) { out.textContent = "没有可核对的电机档案"; return Promise.resolve(); }
+    var rows = [], chain = Promise.resolve();
+    list.forEach(function (m) {
+      chain = chain.then(function () {
+        return APP.real.restFix(m.id, false).then(function (r) {
+          rows.push({ m: m, r: r || {} });
+        }).catch(function (e) { rows.push({ m: m, r: { ok: false, error: e.message } }); });
+      });
+    });
+    out.textContent = "核对中…";
+    return chain.then(function () {
+      out.innerHTML = "";
+      var fixable = 0;
+      rows.forEach(function (it) {
+        var m = it.m, r = it.r, txt, color = "#9ca3af";
+        var box = U.el("div");
+        box.style.display = "flex"; box.style.alignItems = "center"; box.style.gap = "10px";
+        var span = U.el("span");
+        if (!r.ok) {
+          txt = "#" + m.id + " " + m.name + "：" + (r.error || "核对失败"); color = "#f87171";
+        } else if (r.status === "ok") {
+          txt = "#" + m.id + " " + m.name + "：正常（差 " + U.fmt(r.short, 2) + "°，上电位置 " +
+            U.fmt(r.rest, 2) + "°）";
+          color = "#8fd18f";
+        } else if (r.status === "fix") {
+          var nearHome = (r.default != null && Math.abs(r.display - r.default) <= 3.0);
+          if (nearHome) {
+            /* 防呆：臂停在默认位置时「差一整圈」与「丢了圈」在数值上无法区分。
+               2026-11-12 实况：#2 停在家位 83.02、参考位 93.76，差 10.73° 会被误判成少 1 圈。 */
+            txt = "#" + m.id + " " + m.name + "：差 " + U.fmt(r.short, 2) + "°（接近整数圈），但当前姿态" +
+              "就在默认位置 " + U.fmt(r.default, 2) + "° 附近——先摆到上电参考位再核对";
+            color = "#fbbf24"; r.nearHome = true;
+          } else {
+            txt = "#" + m.id + " " + m.name + "：疑似" + (r.turns > 0 ? "少" : "多") + " " +
+              Math.abs(r.turns) + " 圈（差 " + U.fmt(r.short, 2) + "°，残差 " + U.fmt(r.residual, 2) + "°）";
+            color = "#fbbf24"; fixable++;
+          }
+        } else if (r.status === "not_integer") {
+          txt = "#" + m.id + " " + m.name + "：差 " + U.fmt(r.short, 2) + "°（非整圈，残差 " +
+            U.fmt(r.residual, 2) + "°）；可能不在上电参考位或档案过期";
+          color = "#fbbf24";
+        } else if (r.status === "no_archive") {
+          txt = "#" + m.id + " " + m.name + "：控制器没有这台的档案（确认在参考位后点顶栏「记录上电位置」补）";
+        } else {
+          txt = "#" + m.id + " " + m.name + "：无法核对（" + (r.status || "未知") + "）";
+        }
+        span.textContent = txt; span.style.color = color;
+        box.appendChild(span);
+        if (r.ok && r.status === "fix" && !r.nearHome) {
+          var b = U.el("button", "warn", "修正本台");
+          b.onclick = function () { UI.restFixOne(m, r, out); };
+          box.appendChild(b);
+        }
+        out.appendChild(box);
+      });
+      if (fixable) log.warn("上电位置核对：" + fixable + " 台疑似丢圈；确认臂在参考位后可逐台修正");
+      else log.info("上电位置核对完成");
+    });
+  };
+
+  UI.restFixOne = function (m, r, out) {
+    var msg = "#" + m.id + " " + m.name + " 的显示角比上电位置" + (r.turns > 0 ? "少" : "多") + " " +
+      Math.abs(r.turns) + " 圈：" + U.fmt(r.short, 2) + "°。\n" +
+      "修正会把档案里的显示偏移从 " + U.fmt(r.e4, 2) + "° 改成 " + U.fmt(r.new_e4, 2) + "°；" +
+      "不改限位、不写电机、不发运动。\n确认整臂确实在上电参考位？";
+    UI.confirm("修正显示偏移", msg, "修正").then(function (ok) {
+      if (!ok) return;
+      return APP.real.restFix(m.id, true).then(function (res) {
+        if (!res || !res.ok) {
+          log.error("修正失败：" + ((res && (res.error || res.msg)) || "控制器未确认"));
+          return;
+        }
+        log.ok("已修正 #" + m.id + " " + m.name + " 的显示偏移：" + U.fmt(res.e4, 2) + " → " +
+          U.fmt(res.new_e4, 2) + "°；显示应回到 " + U.fmt(r.rest, 2) + "°");
+        return UI.restCheckReal(out);
+      }).catch(function (e) { log.error("修正失败：" + e.message); });
+    });
   };
 
   UI.init = function () {

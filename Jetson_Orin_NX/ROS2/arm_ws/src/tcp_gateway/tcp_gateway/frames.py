@@ -6,7 +6,8 @@
           0x04 CAN_SEND(PC→设备) / 0x05 CAN_BATCH 批帧推送(协商后)
           0x06 TELEMETRY(设备→PC JSON) / 0x07 JOINT_CMD(PC→设备 JSON, 语义关节指令)
           0x08 CMD_ACK(设备→PC JSON, 仅网关级收/拒应答)
-          0x0A SET_LIMITS / 0x0B SET_CALIB / 0x0C SET_REGISTRY / 0x0D SCAN / 0x0E SAFETY_RESET(均 JSON)
+          0x0A SET_LIMITS / 0x0B SET_CALIB / 0x0C SET_REGISTRY / 0x0D SCAN / 0x0E SAFETY_RESET
+          / 0x0F REST_FIX(均 JSON)
   CAN 帧载荷(0x03/0x05 内帧块): [4B can_id BE][1B extd][4B timestamp_ms BE][1B dlc][data]
   0x04 发送载荷: [4B can_id BE][1B extd][data](dlc 隐式=len(data))
   批帧 0x05 载荷: [2B 帧数 BE][N × 帧块]
@@ -34,6 +35,7 @@ FRAME_SET_CALIB = 0x0B   # 零点/偏移标定(JSON) → /set_calib 服务；只
 FRAME_SET_REGISTRY = 0x0C  # 电机档案增改/删除(JSON) → /set_registry 或 /remove_registry_entry
 FRAME_SCAN = 0x0D        # 总线扫描(JSON) → /scan 服务；只发 0x9A 探测，不动电机
 FRAME_SAFETY_RESET = 0x0E  # 整臂锁定复位(JSON) → /arm/safety_reset 服务；清软件锁，不发运动、不碰电机
+FRAME_REST_FIX = 0x0F    # 上电参考位核对/显示偏移修正(JSON) → /get_registry + /set_registry；不发运动
 
 # 命令码
 CMD_ENABLE_BATCH = 0x0A13
@@ -179,6 +181,30 @@ def decode_safety_reset(payload: bytes) -> dict | None:
     if not (0 <= seq <= 0xFFFFFFFF):
         return None
     return {"seq": seq}
+
+
+def decode_rest_fix(payload: bytes) -> dict | None:
+    """0x0F 载荷 → {seq, motor_id, apply}；apply=false 只核对不写档案。
+
+    只读写 controller 档案（E4 = 显示偏移），不发运动、不碰电机；判定在网关里用
+    控制器档案与显示角完成（见 restcheck.rest_check）。
+    """
+    try:
+        obj = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    try:
+        seq = int(obj.get("seq", 0))
+        motor_id = int(obj.get("motor_id", 0))
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= seq <= 0xFFFFFFFF):
+        return None
+    if not (1 <= motor_id <= 32):
+        return None
+    return {"seq": seq, "motor_id": motor_id, "apply": bool(obj.get("apply", False))}
 
 
 def decode_set_limits(payload: bytes) -> dict | None:

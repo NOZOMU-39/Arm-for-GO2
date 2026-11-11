@@ -7,7 +7,8 @@ import pytest
 from tcp_gateway.frames import (CMD_ENABLE_BATCH, FRAME_CAN_BATCH, FRAME_CAN_PUSH,
                                 FRAME_CAN_SEND, FRAME_CMD_REQ, FRAME_CMD_RESP,
                                 decode_batch, decode_can_block, decode_can_send,
-                                decode_frame, decode_joint_cmd, decode_safety_reset,
+                                decode_frame, decode_joint_cmd, decode_rest_fix,
+                                decode_safety_reset,
                                 decode_scan,
                                 decode_set_limits, decode_set_registry,
                                 encode_batch_push, encode_can_block, encode_frame,
@@ -265,3 +266,20 @@ def test_decode_safety_reset_rejects_bad_payload():
     assert decode_safety_reset(b"[]") is None
     assert decode_safety_reset(json.dumps({"seq": -1}).encode()) is None
     assert decode_safety_reset(json.dumps({"seq": "x"}).encode()) is None
+
+
+def test_decode_rest_fix():
+    """0x0F: 只核对(apply 缺省 false) / 带 apply=true 才写档案"""
+    assert decode_rest_fix(json.dumps({"seq": 3, "motor_id": 3}).encode()) == {
+        "seq": 3, "motor_id": 3, "apply": False}
+    assert decode_rest_fix(json.dumps({"seq": 4, "motor_id": 4, "apply": True}).encode()) == {
+        "seq": 4, "motor_id": 4, "apply": True}
+
+
+def test_decode_rest_fix_rejects_bad_payload():
+    assert decode_rest_fix(b"not-json") is None
+    assert decode_rest_fix(b"[]") is None
+    assert decode_rest_fix(b"") is None
+    assert decode_rest_fix(json.dumps({"seq": 1, "motor_id": 0}).encode()) is None
+    assert decode_rest_fix(json.dumps({"seq": 1, "motor_id": 33}).encode()) is None
+    assert decode_rest_fix(json.dumps({"seq": -1, "motor_id": 2}).encode()) is None
