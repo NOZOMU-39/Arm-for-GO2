@@ -482,9 +482,9 @@
       log.warn(on ? "紧急停止（保持）：输入映射触发" : "解除停止：输入映射解除");
     } else if (a === "stopDisable") {
       mock.motors.forEach(function (m) { mock.disable(m.id); });
-      log.warn("停止（失能）：输入映射触发，全部电机已失能");
+      log.warn("停止（失能）：输入映射触发，全部失能指令已下发，等待逐台确认");
     } else if (a === "goDefault") {
-      mock.goDefaultAllSeq(200);
+      mock.goDefaultAllSeq(500);
     } else if (a === "nextMotor") cycleMotor(1);
     else if (a === "prevMotor") cycleMotor(-1);
   }
