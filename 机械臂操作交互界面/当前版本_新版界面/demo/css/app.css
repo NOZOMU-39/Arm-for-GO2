@@ -286,6 +286,10 @@ body.col-chart #chartPanel{overflow:hidden}
 /* 限幅越限报警（移植旧界面 banner + 弹窗） */
 .limit-banner{position:fixed;top:48px;left:50%;transform:translateX(-50%);z-index:9001;background:#7f1d1d;color:#fff;border:1px solid #991b1b;border-radius:8px;padding:8px 18px;font-size:13px;max-width:72%;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.5);cursor:pointer}
 .limit-dlg{min-width:440px;max-width:620px}
+/* 整臂锁定横幅：控制器档位 6 的常驻提示，位置比限幅横幅低一行，两者可同时出现 */
+.lock-banner{position:fixed;top:88px;left:50%;transform:translateX(-50%);z-index:9002;display:flex;align-items:center;gap:14px;background:#7f1d1d;color:#fff;border:1px solid #ef4444;border-radius:8px;padding:9px 16px;font-size:13px;max-width:82%;box-shadow:0 8px 24px rgba(0,0,0,.55)}
+.lock-banner .lock-text{line-height:1.45}
+.lock-banner button{flex:0 0 auto}
 .dlgtitle{font-size:15px;font-weight:600;color:#f0f6fc;margin-bottom:8px}
 /* .limit-dlg 与确认框共用 pre-line，无需单独覆盖 */
 

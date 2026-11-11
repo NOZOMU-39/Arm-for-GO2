@@ -1861,6 +1861,51 @@
     }
     log.info("限幅横幅已收起；限幅锁存仍在，角度回到限幅内后会自动解除");
   };
+  /* 整臂锁定（控制器档位 6）：全失联保护。与顶栏「锁定」是两件事——顶栏那个是浏览器
+     本地的急停锁存，这个锁在控制器里，锁定期间所有运动指令都会被拒；界面必须常驻显示，
+     并且只有控制器真的回到手动档才消失（不做“已读可关闭”，否则用户会以为已经没事）。 */
+  UI.syncLockBanner = function (st) {
+    var el = U.$("#lockBanner"), tx = U.$("#lockBannerText");
+    if (!el || !tx) return;
+    var mode = st ? Number(st.mode) : 1;
+    if (mode !== 6) {
+      el.classList.add("hidden");
+      UI._lockState = null;
+      return;
+    }
+    var ids = (st.online_ids || []).map(function (x) { return "#" + x; }).join(" ");
+    var why = Number(st.lock_reason) === 1
+      ? "全部电机曾同时掉线超过 2 秒（换电池、断电或总线断开都会触发）"
+      : "安全保护已触发";
+    var text = "⛔ 整臂锁定：" + why + "。复位前所有运动指令都会被拒。"
+      + (ids ? "当前在线 " + ids : "当前没有电机在线，请先确认供电与接线");
+    if (tx.textContent !== text) tx.textContent = text;
+    el.classList.remove("hidden");
+    UI._lockState = st;
+  };
+  UI.resetArmLock = function () {
+    if (!APP.real || !APP.real.active) {
+      log.warn("真机未连接，无法复位整臂锁定");
+      return;
+    }
+    UI.confirm("复位整臂锁定",
+      "复位只清掉控制器里的软件锁：不会让电机重新上力，也不会移动任何关节。\n\n"
+      + "复位前确认：四台电机都已重新上电并在线，臂旁边没有人在操作。\n\n确认复位？",
+      "复位").then(function (ok) {
+        if (!ok) return;
+        log.warn("整臂锁定：正在请求复位…");
+        APP.real.resetSafety().then(function (j) {
+          if (j && j.ok) {
+            log.ok("整臂锁定已复位：" + (j.msg || "控制器已回到手动档"));
+            UI.syncLockBanner({ mode: 1 });
+          } else {
+            log.error("整臂锁定复位失败：" + ((j && (j.error || j.msg)) || "控制器没有答应"));
+          }
+        }).catch(function (e) {
+          log.error("整臂锁定复位请求失败：" + e.message);
+        });
+      });
+  };
   UI.syncAlarmBadge = function () {
     var al = U.$("#alarmBadge");
     if (!al) return;
@@ -1984,6 +2029,11 @@
     });
     var _lb = U.$("#limitBanner");
     if (_lb) _lb.addEventListener("click", function () { UI.dismissLimitBanner(); });
+    /* 整臂锁定横幅：状态由遥测推来（每秒一条），只有控制器回手动档才消失 */
+    bus.on("lock-state", function (st) { UI.syncLockBanner(st); });
+    var _rl = U.$("#btnResetLock");
+    if (_rl) _rl.onclick = function () { UI.resetArmLock(); };
+    if (APP.real && APP.real.status) UI.syncLockBanner(APP.real.status);
     bus.on("estop-changed", function (on) {
       var b = U.$("#btnEStop"), r = U.$("#btnRelease");
       b.classList.toggle("latched", on);

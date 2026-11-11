@@ -1383,6 +1383,15 @@ window.APP = window.APP || {};
           else log.info("限幅已同步到 Jetson controller：" + id);
         }).catch(function (e) { log.warn("限幅同步请求失败：" + e.message); });
     },
+    resetSafety: function () {
+      /* 整臂锁定复位 → bridge /reset → 网关整臂复位帧 → controller /arm/safety_reset。
+         只清控制器的软件锁：不发运动、不让电机重新上力、不改任何档案。
+         复位是否允许由 controller 判断，拒绝原因原样回在返回体里。 */
+      if (!REAL.active) return Promise.reject(new Error("真机未连接"));
+      return fetch(realUrl() + "/reset", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
+      }).then(function (r) { return r.json(); });
+    },
     setCalib: function (id, calibDeg) {
       /* 界面标定 → bridge /calib → gateway 0x0B → controller /set_calib。
          只写 controller 档案（E0/E4 + 限位/参考位/默认位置一起平移），不写 ROM。 */
@@ -1634,6 +1643,8 @@ window.APP = window.APP || {};
         }
       } else if (obj.type === "status") {
         REAL.status = obj;
+        /* 控制器档位（整臂锁定等）必须让 UI 立刻知道：这里只转发，显示归 ui.js。 */
+        bus.emit("lock-state", obj);
       } else if (obj.type === "link") {
         REAL.link = !!obj.up;
       } else if (obj.type === "hello") {

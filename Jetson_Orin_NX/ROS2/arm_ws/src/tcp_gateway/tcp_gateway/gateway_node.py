@@ -26,14 +26,16 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import String
 
 from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState, RegistryEntry
-from arm_interfaces.srv import (RemoveRegistryEntry, Scan, SetCalib, SetLimits,
+from arm_interfaces.srv import (RemoveRegistryEntry, SafetyReset, Scan, SetCalib, SetLimits,
                                 SetRegistry)
 
 from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RTC,
                      CMD_SET_CAN_RATE, CMD_TELEMETRY, FRAME_CAN_PUSH, FRAME_CAN_SEND,
                      FRAME_CMD_ACK, FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_JOINT_CMD, FRAME_RECORD_CMD,
+                     FRAME_SAFETY_RESET,
                      FRAME_SCAN, FRAME_SET_CALIB, FRAME_SET_LIMITS, FRAME_SET_REGISTRY,
                      FRAME_TELEMETRY, decode_can_send, decode_frame, decode_joint_cmd,
+                     decode_safety_reset,
                      decode_scan, decode_set_calib, decode_set_limits, decode_set_registry,
                      encode_batch_push, encode_frame,
                      encode_single_push, encode_telemetry,
@@ -99,6 +101,12 @@ class GatewayNode(Node):
         self.cli_remove_registry = self.create_client(RemoveRegistryEntry,
                                                        "/remove_registry_entry")
         self.cli_scan = self.create_client(Scan, "/scan")
+        # 整臂锁定复位走 controller 的 /safety_reset（SOP 软件最后一步）：
+        # 只清软件锁，要求曾在线电机全部重新在线；不发运动、不碰电机。
+        # ⚠ 服务名是 /safety_reset，不是 /arm/safety_reset：controller 用相对名
+        #   create_service("safety_reset")，节点命名空间是 /，实际落在根命名空间。
+        #   /arm/safety_reset 只是 gamepad_node 那边的客户端名字，没有服务器。
+        self.cli_safety_reset = self.create_client(SafetyReset, "/safety_reset")
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
         # 遥测: 处理好的电机状态/臂状态(订阅后才推, 只读, 不参与 CAN 发送)
         self.sub_state = self.create_subscription(MotorState, "/arm/motor_states", self._on_motor_state, Q())
@@ -551,6 +559,45 @@ class GatewayNode(Node):
 
         fut.add_done_callback(_done)
 
+    def _handle_safety_reset(self, conn: socket.socket, payload: bytes) -> None:
+        """0x0E：整臂锁定复位。转 controller /arm/safety_reset；只清软件锁，不发运动。
+
+        该不该复位由 controller 的 supervisor 判断（当前不在 LOCKED、或曾在线电机没有
+        全部恢复在线都会拒），拒绝原因原文回 ACK，界面直接显示，避免用户以为点击无效。
+        """
+        req_data = decode_safety_reset(payload)
+        if req_data is None:
+            self._safety_ack(conn, False, "bad_payload", 0, "")
+            return
+        if not self.cli_safety_reset.service_is_ready():
+            self._safety_ack(conn, False, "controller /safety_reset 不在线",
+                             req_data["seq"], "")
+            return
+        fut = self.cli_safety_reset.call_async(SafetyReset.Request())
+
+        def _done(f) -> None:
+            try:
+                res = f.result()
+                ok, msg = bool(res.ok), str(res.msg)
+            except Exception as exc:  # noqa: BLE001 服务异常只回 ACK, 不拖垮连接线程
+                ok, msg = False, f"safety_reset 异常: {exc}"
+            self._safety_ack(conn, ok, "" if ok else msg, req_data["seq"], msg)
+            # 固定 info：rclpy 同一 logger 在 info/warn 间切换会抛 ValueError 并让网关退出
+            self.get_logger().info(
+                f"整臂复位: {msg}" if ok else f"整臂复位被拒绝: {msg}")
+
+        fut.add_done_callback(_done)
+
+    def _safety_ack(self, conn: socket.socket, ok: bool, error: str, seq: int,
+                    msg: str = "") -> None:
+        body = json.dumps({"kind": "safety", "ok": bool(ok), "error": error,
+                           "seq": int(seq), "msg": msg or ""},
+                          ensure_ascii=False, separators=(",", ":")).encode()
+        try:
+            self._send(conn, encode_frame(FRAME_CMD_ACK, body))
+        except OSError:
+            pass
+
     def _registry_ack(self, conn: socket.socket, ok: bool, error: str,
                       motor_id: int, seq: int) -> None:
         body = json.dumps({"kind": "registry", "ok": bool(ok), "error": error,
@@ -716,6 +763,8 @@ class GatewayNode(Node):
                     self._handle_set_registry(conn, payload)
                 elif ftype == FRAME_SCAN:
                     self._handle_scan(conn, payload)
+                elif ftype == FRAME_SAFETY_RESET:
+                    self._handle_safety_reset(conn, payload)
                 elif ftype == FRAME_CMD_REQ:
                     self._handle_cmd(conn, payload)
                 else:
