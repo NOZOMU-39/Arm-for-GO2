@@ -340,7 +340,8 @@ window.APP = window.APP || {};
   /* ---------- 电机模型（含 V3/V4 角度换算，移植自现有界面口径）---------- */
   var REAL = { active: false, es: null, status: null, link: false, bridge: "", lastTelemetryMs: 0,
                cmdQueue: [], cmdBusy: false, jetsonHost: "", gamepadCtlBusy: false,
-               disableWatch: {}, disableDone: {}, lastMotion: {}, rearmAt: {}, armedKnown: {} };
+               disableWatch: {}, disableDone: {}, lastMotion: {}, rearmAt: {}, armedKnown: {},
+               moveWatch: {} };
 
   function Motor(cfg) {
     Object.assign(this, cfg);
@@ -454,6 +455,42 @@ window.APP = window.APP || {};
       return;
     }
     setTimeout(function () { sendRealCmd(id, last.kind, last.deg, last.spd); }, 60);
+  }
+
+  /* 位置指令「到底动没动」的校验（2026-11-12 真机实测引入）。
+     现象：控制器已接受并发出绝对定位帧，电机却一动不动；同一条命令稍后重发又能走。
+     真机取样（#3 小臂）：-159.00 发 -160.00 无视；-165.01 发 -166.02 正常。所以不能假设
+     “发出去就会动”。这里在下发后 MOVE_WATCH_MS 检查一次：没朝目标动、且离目标还远，就
+     原样重发（最多 MOVE_WATCH_MAX 次），仍不动则明确报错，让人知道是电机没执行。
+     停止/点动/失能/新的定位都会清掉监视，避免在用户叫停之后又自己补发。 */
+  var MOVE_WATCH_MS = 900, MOVE_WATCH_MAX = 2;
+  function clearMoveWatch(id) { delete REAL.moveWatch[Number(id)]; }
+  function watchMove(m, target, kind) {
+    if (!(APP.real && APP.real.active)) return;
+    REAL.moveWatch[Number(m.id)] = {
+      target: Number(target), kind: Number(kind) || 1,
+      at: Date.now(), tries: 0,
+      startDeg: (m.realDeg == null ? m.angle() : m.realDeg)
+    };
+  }
+  function checkMoveWatch(m) {
+    var w = REAL.moveWatch[Number(m.id)];
+    if (!w || m.realDeg == null) return;
+    var now = Date.now();
+    if (now - w.at < MOVE_WATCH_MS) return;
+    var left = Math.abs(w.target - m.realDeg);
+    var moved = Math.abs(m.realDeg - w.startDeg);
+    if (left <= 0.5 || moved >= 0.3) { clearMoveWatch(m.id); return; }   // 已到位或已在动
+    if (w.tries >= MOVE_WATCH_MAX) {
+      clearMoveWatch(m.id);
+      log.error("#" + m.id + " " + m.name + "：定位命令重发后仍未移动（电机侧没执行，请检查驱动器状态与限位）");
+      return;
+    }
+    w.tries++;
+    w.at = now;
+    w.startDeg = m.realDeg;
+    sendRealCmd(m.id, w.kind, w.target, 0);
+    log.warn("#" + m.id + " " + m.name + "：定位命令没有执行，已重发第 " + w.tries + " 次（目标 " + U.fmt(w.target, 2) + "°）");
   }
 
   /* ---------- 虚拟总线 ---------- */
@@ -892,6 +929,7 @@ window.APP = window.APP || {};
       m.targetOut = deg;
       m.lastMotionMs = Date.now();
       sendRealCmd(id, 1, deg, 0);
+      watchMove(m, deg, 1);
       log.tx("TX 定位 " + m.name + " 目标 " + U.fmt(deg, 2) + "°（多圈绝对角）");
     },
     moveBy: function (id, delta) {
@@ -907,6 +945,7 @@ window.APP = window.APP || {};
       if (!m) return;
       m.targetOut = m.angle();
       sendRealCmd(id, 3, 0, 0);
+      clearMoveWatch(id);                   // 用户已叫停：不再校验/补发此前的定位
       delete REAL.lastMotion[Number(id)];   // 用户已叫停：不再自动重发此前的运动
       m.disabled = false;          // stop-hold 即恢复上力；界面不再提供「使能」按钮
       log.tx("TX 停止 " + m.name);
@@ -920,6 +959,7 @@ window.APP = window.APP || {};
       if (JOG.id === Number(id)) { jogStop(id); JOG.stopToken++; }
       m.targetOut = m.angle();
       m.current = 0;
+      clearMoveWatch(id);                       // 已失能：不再校验/补发定位
       delete REAL.lastMotion[Number(id)];       // 已失能：不给自动救回留可重发的运动
       m.disabled = true;                       // 0x80 后禁止 UI 再发运动；限幅监控也跳过
       if (APP.limit) APP.limit.clear(id);      // 清掉旧限幅锁存，避免它事后补发 0x81
@@ -1502,6 +1542,7 @@ window.APP = window.APP || {};
         m.realErr = obj.err || 0;
         if (m.realDeg != null) m.raw = m.out2rot(m.realDeg);
         if (APP.ui && APP.ui.pushRealSample) APP.ui.pushRealSample(obj);
+        checkMoveWatch(m);
         if (APP.limit) APP.limit.monitor(m);
       } else if (obj.type === "cmd_result") {
         REAL.lastCmd = obj;
@@ -1635,6 +1676,7 @@ window.APP = window.APP || {};
     var m = mock.find(id); if (!m) return false;
     if (mock.estop) { log.error("已锁定：已拒绝点动（先解除锁定）"); return false; }
     preArm(m);
+    clearMoveWatch(id);                       // 点动接管：位置校验让位，避免和点动抢
     if (!m.online) { log.error(m.name + " 离线，点动未发送"); return false; }
     var sp = Number(speedDps);
     if (!isFinite(sp) || sp <= 0) sp = 10;

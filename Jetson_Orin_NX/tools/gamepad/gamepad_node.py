@@ -17,6 +17,7 @@ BROWSER_AXIS_TO_LINUX 里显式转换，不要直接照搬。
 """
 import json
 import os
+import re
 import select
 import struct
 import sys
@@ -172,6 +173,9 @@ class GamepadNode(Node):
         self.home_queue = []
         self.home_seq = {}          # 回默认命令 seq → motor_id，用于接 cmd_result 报失败
         self._rearm_at = {}         # motor_id → 上次自动补停止保持的时刻（1.5 s 防抖）
+        self.deg = {}               # motor_id → 最近一次遥测角度（回默认下发后校验用）
+        self._home_check = {}       # motor_id → {start, at, tries}：回默认是否真的动了（2026-11-12）
+        self._home_target = {}      # motor_id → 回默认目标角（从 cmd_result 文案解析，判断“本来就在默认位置”）
         self.jog_want_since = 0.0   # 摇杆连续推过死区的起点，防止漂移立刻取消回默认队列
         self.jog_locked = False     # 失能后必须等点动输入回中，才允许再次点动
         self._jog_bad_logged = ""
@@ -304,6 +308,11 @@ class GamepadNode(Node):
         except Exception:
             return
         if obj.get("ok"):
+            # 记下控制器接受的回默认目标角：电机本来就在默认位置时不会动，不能当成“没执行”
+            if int(obj.get("kind") or 0) == 5 and obj.get("motor_id") is not None:
+                mm = re.search(r"绝对定位\s*(-?\d+(?:\.\d+)?)", str(obj.get("reason") or ""))
+                if mm:
+                    self._home_target[int(obj.get("motor_id"))] = float(mm.group(1))
             return
         mid = obj.get("motor_id")
         kind = obj.get("kind")
@@ -346,6 +355,9 @@ class GamepadNode(Node):
             self.motor_ids.append(mid)
             self.motor_ids.sort()
             print("[info] 发现电机 #%d，当前可选 %s" % (mid, self.motor_ids), flush=True)
+        d = float(msg.deg)
+        if d == d and msg.online:          # NaN 检查：角度未知的样本不参与校验
+            self.deg[mid] = d
         if self.selected is None:
             self.selected = mid
         elif self.selected_auto and mid < self.selected:
@@ -697,7 +709,33 @@ class GamepadNode(Node):
                 self._publish(mid, 3)
                 seq = self._publish(mid, 5)
                 self.home_seq[seq] = mid
+                # 下发后校验：电机偶尔收到位置帧却不动（2026-11-12 真机），1.2 s 后没动就重发一次
+                self._home_check[mid] = {"start": self.deg.get(mid), "at": now + 1.2, "tries": 0}
                 print("[info] 回默认下发 #%d（seq=%d）" % (mid, seq), flush=True)
+        # 回默认是否真的动了：没动就补一帧停止保持 + 重发一次；再不动只报日志，不无限重试
+        for mid in list(self._home_check):
+            chk = self._home_check[mid]
+            if now < chk["at"]:
+                continue
+            del self._home_check[mid]
+            cur, start = self.deg.get(mid), chk.get("start")
+            tgt = self._home_target.pop(mid, None)
+            if cur is None:
+                continue
+            if tgt is not None and abs(cur - tgt) <= 0.6:
+                continue                       # 已经在默认位置：不动是正常的
+            if start is None:
+                continue
+            if abs(cur - start) >= 0.3:
+                continue
+            if chk["tries"] >= 1:
+                self._event("回默认 #%s 重发后仍未动（保持在 %.1f°）" % (mid, cur), action="home_fail", motor_id=mid)
+                print("[error] 回默认 #%d 重发后仍未动（保持在 %.2f°）" % (mid, cur), flush=True)
+                continue
+            self._publish(mid, 3)
+            seq = self._publish(mid, 5)
+            self.home_seq[seq] = mid
+            print("[warn] 回默认 #%d 未动（%.2f°），已补停止保持并重发一次" % (mid, cur), flush=True)
         # 停止重发队列（速度模式丢 stop 的兜底，controller 还有 350ms 看门狗）
         due = [x for x in self.stop_queue if x[0] <= now]
         if due:
