@@ -16,13 +16,16 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent
+FROZEN = bool(getattr(sys, "frozen", False))
+BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 BRIDGE = BASE / "real_bridge.py"
 DEMO = BASE / "demo" / "index.html"
+BRIDGE_LOG = Path(tempfile.gettempdir()) / "armgo2_demo_bridge.log"
 HEALTH = "http://127.0.0.1:8899/health"
 EDGE_CANDIDATES = [
     Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
@@ -53,12 +56,16 @@ def start_bridge() -> subprocess.Popen | None:
     """只有 8899 没有现成 bridge 时才起；返回 None 表示复用别人的。"""
     if health():
         return None
-    if not BRIDGE.exists():
-        raise FileNotFoundError(str(BRIDGE))
-    log = open(BASE / "demo_launcher_bridge.log", "ab", buffering=0)
+    if FROZEN:
+        cmd = [sys.executable, "--bridge"]
+    else:
+        if not BRIDGE.exists():
+            raise FileNotFoundError(str(BRIDGE))
+        cmd = [sys.executable, str(BRIDGE), "--allow-commands"]
+    log = open(BRIDGE_LOG, "ab", buffering=0)
     return subprocess.Popen(
-        [sys.executable, str(BRIDGE), "--allow-commands"],
-        cwd=str(BASE),
+        cmd,
+        cwd=str(Path(sys.executable).resolve().parent if FROZEN else BASE),
         stdin=subprocess.DEVNULL,
         stdout=log,
         stderr=subprocess.STDOUT,
@@ -112,4 +119,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "--bridge" in sys.argv[1:]:
+        # PyInstaller 打包后，启动器用同一个 exe 拉第二个进程跑桥；
+        # 不能依赖外部 python/real_bridge.py，所以走这个内部分支。
+        sys.argv = [sys.argv[0], "--allow-commands"]
+        from real_bridge import main as bridge_main
+        bridge_main()
+        raise SystemExit(0)
     raise SystemExit(main())
