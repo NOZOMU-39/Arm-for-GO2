@@ -175,7 +175,7 @@
     }
     card1.appendChild(U.el("div", "inp-note", "基础速度 10°/s，按住加速键按倍率提速，最高 50°/s（倍率 5 倍正好到顶）。"));
     sliderRow("加速倍率", {
-      min: 1, max: 5, step: 0.1, digits: 1, unit: "×", value: Number(ci.jog.fastMul) || 1,
+      min: 1, max: 5, step: 0.1, digits: 1, unit: "", value: Number(ci.jog.fastMul) || 1,
       onSet: function (v) {
         ci.jog.fastMul = Math.round(v * 10) / 10;
         store.save();
