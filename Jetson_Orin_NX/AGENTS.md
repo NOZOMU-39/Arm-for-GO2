@@ -30,6 +30,8 @@
 
 - **2026-11-12 02:0x 三号界面标定首次有效写入；网关日志崩溃已修**：用户选三号、设 0 后，controller 档案 E4 -171.21→-169.93、限位 -171.5~77→-170.22~78.28、默认位置 -166→-164.72；按档案回算标定前该运行栈读回三号 **-1.28°**（内部零位误设后的显示残留），所以是 -1.28→0 的 1.28° 平移。只读回读三号 0.0°、cur≈0.56、error 0、angle_src 0x92；四台 #1 0.425°、#2 **-6.29°**、#3 0.0°、#4 0.98°。**#2 从 93.7° 变到 -6.29°，标定只改选中电机，不能解释；需用户确认是否手动动过，确认前不要对 #2 发运动/失能。** 标定 ACK 后 `tcp_gateway` 因 `_done` 在 info/warn 间切换日志级别触发 `ValueError: Logger severity cannot be changed between calls` 退出，界面掉线；已改为固定 info（失败在文本标“失败”），`colcon build tcp_gateway` 后手动重启在 `ops:gw`，bridge `link_up=true`；32 号探测 409 后网关仍存活。界面 `applyCalibResult` 数值按两位小数取整，限位/默认位置/标定结果统一显示并默认保存两位小数。当前手动 motion 栈 controller/gateway 在运行，未发运动命令。
 
+- **2026-11-12 02:1x 界面接口框架补齐（代码/构建完成，运行进程未重启）**：`RegistryEntry.msg` 增补 `note/rest_deg/rest_deg_date/turn_deg`；controller 的 `_entry_to_dict/_dict_to_entry` 映射这四项，`_on_set_registry` 对旧客户端缺字段时保留旧值，避免整表 upsert 清空 `restDeg`。网关新增 `0x0C SET_REGISTRY`（`op=set/remove` → `/set_registry` 或 `/remove_registry_entry`）与 `0x0D SCAN`（→ `/scan`，只发 `0x9A` 只读探测），均回 `0x08 CMD_ACK`（kind registry/scan）。Windows `real_bridge` 新增 `POST /registry`、`POST /scan` 与同步 ACK 辅助；界面设置/增删电机/扫描在真机在线时调用。单测：tcp_gateway 30 passed（本地/Jetson），arm_controller 本地 117 passed、Jetson 113 passed；`node --check` 三 JS 通过；`colcon build --packages-select arm_interfaces arm_controller tcp_gateway` 成功并已 scp 部署。**当前运行的 controller/gateway 仍是旧进程，0x0C/0x0D 要下次起 motion 栈/重启网关才生效；本轮未发运动、停止、失能、标定或档案写入命令。**
+
 ## 快速接入
 
 - SSH：`192.168.31.114` / `nvidia` / 密码 `1`（登录界面有提示；sudo 密码同 `1`）；**免密已配（2026-09-05）**：Windows `~/.ssh/id_ed25519_jetson_go2`（无口令，`ssh -i` 直连；旧带口令密钥备份为 `.old-passphrase`）

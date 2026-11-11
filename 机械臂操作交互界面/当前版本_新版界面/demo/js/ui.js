@@ -298,19 +298,22 @@
     var bscan = U.el("button", "ghost", "扫描"); bscan.onclick = function () { mock.scan(); };
     var badd = U.el("button", "ghost", "＋ 电机"); badd.onclick = function () {
       var id = 1; while (mock.find(id)) id++;
-      mock.motors.push(new APP.Motor({ id: id, name: "新电机" + id, proto: "V44", note: "", gear: 1, dir: 1,
-        E0: null, E4: 0, limMinDeg: -90, limMaxDeg: 90, defaultPosDeg: 0 }));
+      var nm = new APP.Motor({ id: id, name: "新电机" + id, proto: "V44", note: "", gear: 1, dir: 1,
+        E0: null, E4: 0, limMinDeg: -90, limMaxDeg: 90, defaultPosDeg: 0 });
+      mock.motors.push(nm);
       UI.sel = id; UI.tab = "设置";
       store.cfg.motors = mock.motors.map(function (x) { return U.clone(x); }); store.save(); mock.start(store.cfg);
+      mock.pushMotorConfig(nm);
       UI.renderSidebar(); UI.renderContext(); log.ok("已新增电机 #" + id + "，请在右侧『设置』改参数");
     };
     var bdel = U.el("button", "ghost", "删除选中"); bdel.onclick = function () {
       if (UI.sel == null) { log.warn("先选中一台电机"); return; }
       var i = mock.motors.findIndex(function (x) { return x.id === UI.sel; });
       if (i < 0) return;
-      var nm = mock.motors[i].name;
+      var delId = mock.motors[i].id, nm = mock.motors[i].name;
       mock.motors.splice(i, 1); UI.sel = null;
       store.cfg.motors = mock.motors.map(function (x) { return U.clone(x); }); store.save(); mock.start(store.cfg);
+      mock.removeMotorConfig(delId);
       UI.renderSidebar(); UI.renderContext(); log.warn("已删除电机 " + nm);
     };
     bb.appendChild(bscan); bb.appendChild(badd); bb.appendChild(bdel);
@@ -1289,7 +1292,7 @@
       card2.appendChild(U.el("h4", null, "电机参数（型号 / ID / 减速比 / 方向 / 备注 都在这里）"));
       card2.appendChild(f);
       host.appendChild(card2);
-      host.appendChild(hint("限位统一在『安全』页设置，这里不再重复。改完点『应用设置』即自动存到本机（浏览器本地存储）；要给别人或换机器用，再点顶栏『导出』存成 json。"));
+      host.appendChild(hint("限位统一在『安全』页设置，这里不再重复。改完点『应用设置』会存到本机并同步控制器档案（真机在线时）；要给别人或换机器用，再点顶栏『导出』存成 json。"));
     }
 
     if (UI.tab === "安全") {

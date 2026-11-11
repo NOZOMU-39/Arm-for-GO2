@@ -19,3 +19,7 @@ float32 lim_max_deg       # 软限位上限 °（NaN=未设）
 float32 lim_max_spd       # 限速 °/s（NaN=未设）
 float32 lim_max_iq        # 限流 A（NaN=未设）
 float32 default_pos_deg   # 回默认位置目标角 °（NaN=未设）
+string note               # 备注（空=无）
+float32 rest_deg          # 上电参考位期望显示角 °（NaN=未设）
+string rest_deg_date      # 上电参考位记录日期（空=无）
+float32 turn_deg          # 转子 1 圈对应输出角 °（NaN=未设）

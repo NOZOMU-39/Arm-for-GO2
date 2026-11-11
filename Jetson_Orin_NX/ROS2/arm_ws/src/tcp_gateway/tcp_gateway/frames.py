@@ -6,6 +6,7 @@
           0x04 CAN_SEND(PC→设备) / 0x05 CAN_BATCH 批帧推送(协商后)
           0x06 TELEMETRY(设备→PC JSON) / 0x07 JOINT_CMD(PC→设备 JSON, 语义关节指令)
           0x08 CMD_ACK(设备→PC JSON, 仅网关级收/拒应答)
+          0x0A SET_LIMITS / 0x0B SET_CALIB / 0x0C SET_REGISTRY / 0x0D SCAN(均 JSON)
   CAN 帧载荷(0x03/0x05 内帧块): [4B can_id BE][1B extd][4B timestamp_ms BE][1B dlc][data]
   0x04 发送载荷: [4B can_id BE][1B extd][data](dlc 隐式=len(data))
   批帧 0x05 载荷: [2B 帧数 BE][N × 帧块]
@@ -30,6 +31,8 @@ FRAME_CMD_ACK = 0x08     # 0x07 的网关级应答(JSON: ok/error/motor_id)
 FRAME_RECORD_CMD = 0x09  # IMU 录制控制(JSON) → imu_daemon ctl.sock；不经过运动链
 FRAME_SET_LIMITS = 0x0A  # 软限幅设置(JSON) → /set_limits 服务；写 registry，不动电机
 FRAME_SET_CALIB = 0x0B   # 零点/偏移标定(JSON) → /set_calib 服务；只写 registry，不动电机
+FRAME_SET_REGISTRY = 0x0C  # 电机档案增改/删除(JSON) → /set_registry 或 /remove_registry_entry
+FRAME_SCAN = 0x0D        # 总线扫描(JSON) → /scan 服务；只发 0x9A 探测，不动电机
 
 # 命令码
 CMD_ENABLE_BATCH = 0x0A13
@@ -91,6 +94,67 @@ def decode_set_calib(payload: bytes) -> dict | None:
     if not math.isfinite(calib_deg):
         return None
     return {"seq": seq, "motor_id": motor_id, "calib_deg": calib_deg}
+
+
+def decode_set_registry(payload: bytes) -> dict | None:
+    """0x0C 载荷 → {seq, op, motor_id, entry}。op=set 写整台档案，op=remove 只删档案。
+
+    entry 的字段由 controller 的 RegistryEntry 服务校验；这里只做 JSON/形状校验。
+    """
+    try:
+        obj = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    try:
+        seq = int(obj.get("seq", 0))
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= seq <= 0xFFFFFFFF):
+        return None
+    op = str(obj.get("op") or "set")
+    if op not in ("set", "remove"):
+        return None
+    if op == "remove":
+        try:
+            motor_id = int(obj.get("motor_id", 0))
+        except (TypeError, ValueError):
+            return None
+        if not (1 <= motor_id <= 32):
+            return None
+        return {"seq": seq, "op": op, "motor_id": motor_id, "entry": None}
+    entry = obj.get("entry")
+    if not isinstance(entry, dict):
+        return None
+    try:
+        motor_id = int(entry.get("id", 0))
+    except (TypeError, ValueError):
+        return None
+    if not (1 <= motor_id <= 32):
+        return None
+    return {"seq": seq, "op": op, "motor_id": motor_id, "entry": entry}
+
+
+def decode_scan(payload: bytes) -> dict | None:
+    """0x0D 载荷 → {seq, start_id, end_id}；只读探测 1~32。"""
+    try:
+        obj = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    try:
+        seq = int(obj.get("seq", 0))
+        start_id = int(obj.get("start_id", 1))
+        end_id = int(obj.get("end_id", 32))
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= seq <= 0xFFFFFFFF):
+        return None
+    if not (1 <= start_id <= end_id <= 32):
+        return None
+    return {"seq": seq, "start_id": start_id, "end_id": end_id}
 
 
 def decode_set_limits(payload: bytes) -> dict | None:

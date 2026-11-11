@@ -7,7 +7,8 @@ import pytest
 from tcp_gateway.frames import (CMD_ENABLE_BATCH, FRAME_CAN_BATCH, FRAME_CAN_PUSH,
                                 FRAME_CAN_SEND, FRAME_CMD_REQ, FRAME_CMD_RESP,
                                 decode_batch, decode_can_block, decode_can_send,
-                                decode_frame, decode_joint_cmd, decode_set_limits,
+                                decode_frame, decode_joint_cmd, decode_scan,
+                                decode_set_limits, decode_set_registry,
                                 encode_batch_push, encode_can_block, encode_frame,
                                 encode_single_push)
 
@@ -225,3 +226,28 @@ def test_quat_normalizes_and_handles_zero():
     from tcp_gateway.frames import quat_to_euler_deg
     assert quat_to_euler_deg((2.0, 0.0, 0.0, 0.0)) == (0.0, 0.0, 0.0)
     assert quat_to_euler_deg((0.0, 0.0, 0.0, 0.0)) == (0.0, 0.0, 0.0)
+
+
+def test_decode_set_registry_set():
+    entry = {"id": 3, "name": "小臂", "proto": "V43", "gear": 1, "dir": 1,
+             "e4_deg": -169.93, "lim_min_deg": -170.22, "lim_max_deg": 78.28}
+    got = decode_set_registry(json.dumps({"seq": 7, "op": "set", "entry": entry}).encode())
+    assert got == {"seq": 7, "op": "set", "motor_id": 3, "entry": entry}
+
+
+def test_decode_set_registry_remove():
+    got = decode_set_registry(json.dumps({"seq": 8, "op": "remove", "motor_id": 4}).encode())
+    assert got == {"seq": 8, "op": "remove", "motor_id": 4, "entry": None}
+
+
+def test_decode_set_registry_rejects_bad_shape():
+    assert decode_set_registry(b"{}") is None
+    assert decode_set_registry(json.dumps({"op": "set", "entry": {"id": 99}}).encode()) is None
+    assert decode_set_registry(json.dumps({"op": "drop", "motor_id": 1}).encode()) is None
+
+
+def test_decode_scan_range():
+    assert decode_scan(json.dumps({"seq": 9, "start_id": 1, "end_id": 32}).encode()) == {
+        "seq": 9, "start_id": 1, "end_id": 32}
+    assert decode_scan(json.dumps({"seq": 9, "start_id": 5, "end_id": 3}).encode()) is None
+    assert decode_scan(json.dumps({"seq": 9, "start_id": 0, "end_id": 32}).encode()) is None
