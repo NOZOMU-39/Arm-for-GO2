@@ -51,6 +51,7 @@ FRAME_SET_LIMITS = 0x0A
 FRAME_SET_CALIB = 0x0B      # 零点/偏移标定 → controller /set_calib；只写 registry
 FRAME_SET_REGISTRY = 0x0C   # 电机档案增改/删除 → controller /set_registry
 FRAME_SCAN = 0x0D           # 总线扫描 → controller /scan；只读探测
+FRAME_SAFETY_RESET = 0x0E   # 整臂锁定复位 → controller /arm/safety_reset；只清软件锁
 FRAME_CMD_ACK = 0x08
 FRAME_RECORD_CMD = 0x09
 FRAME_CMD_REQ = 0x01
@@ -415,6 +416,17 @@ class Hub:
         if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
             raise PermissionError("遥测链路超时，拒绝扫描")
         return self._send_sync_frame(FRAME_SCAN, obj, 15.0, "扫描")
+
+    def send_safety_reset(self) -> dict:
+        """整臂锁定复位(0x0E)；只清 controller 的软件锁，不发运动、不碰电机。
+
+        该不该允许复位由 controller 的 supervisor 判断，拒绝原因放在 ACK 里回给界面。
+        """
+        if not self.allow_commands:
+            raise PermissionError("real_bridge 未开启 --allow-commands")
+        if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
+            raise PermissionError("遥测链路超时，拒绝复位")
+        return self._send_sync_frame(FRAME_SAFETY_RESET, {}, 20.0, "整臂复位")
 
     def send_record_cmd(self, obj: dict) -> dict:
         """发 IMU 录制控制(0x09 JSON)；只写文件，不经过 controller/运动链。
@@ -847,6 +859,24 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.split("?")[0] == "/state":
+            # 整臂状态快照（给界面自检/无头验证用）：控制器档位与锁定原因都在 status 里。
+            st = self.hub.status or {}
+            body = json.dumps({
+                "link_up": self.hub.link_up,
+                "allow_commands": self.hub.allow_commands,
+                "status": st,
+                "motors": {str(k): {"deg": v.get("deg"), "online": bool(v.get("online")),
+                                    "err": v.get("err")}
+                           for k, v in sorted(self.hub.motors.items())},
+            }, ensure_ascii=False).encode()
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.split("?")[0] == "/events":
             self._sse()
             return
@@ -1023,6 +1053,25 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
                 code = 403
             except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/reset":
+            # 整臂锁定复位：只清控制器软件锁，不发运动、不碰电机。
+            try:
+                res = self.hub.send_safety_reset()
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200 if res.get("ok") else 409
+            except PermissionError as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 403
+            except (ValueError, TypeError, OSError) as exc:
                 body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
                 code = 400
             self.send_response(code)

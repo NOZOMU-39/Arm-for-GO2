@@ -7,7 +7,8 @@ import pytest
 from tcp_gateway.frames import (CMD_ENABLE_BATCH, FRAME_CAN_BATCH, FRAME_CAN_PUSH,
                                 FRAME_CAN_SEND, FRAME_CMD_REQ, FRAME_CMD_RESP,
                                 decode_batch, decode_can_block, decode_can_send,
-                                decode_frame, decode_joint_cmd, decode_scan,
+                                decode_frame, decode_joint_cmd, decode_safety_reset,
+                                decode_scan,
                                 decode_set_limits, decode_set_registry,
                                 encode_batch_push, encode_can_block, encode_frame,
                                 encode_single_push)
@@ -251,3 +252,16 @@ def test_decode_scan_range():
         "seq": 9, "start_id": 1, "end_id": 32}
     assert decode_scan(json.dumps({"seq": 9, "start_id": 5, "end_id": 3}).encode()) is None
     assert decode_scan(json.dumps({"seq": 9, "start_id": 0, "end_id": 32}).encode()) is None
+
+
+def test_decode_safety_reset_seq():
+    assert decode_safety_reset(json.dumps({"seq": 12}).encode()) == {"seq": 12}
+    # 空载荷合法：bridge 只发序号，甚至可以不发
+    assert decode_safety_reset(b"") == {"seq": 0}
+
+
+def test_decode_safety_reset_rejects_bad_payload():
+    assert decode_safety_reset(b"not-json") is None
+    assert decode_safety_reset(b"[]") is None
+    assert decode_safety_reset(json.dumps({"seq": -1}).encode()) is None
+    assert decode_safety_reset(json.dumps({"seq": "x"}).encode()) is None
