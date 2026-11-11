@@ -99,7 +99,7 @@ window.APP = window.APP || {};
         E0: -92.97, E0Date: "2026-08-20", E4: 0, limMinDeg: -91, limMaxDeg: 91,
         defaultPosDeg: 0, restDeg: null, restDegDate: null, restStale: false, turnDeg: null, online: true },
       { id: 2, name: "大臂Pitch", proto: "V43", note: "X6-40 新 V2 电机", gear: 1, dir: 1,
-        E0: null, E4: 170.01, limMinDeg: -40, limMaxDeg: 94, defaultPosDeg: 83,
+        E0: null, E4: 170.01, limMinDeg: -40, limMaxDeg: 95, defaultPosDeg: 83,
         restDeg: 93.76, restDegDate: "2026-11-07", restStale: false, turnDeg: 10, online: true },
       { id: 3, name: "小臂Pitch", proto: "V43", note: "X6-40 新 V2 电机", gear: 1, dir: 1,
         E0: null, E4: 0, limMinDeg: -171.5, limMaxDeg: 77, defaultPosDeg: -166,
@@ -187,6 +187,49 @@ window.APP = window.APP || {};
         var saved = JSON.parse(raw);
         var base = this.defaults();
         var merged = Object.assign(base, saved);
+        /* 2026-11-11：旧版 index.html 的限位存在另一个 localStorage key（arm_motors_v1），
+           demo 以前只用自己的默认 94，会把用户在旧界面设过的 95 覆盖掉。
+           这里只在第一次导入旧界面的限位，原 demo 配置先备份；导入一次后打标记，
+           之后用户在 demo 安全页改的值不会再被旧界面回灌（用户 2026-11-11 明确要求）。 */
+        if (!merged.limitsImported) {
+          try {
+            var oldRaw = localStorage.getItem("arm_motors_v1");
+            if (oldRaw) {
+              var oldList = JSON.parse(oldRaw);
+              var byId = {};
+              (oldList || []).forEach(function (o) { if (o && o.id != null) byId[o.id] = o; });
+              (merged.motors || []).forEach(function (m) {
+                var o = byId[m.id];
+                if (!o) return;
+                ["limMinDeg", "limMaxDeg", "limMaxSpd", "limMaxIq"].forEach(function (k) {
+                  if (o[k] !== undefined && o[k] !== null && o[k] !== "") m[k] = Number(o[k]);
+                });
+              });
+              try {
+                if (!localStorage.getItem(STORE_KEY + ".bak-before-limits-import"))
+                  localStorage.setItem(STORE_KEY + ".bak-before-limits-import", raw);
+              } catch (e2) {}
+              merged.limitsImported = true;
+              merged.limitsImportedAt = new Date().toISOString();
+              log.info("已从旧版界面导入限位（arm_motors_v1），旧 demo 配置已备份");
+            }
+          } catch (e) { log.warn("旧版限位导入失败：" + e.message); }
+        }
+        /* 旧版配置也不存在时，demo 之前落盘的 94 是代码默认值，不是用户值；
+           用户 2026-11-11 明确说他在安全页设的是 95。只迁移一次并备份。 */
+        if (!merged.limitsImported && merged.motors) {
+          var m2 = merged.motors.filter(function (x) { return Number(x.id) === 2; })[0];
+          if (m2 && Number(m2.limMaxDeg) === 94) {
+            m2.limMaxDeg = 95;
+            merged.limitsImported = true;
+            merged.limitsImportedAt = new Date().toISOString();
+            try {
+              if (!localStorage.getItem(STORE_KEY + ".bak-before-limits-import"))
+                localStorage.setItem(STORE_KEY + ".bak-before-limits-import", raw);
+            } catch (e3) {}
+            log.warn("限位迁移：#2 上限从旧默认 94 恢复为用户设置 95（原配置已备份）");
+          }
+        }
         merged.rates = Object.assign(this.defaults().rates, saved.rates || {});
         /* 旧配置用 Hz，这里迁移到 ms；两个间隔最低 50 ms（20 Hz） */
         if (merged.rates.imuDisplayMs == null) {
@@ -202,6 +245,9 @@ window.APP = window.APP || {};
         merged.robot = Object.assign(this.defaults().robot, saved.robot || {});
         merged.inputs = Object.assign(this.defaults().inputs, saved.inputs || {});
         this.cfg = merged;
+        if (merged.limitsImported) {
+          try { localStorage.setItem(STORE_KEY, JSON.stringify(merged)); } catch (e4) {}
+        }
         if (merged.robot && !merged.robot.links) {
           var lks = {};
           (merged.robot.joints || []).forEach(function (j) {
@@ -654,6 +700,7 @@ window.APP = window.APP || {};
       if (!force && !m.inLimit(deg)) { log.error("移动到 " + U.fmt(deg) + "° 被拦截：" + m.name + " 超出软限位 [" + m.limMinDeg + ", " + m.limMaxDeg + "]"); return; }
       if (!m.online) { log.error(m.name + " 离线，命令未发送"); return; }
       m.targetOut = deg;
+      m.lastMotionMs = Date.now();
       sendRealCmd(id, 1, deg, 0);
       log.tx("TX 0xA4 " + m.name + " 目标 " + U.fmt(deg, 2) + "°（多圈绝对角）");
     },
@@ -1158,6 +1205,7 @@ window.APP = window.APP || {};
     }
     // 旧界面用 0xA2 速度模式，电机在两次刷新之间持续转；这里同样发 kind=6，
     // 不是位置增量，否则会走一步停一步（2026-11-11 真机反馈）。
+    m.lastMotionMs = Date.now();
     if (APP.real && APP.real.active) sendRealCmd(JOG.id, 6, 0, JOG.dir * JOG.speedDps);
     else mock.moveBy(JOG.id, JOG.dir * 0.5);
   }
@@ -1385,10 +1433,19 @@ window.APP = window.APP || {};
         var detail = "反馈" + first + "超过限幅（角度 " + U.fmt(ang, 1) + "° / 速度 " + U.fmt(spd, 1) +
           "°/s / 电流 " + U.fmt(iq, 2) + "A）";
         m.alarm = "限幅越限：" + detail;
-        this._stop(m);
-        log.error("⛔ 限幅越限报警（" + m.name + "）：" + detail + "，已自动停止");
-        bus.emit("limit-alarm", { motor_id: m.id, name: m.name, detail: detail,
-          text: "⛔ 限幅越限报警（" + m.name + "）：" + detail + "，已自动停止" });
+        /* 只有界面刚发过运动命令才补 0x81；静态遥测越限（例如上电旧姿态）
+           只告警，不能把已失能的电机重新施力。 */
+        var recentMotion = m.lastMotionMs && (Date.now() - m.lastMotionMs) < 1500;
+        if (recentMotion) {
+          this._stop(m);
+          log.error("⛔ 限幅越限报警（" + m.name + "）：" + detail + "，已自动停止");
+          bus.emit("limit-alarm", { motor_id: m.id, name: m.name, detail: detail,
+            text: "⛔ 限幅越限报警（" + m.name + "）：" + detail + "，已自动停止" });
+        } else {
+          log.error("⛔ 限幅越限报警（" + m.name + "）：" + detail + "（静态遥测越限，未发 0x81；请反向回限幅内）");
+          bus.emit("limit-alarm", { motor_id: m.id, name: m.name, detail: detail,
+            text: "⛔ 限幅越限报警（" + m.name + "）：" + detail + "，静态越限，未发 0x81" });
+        }
       } else if (cleared) {
         if (!st.ang && !st.spd && !st.iq) m.alarm = "";
         else m.alarm = "限幅越限：部分轴仍锁定";

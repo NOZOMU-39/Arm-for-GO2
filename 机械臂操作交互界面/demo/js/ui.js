@@ -1932,6 +1932,25 @@
       UI.renderSidebar();
     };
     updateTopMode();
+
+    /* 桌面启动器固定真机：?real=1 时不再让用户切虚拟数据，避免演示时误切。 */
+    var qs = (typeof URLSearchParams !== "undefined") ? new URLSearchParams(location.search) : null;
+    if (qs && qs.get("real") === "1") {
+      var sw2 = U.$("#mockSwitch");
+      if (sw2) {
+        sw2.checked = false;
+        var lab2 = sw2.closest ? sw2.closest("label") : null;
+        if (lab2) lab2.style.display = "none";
+      }
+      store.cfg.mode = "real"; store.save();
+      if (!APP.real.start()) {
+        log.error("启动器：真机连接启动失败（浏览器不支持 EventSource？）");
+      } else {
+        UI.connected = true;
+        log.info("启动器：已固定真机模式，等待 real_bridge 遥测；运动前先点「使能」");
+      }
+      updateTopMode(); UI.renderSidebar();
+    }
   }
 
   function wireLog() {
