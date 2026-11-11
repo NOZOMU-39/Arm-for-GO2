@@ -860,120 +860,56 @@
         mock.imus.forEach(function (im) { imuOpts.push([im.id, "#" + im.id + " " + im.name]); });
         var bd = geomSel(form, "输入设备", imuOpts, store.cfg.robot.baseImuId || "base");
         var be = geomVec(form, "手动 R/P/Y °", store.cfg.robot.baseEuler || [0, 0, 0]);
-        /* 安装朝向：IMU 的 xyz 轴与建模坐标系不一致时在这里对一次。
-           存的是那台 IMU 自己的角度（不是基座），换设备会跟着换。 */
-        /* 轴向对应：建模 X / Y 各指到 IMU 的哪根轴（含正负），第三根按右手系
-           自动算（叉乘），所以永远凑不出镜像，也不会出现“改一根另一根被拒”。 */
-        var axWrap = U.el("div", "row");
-        axWrap.appendChild(U.el("label", null, "轴向对应（建模轴 ← IMU 轴）"));
-        var axSels = [];
-        ["X", "Y"].forEach(function (nm) {
-          var s = U.el("select"); s.style.maxWidth = "92px";
-          var opC = U.el("option", null, "（自定义）"); opC.value = ""; s.appendChild(opC);
+        /* IMU 轴 → 基坐标轴：map[k] 是 IMU 第 k 根轴在基坐标里指向哪根轴（含正负）。 */
+        var mapRow = U.el("div", "row");
+        mapRow.appendChild(U.el("label", null, "IMU 轴 → 基座轴"));
+        var mapSels = [];
+        ["X", "Y", "Z"].forEach(function (nm) {
+          var s = U.el("select"); s.style.maxWidth = "80px";
           ["+x", "-x", "+y", "-y", "+z", "-z"].forEach(function (v) {
-            var op = U.el("option", null, nm + " ← " + v.toUpperCase()); op.value = v; s.appendChild(op);
+            var op = U.el("option", null, nm + " → " + v.toUpperCase()); op.value = v; s.appendChild(op);
           });
-          axSels.push(s); axWrap.appendChild(s);
+          mapSels.push(s); mapRow.appendChild(s);
         });
-        var zLbl = U.el("span", "meta", "Z ← 自动"); axWrap.appendChild(zLbl);
-        form.appendChild(axWrap);
-        var mw = U.el("div", "row");
-        mw.appendChild(U.el("label", null, "附加旋转 R/P/Y °"));
-        var mIn = [];
-        [0, 1, 2].forEach(function (k) {
-          var i = U.el("input"); i.type = "number"; i.step = "1"; i.style.maxWidth = "62px";
-          mIn.push(i); mw.appendChild(i);
-        });
-        form.appendChild(mw);
-        var zeroBtn = U.el("button", "ghost", "以当前姿态为零");
-        zeroBtn.title = "把此刻 IMU 的读数当作建模坐标系的零姿态，反算出变换并立即保存；之后基座显示相对这个姿态的变化";
-        var resetBtn = U.el("button", "ghost", "重置为单位变换");
-        resetBtn.title = "清掉轴向对应与附加旋转，让基座直接用 IMU 原始读数（RGB 轴一一对应）";
-        var mBtnRow = U.el("div", "btnrow");
-        mBtnRow.appendChild(zeroBtn); mBtnRow.appendChild(resetBtn); form.appendChild(mBtnRow);
-        var effHint = hint(""); effHint.id = "base_eff"; form.appendChild(effHint);
+        form.appendChild(mapRow);
         var liveHint = hint(""); liveHint.id = "base_live"; form.appendChild(liveHint);
         var curImu = function () {
           return mock.imus.filter(function (x) { return x.id === bd.value; })[0];
         };
-        var fmtRpy = function (v) { return v.map(function (x) { return U.fmt(x, 1); }).join(" / "); };
-        var syncMount = function () {
-          var im = curImu(), mr = (im && im.mountRpy) || [0, 0, 0];
-          mIn.forEach(function (inp, k) { inp.value = U.fmt(mr[k], 1); });
-          var ax = (APP.view3d && APP.view3d.rpyToAxes) ? APP.view3d.rpyToAxes(mr) : null;
-          axSels.forEach(function (s, k) { s.value = ax ? ax[k] : ""; });
-          zLbl.textContent = "Z ← " + (ax ? ax[2].toUpperCase() : "自动");
+        var syncMap = function () {
+          var im = curImu(), mp = (im && im.mountMap) || ["+x", "+y", "+z"];
+          mapSels.forEach(function (s, k) { s.value = mp[k]; });
           var on = bs.value === "input";
-          axWrap.style.display = on ? "" : "none";
-          mw.style.display = on ? "" : "none";
-          mBtnRow.style.display = on ? "" : "none";
-          effHint.textContent = on
-            ? "基座是整条运动链的根：这里的变换决定 IMU 读数怎么变成基座姿态，所以改它的时候整臂会一起转到新姿态——这是预期行为，不是故障。轴向对应只定建模 X / Y 各指 IMU 的哪根轴，第三根按右手系自动补齐；不是 90° 的装配偏差填「附加旋转」。改完立即保存，刷新后仍在。"
-              + (im ? "" : " 当前没有可用的 IMU 设备。")
-            : "";
+          mapRow.style.display = on ? "" : "none";
+          liveHint.style.display = on ? "" : "none";
         };
-        axSels.forEach(function (s) {
+        /* 改一根时自动把冲突的那根让开（保持三根轴一一对应），
+           若因此成了左手系（镜像），就把刚改这根取反——真机装不出镜像。 */
+        var axOf = function (v) { return String(v).replace(/^[+-]/, ""); };
+        var sgnOf = function (v) { return String(v).charAt(0) === "-" ? "-" : "+"; };
+        mapSels.forEach(function (s) {
           s.onchange = function () {
-            if (!APP.view3d || !APP.view3d.axesToRpy) return;
             var im = curImu(); if (!im) return;
-            var isX = (s === axSels[0]);
-            var raw0 = axSels[0].value, raw1 = axSels[1].value;
-            var v0 = raw0 || "+x", v1 = raw1 || "+y";
-            /* 空着的那根自动补一个能成右手系的默认值；但两根都明确选了、
-               却指向同一根轴时只提示并回退，不去偷偷改另一根。 */
-            if (!APP.view3d.crossAxis(v0, v1)) {
-              var cand = ["+x", "+y", "+z"];
-              if (isX && !raw1) v1 = cand.filter(function (c) { return APP.view3d.crossAxis(v0, c); })[0] || v1;
-              if (!isX && !raw0) v0 = cand.filter(function (c) { return APP.view3d.crossAxis(c, v1); })[0] || v0;
-            }
-            if (!APP.view3d.crossAxis(v0, v1)) {
-              log.warn("建模 " + (isX ? "X" : "Y") + " 不能和另一根指到同一根 IMU 轴（含反向），请换一根");
-              syncMount();
-              return;
-            }
-            var v2 = APP.view3d.crossAxis(v0, v1);
-            if (!v2) { log.warn("这组轴向对应算不出来，请重选"); syncMount(); return; }
-            var rpy = APP.view3d.axesToRpy([v0, v1, v2]);
-            if (!rpy) { log.warn("这组轴向对应算不出来，请重选"); syncMount(); return; }
-            mock.setImuMount(im.id, rpy);
-            log.ok("轴向对应已保存：X←" + v0.toUpperCase() + "  Y←" + v1.toUpperCase() + "  Z←" + v2.toUpperCase()
-              + "（安装朝向 " + fmtRpy(rpy) + "°）");
-            syncMount();
+            var mp = (im.mountMap || ["+x", "+y", "+z"]).slice();
+            var k = mapSels.indexOf(s), v = s.value, old = mp[k], j = -1;
+            for (var i = 0; i < 3; i++) { if (i !== k && axOf(mp[i]) === axOf(v)) j = i; }
+            mp[k] = v;
+            if (j >= 0) mp[j] = sgnOf(mp[j]) + axOf(old);
+            if (!APP.view3d.mapValid(mp)) mp[k] = (sgnOf(v) === "-" ? "+" : "-") + axOf(v);
+            if (!APP.view3d.mapValid(mp)) { log.warn("这组轴映射用不了，请换一根试试"); syncMap(); return; }
+            mock.setImuMap(im.id, mp);
+            log.ok("IMU 轴 → 基座轴：" + mp.map(function (x, i) { return "XYZ"[i] + x.toUpperCase(); }).join(" "));
+            syncMap();
           };
         });
-        mIn.forEach(function (inp, k) {
-          inp.onchange = function () {
-            var im = curImu(); if (!im) return;
-            var mr = (im.mountRpy || [0, 0, 0]).slice();
-            mr[k] = parseFloat(inp.value) || 0;
-            mock.setImuMount(im.id, mr);
-            log.ok("附加旋转已保存：" + im.id + " " + fmtRpy(mr) + "°");
-            syncMount();
-          };
-        });
-        zeroBtn.onclick = function () {
-          if (!APP.view3d || !APP.view3d.baseMountZero) return;
-          var im = curImu(); if (!im) return;
-          var rpy = APP.view3d.baseMountZero();
-          if (!rpy) { log.warn("这台 IMU 还没有实时数据，无法取当前姿态作基准"); return; }
-          mock.setImuMount(im.id, rpy);
-          log.ok("已把当前姿态设为基准：" + im.id + " 变换 " + fmtRpy(rpy) + "°");
-          syncMount();
-        };
-        resetBtn.onclick = function () {
-          var im = curImu(); if (!im) return;
-          mock.setImuMount(im.id, [0, 0, 0]);
-          log.ok("已重置为单位变换：" + im.id + "（基座直接用 IMU 原始读数）");
-          syncMount();
-        };
         var bdRow = bd.parentNode, beRow = be[0].parentNode;
         var syncBase = function () {
           bdRow.style.display = bs.value === "input" ? "" : "none";
           beRow.style.display = bs.value === "manual" ? "" : "none";
-          syncMount();
+          syncMap();
         };
         bs.onchange = function () { store.cfg.robot.baseSource = bs.value; store.save(); syncBase(); if (APP.view3d) { APP.view3d.refresh(); if (APP.view3d.refreshBaseShow) APP.view3d.refreshBaseShow(); } log.info("基座姿态输入：" + bs.options[bs.selectedIndex].text); };
-        bd.onchange = function () { store.cfg.robot.baseImuId = bd.value; store.save(); syncMount(); if (APP.view3d) { APP.view3d.refresh(); if (APP.view3d.refreshBaseShow) APP.view3d.refreshBaseShow(); } log.info("基座姿态输入设备：" + bd.options[bd.selectedIndex].text); };
+        bd.onchange = function () { store.cfg.robot.baseImuId = bd.value; store.save(); syncMap(); if (APP.view3d) { APP.view3d.refresh(); if (APP.view3d.refreshBaseShow) APP.view3d.refreshBaseShow(); } log.info("基座姿态输入设备：" + bd.options[bd.selectedIndex].text); };
         be.forEach(function (inp, i) { inp.onchange = function () { store.cfg.robot.baseEuler = store.cfg.robot.baseEuler || [0, 0, 0]; store.cfg.robot.baseEuler[i] = parseFloat(inp.value) || 0; store.save(); if (APP.view3d) APP.view3d.refresh(); log.info("手动欧拉角：" + store.cfg.robot.baseEuler.join(", ")); }; });
         syncBase();
       } else {
