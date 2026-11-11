@@ -18,6 +18,10 @@
 浏览器端：
   EventSource("http://127.0.0.1:8899/events")  # 遥测
   POST http://127.0.0.1:8899/cmd              # {"motor_id":1,"kind":1,"deg":10,"spd_dps":20}
+  POST http://127.0.0.1:8899/limits           # 软限幅 → controller registry
+  POST http://127.0.0.1:8899/calib            # 软件坐标标定 → controller registry
+  POST http://127.0.0.1:8899/registry         # {"op":"set","entry":{...}} 或 {"op":"remove","motor_id":4}
+  POST http://127.0.0.1:8899/scan             # {"start_id":1,"end_id":32} 只读 0x9A 探测
   -> 网关 0x08 ACK: {"ok":true,"error":"","motor_id":1}（只表示网关已转，不代表已执行）
   命令短连接可能先收到网关的 CAN 推送帧；send_joint_cmd 会跳过非 0x08，直到 ACK。
 
@@ -45,6 +49,8 @@ FRAME_TELEMETRY = 0x06
 FRAME_JOINT_CMD = 0x07
 FRAME_SET_LIMITS = 0x0A
 FRAME_SET_CALIB = 0x0B      # 零点/偏移标定 → controller /set_calib；只写 registry
+FRAME_SET_REGISTRY = 0x0C   # 电机档案增改/删除 → controller /set_registry
+FRAME_SCAN = 0x0D           # 总线扫描 → controller /scan；只读探测
 FRAME_CMD_ACK = 0x08
 FRAME_RECORD_CMD = 0x09
 FRAME_CMD_REQ = 0x01
@@ -355,6 +361,60 @@ class Hub:
                 s.close()
             except OSError:
                 pass
+
+    def _send_sync_frame(self, ftype: int, obj: dict, timeout: float, label: str) -> dict:
+        """发一帧 JSON 请求并同步等 0x08 ACK（seq 匹配）。"""
+        with self._cmd_state_lock:
+            self.cmd_seq = (self.cmd_seq + 1) & 0xFFFFFFFF
+            seq = self.cmd_seq
+        body_obj = dict(obj)
+        body_obj["seq"] = seq
+        payload = json.dumps(body_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = bytes([ftype]) + payload
+        s = socket.create_connection((self.jetson, self.port), timeout=3)
+        try:
+            s.settimeout(timeout)
+            s.sendall(struct.pack(">H", len(body)) + body)
+            while True:
+                head = recv_exact(s, 2)
+                if head is None:
+                    raise OSError(f"{label}连接被网关关闭")
+                total = struct.unpack(">H", head)[0]
+                if total == 0 or total > MAX_FRAME:
+                    raise OSError(f"{label}连接帧长异常 {total}")
+                frame = recv_exact(s, total)
+                if frame is None or not frame:
+                    raise OSError(f"{label}连接被网关关闭")
+                if frame[0] != FRAME_CMD_ACK:
+                    continue
+                try:
+                    res = json.loads(frame[1:].decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(res, dict):
+                    continue
+                if int(res.get("seq", -1)) != seq:
+                    continue
+                return res
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    def send_registry(self, obj: dict) -> dict:
+        """写/删一台电机档案(0x0C)；只写 controller registry，不动电机。"""
+        if not self.allow_commands:
+            raise PermissionError("real_bridge 未开启 --allow-commands")
+        if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
+            raise PermissionError("遥测链路超时，拒绝档案写入")
+        return self._send_sync_frame(FRAME_SET_REGISTRY, obj, 15.0, "档案写入")
+
+    def send_scan(self, obj: dict) -> dict:
+        """总线扫描(0x0D)；只发只读探测，不写任何东西。"""
+        if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
+            raise PermissionError("遥测链路超时，拒绝扫描")
+        return self._send_sync_frame(FRAME_SCAN, obj, 15.0, "扫描")
 
     def send_record_cmd(self, obj: dict) -> dict:
         """发 IMU 录制控制(0x09 JSON)；只写文件，不经过 controller/运动链。
@@ -893,6 +953,70 @@ class Handler(BaseHTTPRequestHandler):
                 if calib != calib or abs(calib) == float("inf"):
                     raise ValueError("calib_deg 非法")
                 res = self.hub.send_calib({"motor_id": mid, "calib_deg": calib})
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200 if res.get("ok") else 409
+            except PermissionError as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 403
+            except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/registry":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                op = str(obj.get("op") or "set")
+                if op == "remove":
+                    mid = int(obj.get("motor_id", 0))
+                    if not (1 <= mid <= 32):
+                        raise ValueError("motor_id 非法")
+                    req = {"op": "remove", "motor_id": mid}
+                elif op == "set":
+                    entry = obj.get("entry")
+                    if not isinstance(entry, dict):
+                        raise ValueError("entry 必须是对象")
+                    mid = int(entry.get("id", 0))
+                    if not (1 <= mid <= 32):
+                        raise ValueError("entry.id 非法")
+                    req = {"op": "set", "entry": entry}
+                else:
+                    raise ValueError("op 必须是 set/remove")
+                res = self.hub.send_registry(req)
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200 if res.get("ok") else 409
+            except PermissionError as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 403
+            except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/scan":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                start = int(obj.get("start_id", 1))
+                end = int(obj.get("end_id", 32))
+                if not (1 <= start <= end <= 32):
+                    raise ValueError("扫描范围非法（1~32）")
+                res = self.hub.send_scan({"start_id": start, "end_id": end})
                 body = json.dumps(res, ensure_ascii=False).encode()
                 code = 200 if res.get("ok") else 409
             except PermissionError as exc:

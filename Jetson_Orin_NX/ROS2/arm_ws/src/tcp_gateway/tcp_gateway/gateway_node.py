@@ -25,14 +25,17 @@ from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Imu
 from std_msgs.msg import String
 
-from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState
-from arm_interfaces.srv import SetCalib, SetLimits
+from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState, RegistryEntry
+from arm_interfaces.srv import (RemoveRegistryEntry, Scan, SetCalib, SetLimits,
+                                SetRegistry)
 
 from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RTC,
                      CMD_SET_CAN_RATE, CMD_TELEMETRY, FRAME_CAN_PUSH, FRAME_CAN_SEND,
                      FRAME_CMD_ACK, FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_JOINT_CMD, FRAME_RECORD_CMD,
-                     FRAME_SET_CALIB, FRAME_SET_LIMITS, FRAME_TELEMETRY, decode_can_send, decode_frame,
-                     decode_joint_cmd, decode_set_calib, decode_set_limits, encode_batch_push, encode_frame,
+                     FRAME_SCAN, FRAME_SET_CALIB, FRAME_SET_LIMITS, FRAME_SET_REGISTRY,
+                     FRAME_TELEMETRY, decode_can_send, decode_frame, decode_joint_cmd,
+                     decode_scan, decode_set_calib, decode_set_limits, decode_set_registry,
+                     encode_batch_push, encode_frame,
                      encode_single_push, encode_telemetry,
                      quat_to_euler_deg)
 
@@ -91,6 +94,11 @@ class GatewayNode(Node):
         self.cli_set_limits = self.create_client(SetLimits, "/set_limits")
         # 零点/偏移标定走 controller 的 /set_calib（只写 registry，不写 ROM）
         self.cli_set_calib = self.create_client(SetCalib, "/set_calib")
+        # 电机档案增改/删除与只读扫描走 controller 服务；只写配置，不发运动
+        self.cli_set_registry = self.create_client(SetRegistry, "/set_registry")
+        self.cli_remove_registry = self.create_client(RemoveRegistryEntry,
+                                                       "/remove_registry_entry")
+        self.cli_scan = self.create_client(Scan, "/scan")
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
         # 遥测: 处理好的电机状态/臂状态(订阅后才推, 只读, 不参与 CAN 发送)
         self.sub_state = self.create_subscription(MotorState, "/arm/motor_states", self._on_motor_state, Q())
@@ -452,6 +460,118 @@ class GatewayNode(Node):
 
         fut.add_done_callback(_done)
 
+    def _handle_set_registry(self, conn: socket.socket, payload: bytes) -> None:
+        """0x0C：电机档案增改/删除。只写 controller registry，不动电机。"""
+        req_data = decode_set_registry(payload)
+        if req_data is None:
+            self._registry_ack(conn, False, "bad_payload", 0, 0)
+            return
+        if req_data["op"] == "remove":
+            cli = self.cli_remove_registry
+            if not cli.service_is_ready():
+                self._registry_ack(conn, False, "controller /remove_registry_entry 不在线",
+                                   req_data["motor_id"], req_data["seq"])
+                return
+            req = RemoveRegistryEntry.Request()
+            req.motor_id = int(req_data["motor_id"])
+        else:
+            cli = self.cli_set_registry
+            if not cli.service_is_ready():
+                self._registry_ack(conn, False, "controller /set_registry 不在线",
+                                   req_data["motor_id"], req_data["seq"])
+                return
+            e = req_data["entry"]
+            def _f(k):
+                v = e.get(k)
+                return float("nan") if v is None else float(v)
+            def _s(k):
+                v = e.get(k)
+                return "" if v is None else str(v)
+            req = SetRegistry.Request()
+            entry = RegistryEntry()
+            entry.id = int(e.get("id", 0))
+            entry.name = _s("name")
+            entry.proto = _s("proto")
+            entry.gear = float(e.get("gear") or 1.0)
+            entry.dir = -1 if int(e.get("dir") or 1) == -1 else 1
+            entry.e0_deg = _f("e0_deg")
+            entry.e0_date = _s("e0_date")
+            entry.e4_deg = _f("e4_deg")
+            entry.lim_min_deg = _f("lim_min_deg")
+            entry.lim_max_deg = _f("lim_max_deg")
+            entry.lim_max_spd = _f("lim_max_spd")
+            entry.lim_max_iq = _f("lim_max_iq")
+            entry.default_pos_deg = _f("default_pos_deg")
+            entry.note = _s("note")
+            entry.rest_deg = _f("rest_deg")
+            entry.rest_deg_date = _s("rest_deg_date")
+            entry.turn_deg = _f("turn_deg")
+            req.entry = entry
+        fut = cli.call_async(req)
+
+        def _done(f) -> None:
+            try:
+                res = f.result()
+                ok, msg = bool(res.ok), str(res.msg)
+            except Exception as exc:  # noqa: BLE001 服务异常只回 ACK
+                ok, msg = False, f"registry 异常: {exc}"
+            self._registry_ack(conn, ok, msg, req_data["motor_id"], req_data["seq"])
+            self.get_logger().info(
+                f"set_registry {'remove' if req_data['op'] == 'remove' else 'set'} "
+                f"#{req_data['motor_id']}: {msg}" if ok
+                else f"set_registry 失败 #{req_data['motor_id']}: {msg}")
+
+        fut.add_done_callback(_done)
+
+    def _handle_scan(self, conn: socket.socket, payload: bytes) -> None:
+        """0x0D：总线扫描（只读 0x9A 探测）。结果回 0x08 ACK。"""
+        req_data = decode_scan(payload)
+        if req_data is None:
+            self._scan_ack(conn, False, "bad_payload", 0, [], "")
+            return
+        if not self.cli_scan.service_is_ready():
+            self._scan_ack(conn, False, "controller /scan 不在线", req_data["seq"], [], "")
+            return
+        req = Scan.Request()
+        req.start_id = int(req_data["start_id"])
+        req.end_id = int(req_data["end_id"])
+        fut = self.cli_scan.call_async(req)
+
+        def _done(f) -> None:
+            try:
+                res = f.result()
+                ok, msg = bool(res.ok), str(res.diag)
+                online = [int(x) for x in res.online_ids]
+            except Exception as exc:  # noqa: BLE001 服务异常只回 ACK
+                ok, msg, online = False, f"scan 异常: {exc}", []
+            self._scan_ack(conn, ok, msg, req_data["seq"], online, msg)
+            self.get_logger().info(
+                f"scan {req_data['start_id']}~{req_data['end_id']}: "
+                f"在线 {online}")
+
+        fut.add_done_callback(_done)
+
+    def _registry_ack(self, conn: socket.socket, ok: bool, error: str,
+                      motor_id: int, seq: int) -> None:
+        body = json.dumps({"kind": "registry", "ok": bool(ok), "error": error,
+                           "motor_id": int(motor_id), "seq": int(seq)},
+                          ensure_ascii=False, separators=(",", ":")).encode()
+        try:
+            self._send(conn, encode_frame(FRAME_CMD_ACK, body))
+        except OSError:
+            pass
+
+    def _scan_ack(self, conn: socket.socket, ok: bool, error: str, seq: int,
+                  online_ids: list[int], diag: str) -> None:
+        body = json.dumps({"kind": "scan", "ok": bool(ok), "error": error,
+                           "seq": int(seq), "online_ids": [int(x) for x in online_ids],
+                           "diag": diag or ""},
+                          ensure_ascii=False, separators=(",", ":")).encode()
+        try:
+            self._send(conn, encode_frame(FRAME_CMD_ACK, body))
+        except OSError:
+            pass
+
     def _calib_ack(self, conn: socket.socket, ok: bool, error: str,
                    motor_id: int, seq: int, extra: dict) -> None:
         body = {"kind": "calib", "ok": bool(ok), "error": error,
@@ -592,6 +712,10 @@ class GatewayNode(Node):
                     self._handle_set_limits(conn, payload)
                 elif ftype == FRAME_SET_CALIB:
                     self._handle_set_calib(conn, payload)
+                elif ftype == FRAME_SET_REGISTRY:
+                    self._handle_set_registry(conn, payload)
+                elif ftype == FRAME_SCAN:
+                    self._handle_scan(conn, payload)
                 elif ftype == FRAME_CMD_REQ:
                     self._handle_cmd(conn, payload)
                 else:

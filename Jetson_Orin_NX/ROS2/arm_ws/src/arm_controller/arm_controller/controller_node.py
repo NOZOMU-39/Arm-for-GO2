@@ -641,6 +641,10 @@ class ArmControllerNode(Node):
             "limMaxSpd": None if e.lim_max_spd != e.lim_max_spd else float(e.lim_max_spd),
             "limMaxIq": None if e.lim_max_iq != e.lim_max_iq else float(e.lim_max_iq),
             "defaultPosDeg": None if e.default_pos_deg != e.default_pos_deg else float(e.default_pos_deg),
+            "note": e.note or "",
+            "restDeg": None if e.rest_deg != e.rest_deg else float(e.rest_deg),
+            "restDegDate": e.rest_deg_date or None,
+            "turnDeg": None if e.turn_deg != e.turn_deg else float(e.turn_deg),
         }
 
     @staticmethod
@@ -659,6 +663,10 @@ class ArmControllerNode(Node):
         e.lim_max_spd = NAN if m.get("limMaxSpd") is None else float(m["limMaxSpd"])
         e.lim_max_iq = NAN if m.get("limMaxIq") is None else float(m["limMaxIq"])
         e.default_pos_deg = NAN if m.get("defaultPosDeg") is None else float(m["defaultPosDeg"])
+        e.note = m.get("note") or ""
+        e.rest_deg = NAN if m.get("restDeg") is None else float(m["restDeg"])
+        e.rest_deg_date = m.get("restDegDate") or ""
+        e.turn_deg = NAN if m.get("turnDeg") is None else float(m["turnDeg"])
         return e
 
     def _on_get_registry(self, request, response):
@@ -669,7 +677,17 @@ class ArmControllerNode(Node):
 
     def _on_set_registry(self, request, response):
         try:
-            m = self.store.upsert(self._entry_to_dict(request.entry))
+            entry = self._entry_to_dict(request.entry)
+            old = self.store.get(entry["id"])
+            if old is not None:
+                # 旧客户端不带 rest/turn/note 字段时不清空已有档案。
+                for k in ("restDeg", "turnDeg"):
+                    if entry.get(k) is None and old.get(k) is not None:
+                        entry[k] = old[k]
+                for k in ("restDegDate", "note"):
+                    if not entry.get(k) and old.get(k):
+                        entry[k] = old[k]
+            m = self.store.upsert(entry)
             self._ensure_view(m["id"])
             self._persist()
             response.ok = True

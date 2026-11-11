@@ -811,7 +811,28 @@ window.APP = window.APP || {};
       if (patch.proto && patch.proto !== oldProto) { m.raw = m.out2rot(patch.E4 != null ? patch.E4 : 0); }
       log.ok("电机设置已更新：#" + m.id + " " + m.name + "（" + m.proto + "，减速比 " + m.gear + "，方向 " + m.dir + "）");
       persistMotors();
+      this.pushMotorConfig(m, oldId);
       bus.emit("motors-changed");
+    },
+    pushMotorConfig: function (m, oldId) {
+      /* 档案是配置，不发运动；真机链路断开时只留本地，不冒充已同步。 */
+      if (!m || !APP.real || !APP.real.active || !APP.real.link) return;
+      var self = this;
+      var chain = Promise.resolve();
+      if (oldId != null && Number(oldId) !== Number(m.id)) {
+        chain = APP.real.removeRegistry(oldId).catch(function (e) {
+          log.error("旧电机档案删除失败：#" + oldId + "：" + e.message);
+        });
+      }
+      chain.then(function () { return APP.real.pushRegistry(registryEntry(m)); })
+        .then(function () { log.info("控制器档案已更新：#" + m.id); })
+        .catch(function (e) { log.error("控制器档案同步失败：#" + m.id + "：" + e.message); });
+    },
+    removeMotorConfig: function (id) {
+      if (!APP.real || !APP.real.active || !APP.real.link) return;
+      APP.real.removeRegistry(id).then(function () {
+        log.info("控制器档案已删除：#" + id);
+      }).catch(function (e) { log.error("控制器档案删除失败：#" + id + "：" + e.message); });
     },
     find: function (id) {
       for (var i = 0; i < this.motors.length; i++) if (this.motors[i].id === id) return this.motors[i];
@@ -1080,6 +1101,22 @@ window.APP = window.APP || {};
     },
     scan: function () {
       var self = this;
+      if (APP.real && APP.real.active && APP.real.link) {
+        log.info("开始扫描 1~32 号（只读探测）…");
+        return APP.real.scan(1, 32).then(function (j) {
+          if (!j || !j.ok) {
+            log.error("扫描失败：" + ((j && (j.error || j.msg)) || "控制器未确认"));
+            return;
+          }
+          var ids = (j.online_ids || []).map(Number);
+          self.motors.forEach(function (m) { m.online = ids.indexOf(Number(m.id)) >= 0; });
+          log.ok("扫描完成：在线 " + ids.length + " 台 [" + ids.join(", ") + "]，注册表 " +
+            self.motors.length + " 台");
+          if (j.diag) log.info(j.diag);
+          bus.emit("motors-changed");
+          return j;
+        }).catch(function (e) { log.error("扫描请求失败：" + e.message); });
+      }
       log.info("开始扫描 1~32 号（模拟）…");
       setTimeout(function () {
         var found = self.motors.length;
@@ -1093,6 +1130,31 @@ window.APP = window.APP || {};
      浏览器不能开原始 TCP：由本机 real_bridge.py 把 Jetson 的 0x06 遥测帧转成 SSE，
      这里只订阅、只显示；本对象没有任何发命令的路径。
      事件: {type:"motor",id,t,online,deg,vel,cur,src,err} / {type:"status",mode,...} / {type:"link",up} */
+  /* 控制器档案条目：字段名与 arm_interfaces/msg/RegistryEntry.msg 一一对应。
+     null 在网关上转成 NaN，表示“未设/未标定”。 */
+  function registryEntry(m) {
+    function n(v) { return (v == null || v === "") ? null : round2(v); }
+    return {
+      id: Number(m.id),
+      name: String(m.name || ""),
+      proto: String(m.proto || "V44"),
+      gear: Math.max(1, Number(m.gear) || 1),
+      dir: Number(m.dir) === -1 ? -1 : 1,
+      e0_deg: n(m.E0),
+      e0_date: String(m.E0Date || ""),
+      e4_deg: n(m.E4),
+      lim_min_deg: n(m.limMinDeg),
+      lim_max_deg: n(m.limMaxDeg),
+      lim_max_spd: n(m.limMaxSpd),
+      lim_max_iq: n(m.limMaxIq),
+      default_pos_deg: n(m.defaultPosDeg),
+      note: String(m.note || ""),
+      rest_deg: n(m.restDeg),
+      rest_deg_date: String(m.restDegDate || ""),
+      turn_deg: n(m.turnDeg)
+    };
+  }
+
   function realUrl() {
     var u = (APP.store.cfg.rates && APP.store.cfg.rates.realBridgeUrl) || "http://127.0.0.1:8899";
     return u.replace(/\/$/, "");
@@ -1211,6 +1273,38 @@ window.APP = window.APP || {};
       return fetch(realUrl() + "/calib", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ motor_id: Number(id), calib_deg: Number(calibDeg) })
+      }).then(function (r) { return r.json(); });
+    },
+    pushRegistry: function (entry) {
+      /* 界面档案 → bridge /registry → 网关 0x0C → controller /set_registry。
+         只写 registry，不动电机；调用方负责把失败显示给用户。 */
+      if (!REAL.active) return Promise.reject(new Error("真机未连接"));
+      if (!REAL.link) return Promise.reject(new Error("遥测未连接"));
+      return fetch(realUrl() + "/registry", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "set", entry: entry })
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j || !j.ok) throw new Error((j && (j.error || j.msg)) || "控制器未确认");
+        return j;
+      });
+    },
+    removeRegistry: function (id) {
+      if (!REAL.active) return Promise.reject(new Error("真机未连接"));
+      if (!REAL.link) return Promise.reject(new Error("遥测未连接"));
+      return fetch(realUrl() + "/registry", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "remove", motor_id: Number(id) })
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j || !j.ok) throw new Error((j && (j.error || j.msg)) || "控制器未确认");
+        return j;
+      });
+    },
+    scan: function (start, end) {
+      if (!REAL.active) return Promise.reject(new Error("真机未连接"));
+      if (!REAL.link) return Promise.reject(new Error("遥测未连接"));
+      return fetch(realUrl() + "/scan", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ start_id: Number(start || 1), end_id: Number(end || 32) })
       }).then(function (r) { return r.json(); });
     },
     readGamepadCtl: function () {
