@@ -319,13 +319,19 @@ window.APP = window.APP || {};
 
   /* 电机配置持久化：Motor 实例是运行态，store.cfg.motors 是落盘态；
      两者不同步会导致“保存限位/设零/改默认后刷新又回旧值”。 */
+  function round2(v) { return Math.round(Number(v) * 100) / 100; }
+
   function persistMotors() {
     var keys = ["id", "name", "proto", "note", "gear", "dir", "E0", "E0Date", "E4",
       "limMinDeg", "limMaxDeg", "limMaxSpd", "limMaxIq", "defaultPosDeg",
       "restDeg", "restDegDate", "restStale", "turnDeg"];
     store.cfg.motors = (APP.mock ? APP.mock.motors : []).map(function (m) {
       var o = {};
-      keys.forEach(function (k) { if (m[k] !== undefined) o[k] = m[k]; });
+      keys.forEach(function (k) {
+        if (m[k] === undefined) return;
+        /* 角度/限位/参考位默认保存两位小数，避免把 15 位浮点写进本地配置与后续指令。 */
+        o[k] = (typeof m[k] === "number" && isFinite(m[k])) ? round2(m[k]) : m[k];
+      });
       return o;
     });
     return store.save();
@@ -863,14 +869,14 @@ window.APP = window.APP || {};
       var cur = m.angle();
       var delta = v - cur;
       if (m.proto === "V3") {
-        m.E0 = m.raw - v * m.gear * m.dir;
+        m.E0 = round2(m.raw - v * m.gear * m.dir);
         m.E0Date = new Date().toISOString().slice(0, 10);
       } else {
-        m.E4 = v - m.raw / m.gear * m.dir;
+        m.E4 = round2(v - m.raw / m.gear * m.dir);
       }
       /* 标定改变的是显示坐标；限位/上电参考/默认位置都在同一物理行程上，必须一起平移。 */
       ["limMinDeg", "limMaxDeg", "restDeg", "defaultPosDeg"].forEach(function (k) {
-        if (m[k] != null && isFinite(Number(m[k]))) m[k] = Number(m[k]) + delta;
+        if (m[k] != null && isFinite(Number(m[k]))) m[k] = round2(Number(m[k]) + delta);
       });
       log.ok("标定完成：" + m.name + " 的当前位置定义为 " + U.fmt(v, 2) + "°" + (v === 0 ? "（零点）" : "（偏移）") + "；限位与参考位已同步平移");
       persistMotors();
@@ -885,8 +891,8 @@ window.APP = window.APP || {};
         var v = r[k];
         if (v == null || v === "") return null;
         var n = Number(v);
-        /* 控制器返回的是浮点计算结果，界面上按 0.001° 显示，避免 15 位小数。 */
-        return isFinite(n) ? Math.round(n * 1000) / 1000 : null;
+        /* 控制器返回的是浮点计算结果，统一按两位小数保存与显示。 */
+        return isFinite(n) ? round2(n) : null;
       }
       var e0 = num("new_e0"), e4 = num("new_e4");
       var lmin = num("lim_min_deg"), lmax = num("lim_max_deg");
@@ -912,7 +918,8 @@ window.APP = window.APP || {};
       var iq = (maxIq == null || maxIq === "") ? null : Number(maxIq);
       if (sp != null && (!isFinite(sp) || sp <= 0)) { log.error("最大速度必须大于 0，或留空不检查"); return false; }
       if (iq != null && (!isFinite(iq) || iq <= 0)) { log.error("最大电流必须大于 0，或留空不检查"); return false; }
-      m.limMinDeg = lo; m.limMaxDeg = hi; m.limMaxSpd = sp; m.limMaxIq = iq;
+      m.limMinDeg = round2(lo); m.limMaxDeg = round2(hi);
+      m.limMaxSpd = sp == null ? null : round2(sp); m.limMaxIq = iq == null ? null : round2(iq);
       m.alarm = "";
       if (APP.limit) APP.limit.clear(m.id);
       log.ok("限位已保存：" + m.name + " [" + lo + ", " + hi + "]°，速度 " + (sp == null ? "不限" : sp + "°/s") + "，电流 " + (iq == null ? "不限" : iq + "A"));
@@ -924,7 +931,7 @@ window.APP = window.APP || {};
     markRest: function (id) {
       var m = this.find(id);
       if (!m) return;
-      m.restDeg = m.angle();
+      m.restDeg = round2(m.angle());
       m.restDegDate = new Date().toISOString().slice(0, 10);
       m.restStale = false;
       if (!m.turnDeg) m.turnDeg = (m.proto === "V44") ? 12.78 : (m.proto === "V43" ? 10 : null);
@@ -935,7 +942,7 @@ window.APP = window.APP || {};
     setDefault: function (id) {
       var m = this.find(id);
       if (!m) return;
-      m.defaultPosDeg = m.angle();
+      m.defaultPosDeg = round2(m.angle());
       persistMotors();
       log.ok("默认位置已更新：" + m.name + " " + U.fmt(m.defaultPosDeg, 2) + "°");
       bus.emit("motor-cfg-changed", m);
@@ -1028,7 +1035,7 @@ window.APP = window.APP || {};
       store.cfg.poses = store.cfg.poses || {};
       store.cfg.poses.def = snap;
       store.save();
-      this.motors.forEach(function (m) { m.defaultPosDeg = snap.angles[m.id]; });
+      this.motors.forEach(function (m) { m.defaultPosDeg = round2(snap.angles[m.id]); });
       persistMotors();
       log.ok("已设为整机默认位置（一组关节角，" + this.motors.length + " 个）：" + snap.date);
       bus.emit("motors-changed");

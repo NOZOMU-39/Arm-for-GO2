@@ -1067,6 +1067,10 @@
     var m = (typeof UI.sel === "number") ? mock.find(UI.sel) : null;
     var im = (typeof UI.sel === "string" && UI.sel.indexOf("imu:") === 0)
       ? mock.imus.filter(function (x) { return x.id === UI.sel.slice(4); })[0] : null;
+    /* 数值输入框统一两位小数；null/空仍显示空，避免“—”被当成数字。 */
+    function num2(v) {
+      return (v == null || v === "" || !isFinite(Number(v))) ? "" : U.fmt(v, 2);
+    }
     if (!m && !im) {
       title.textContent = "未选择";
       host.appendChild(hint("点左侧『电机』列表里任意一台，这里显示并编辑它的参数；点『IMU』列表可看 IMU 数据。"));
@@ -1265,7 +1269,7 @@
       [[1, "+1"], [-1, "−1"]].forEach(function (d) { var o = U.el("option", null, d[1]); o.value = d[0]; if (m.dir === d[0]) o.selected = true; fDir.appendChild(o); });
       f.appendChild(row("方向", fDir));
       var fNote = field("备注", m.note || "");
-      var fDef = field("默认位置 °", m.defaultPosDeg, "number", "0.5");
+      var fDef = field("默认位置 °", num2(m.defaultPosDeg), "number", "0.5");
       var apply = U.el("button", "primary", "应用设置");
       apply.onclick = function () {
         var newId = parseInt(fId.value, 10) || m.id;
@@ -1289,10 +1293,10 @@
     }
 
     if (UI.tab === "安全") {
-      var mn = U.el("input"); mn.type = "number"; mn.value = m.limMinDeg == null ? "" : m.limMinDeg;
-      var mx = U.el("input"); mx.type = "number"; mx.value = m.limMaxDeg == null ? "" : m.limMaxDeg;
-      var ms = U.el("input"); ms.type = "number"; ms.placeholder = "留空 = 不检查"; ms.value = m.limMaxSpd == null ? "" : m.limMaxSpd;
-      var mi = U.el("input"); mi.type = "number"; mi.placeholder = "留空 = 不检查"; mi.value = m.limMaxIq == null ? "" : m.limMaxIq;
+      var mn = U.el("input"); mn.type = "number"; mn.value = num2(m.limMinDeg);
+      var mx = U.el("input"); mx.type = "number"; mx.value = num2(m.limMaxDeg);
+      var ms = U.el("input"); ms.type = "number"; ms.placeholder = "留空 = 不检查"; ms.value = num2(m.limMaxSpd);
+      var mi = U.el("input"); mi.type = "number"; mi.placeholder = "留空 = 不检查"; mi.value = num2(m.limMaxIq);
       var sv = U.el("button", "primary", "保存限位");
       sv.onclick = function () {
         if (mock.setLimits(m.id, parseFloat(mn.value), parseFloat(mx.value), ms.value, mi.value)) {
@@ -1417,7 +1421,7 @@
       set("live_raw", fresh ? (U.fmt(m.raw, 2) + "°") : "—");
       set("live_cur", fresh ? (U.fmt(m.realCur != null ? m.realCur : m.current, 2) + " A") : "—");
       set("live_temp", fresh ? (U.fmt(m.temp, 1) + " ℃") : "—");
-      set("live_lim", (m.limMinDeg == null ? "—" : m.limMinDeg) + " ~ " + (m.limMaxDeg == null ? "—" : m.limMaxDeg) + "°");
+      set("live_lim", (m.limMinDeg == null ? "—" : U.fmt(m.limMinDeg, 2)) + " ~ " + (m.limMaxDeg == null ? "—" : U.fmt(m.limMaxDeg, 2)) + "°");
       var alarmText = fresh ? (m.alarm || "") : "";
       if (fresh && m.realErr) alarmText += (alarmText ? "；" : "") + "驱动器告警 0x" + Number(m.realErr).toString(16).toUpperCase().padStart(4, "0");
       set("live_alarm", fresh ? (alarmText || "无") : "—");
