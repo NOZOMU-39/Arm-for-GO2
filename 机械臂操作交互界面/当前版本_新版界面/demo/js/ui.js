@@ -901,8 +901,9 @@
           mapSels.forEach(function (s, k2) { s.value = inv[k2]; s.parentNode.style.display = on ? "" : "none"; });
           liveHint.style.display = on ? "" : "none";
         };
-        /* 改一根就把它挤走的那根换过来；若成了镜像（真机装不出来），
-           让被挤走的那根换符号，用户刚选的那一格保持不动。 */
+        /* 改一格就自动配平：被挤走的那根换到腾出来的轴上；若成了镜像
+           （单根取反物理上不存在），把下一根一起取反，始终保持右手系。 */
+        var flipSign = function (v) { return (v.charAt(0) === "-" ? "+" : "-") + v.replace(/^[+-]/, ""); };
         mapSels.forEach(function (s) {
           s.onchange = function () {
             var im = curImu(); if (!im) return;
@@ -910,18 +911,17 @@
             var k3 = mapSels.indexOf(s), v = s.value, old = inv[k3], clash = -1;
             for (var i2 = 0; i2 < 3; i2++) { if (i2 !== k3 && inv[i2].replace(/^[+-]/, "") === v.replace(/^[+-]/, "")) clash = i2; }
             inv[k3] = v;
-            if (clash >= 0) {
-              var oldAx = old.replace(/^[+-]/, "");
-              inv[clash] = inv[clash].charAt(0) + oldAx;
-              if (!APP.view3d.mapValid(fromInv(inv))) inv[clash] = (inv[clash].charAt(0) === "-" ? "+" : "-") + oldAx;
-            } else if (!APP.view3d.mapValid(fromInv(inv))) {
-              log.warn("单独改符号会变成镜像，真机装不出来，已保持原值");
-              syncMap(); return;
+            if (clash >= 0) inv[clash] = inv[clash].charAt(0) + old.replace(/^[+-]/, "");
+            var paired = -1;
+            if (!APP.view3d.mapValid(fromInv(inv))) {
+              paired = (k3 + 1) % 3;
+              inv[paired] = flipSign(inv[paired]);
             }
             var mp2 = fromInv(inv);
             if (!APP.view3d.mapValid(mp2)) { log.warn("这组对应用不了，请换一根"); syncMap(); return; }
             mock.setImuMap(im.id, mp2);
-            log.ok("轴对应已保存：" + inv.map(function (v2, i3) { return "基坐标 " + AX_U[i3] + " → IMU " + v2; }).join(" ｜ "));
+            log.ok("轴对应已保存：" + inv.map(function (v2, i3) { return "基坐标 " + AX_U[i3] + " → IMU " + v2; }).join(" ｜ ")
+              + (paired >= 0 ? "（为保持右手系，已同时把 基坐标 " + AX_U[paired] + " 取反）" : ""));
             syncMap();
           };
         });
