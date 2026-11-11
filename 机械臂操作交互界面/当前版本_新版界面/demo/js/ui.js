@@ -212,6 +212,8 @@
       bus.emit("conn-changed", { connected: true, host: cfg.transport.host || "" });
       if ((cfg.mode || "mock") === "real") {
         if (!APP.real.start()) { UI.connected = false; return; }
+        /* 连接前的曲线（若有）不是真机数据，连着看会误读，先清空。 */
+        if (UI.chart && UI.chart.clear) UI.chart.clear();
         log.info("真机模式：曲线与状态来自 Jetson 推送；运动指令是否可用取决于 real_bridge 是否 --allow-commands");
       } else {
         log.ok("虚拟模式：已连接模拟总线（" + mock.motors.length + " 台电机）");
@@ -224,6 +226,7 @@
       bus.emit("conn-changed", { connected: false });
       if (APP.real && APP.real.active) { APP.real.stop(); log.warn("已断开真机遥测（未发送任何命令）"); }
       else log.warn("已断开（虚拟模式无副作用）");
+      if (UI.chart && UI.chart.clear) UI.chart.clear();
     };
     var b1 = U.el("div", "btnrow"); b1.appendChild(cbtn); b1.appendChild(dbtn);
     updateModeHint();
@@ -1463,13 +1466,32 @@
   var CHART_UNITS = [["mpos", "电机位置 °"], ["mvel", "电机速度 °/s"], ["mcur", "电机电流 A"], ["mtmp", "电机温度 ℃"], ["iatt", "IMU 姿态 °"], ["igyr", "IMU 角速度 °/s"]];
   var CHART_COLORS = ["#3ea6ff", "#3ecf8e", "#f5a524", "#c792ea", "#ff7b72", "#7ee787", "#79c0ff", "#ffa657"];
 
+  /* 真机模式下、连接成功前，界面里的电机/IMU 仍是模拟值；如果照常采样，
+     曲线就会先画一段虚拟正弦、连上真机后再一刀跳到真值（用户 2026-11-12 报的现象）。
+     这里按“这一拍到底有没有真机数据”决定给值还是给 NaN：没有真数据就是断线，不画假点。 */
+  function chartRealMode() {
+    return (store.cfg.mode === "real") && !!(APP.real && APP.real.active);
+  }
+  function chartMotorFresh() {
+    if (!chartRealMode()) return true;
+    var t = APP.real.lastTelemetryMs;
+    return !!(APP.real.link && t && (Date.now() - t) < 2000);
+  }
+  function chartImuFresh(im) {
+    if (!chartRealMode()) return true;
+    return !!(im.realSeen && im.lastRealMs && (Date.now() - im.lastRealMs) < 2000);
+  }
+
   function chartChannels(item) {
     var unit = item.unit, out = [];
     if (unit === "mpos" || unit === "mvel" || unit === "mcur" || unit === "mtmp") {
       mock.motors.forEach(function (m) {
         out.push({
           id: unit + ":" + m.id, label: "#" + m.id + " " + m.name,
-          get: function () { return unit === "mpos" ? m.angle() : (unit === "mvel" ? m.velDps : (unit === "mcur" ? m.current : m.temp)); }
+          get: function () {
+            if (!chartMotorFresh()) return NaN;
+            return unit === "mpos" ? m.angle() : (unit === "mvel" ? m.velDps : (unit === "mcur" ? m.current : m.temp));
+          }
         });
       });
     } else {
@@ -1480,7 +1502,7 @@
         mock.imus.forEach(function (im) {
           out.push({
             id: unit + ":" + im.id + ":" + ax, label: (im.role || im.id) + "." + ax,
-            get: function () { return im[src[idx]]; }
+            get: function () { return chartImuFresh(im) ? im[src[idx]] : NaN; }
           });
         });
       });
@@ -1728,7 +1750,13 @@
   UI.chart = {
     resize: chartResizeAll,
     push: function () { charts.forEach(chartPush); },
-    draw: function () { charts.forEach(chartDraw); }
+    draw: function () { charts.forEach(chartDraw); },
+    /* 数据源切换（真机↔虚拟、连接/断开）时清空历史：
+       旧曲线属于另一个来源，留着会和真数据接成一刀跳变。 */
+    clear: function () {
+      charts.forEach(function (it) { it.t = []; it.buf = {}; });
+      charts.forEach(chartDraw);
+    }
   };
   UI.renderCharts = renderCharts;
   UI.getCharts = function () { return charts; };
@@ -1775,11 +1803,17 @@
 
   /* ================= 启动 ================= */
   function seedChart() {
-    var now = Date.now();
     charts.forEach(function (item) {
       if (item.unit !== "mpos") return;
+      /* 真机模式不能用虚拟正弦垫底：那一段假历史会被当成真机数据画出来（用户 2026-11-12 报的现象）。
+         虚拟模式仍保留垫底，但必须连时间戳一起垫——过去只塞数值不塞 item.t，
+         缓冲区比时间轴多 300 点，曲线画的是 15 秒前的老值、时间标签却按新样本走。 */
+      if (chartRealMode()) return;
+      var now = Date.now() / 1000;
       for (var k = 0; k < 300; k++) {
-        var t = (now - mock.t0) / 1000 - (300 - k) * 0.05;
+        var ts = now - (300 - k) * 0.05;
+        var t = ts - mock.t0 / 1000;
+        item.t.push(ts);
         mock.motors.forEach(function (m) {
           var key = "mpos:" + m.id;
           if (!item.sel[key]) return;
@@ -1790,6 +1824,7 @@
           b.push(v); if (b.length > item.max) b.shift();
         });
       }
+      while (item.t.length > item.max) item.t.shift();
     });
   }
 
@@ -2046,6 +2081,7 @@
         if (APP.real && APP.real.active) APP.real.stop();
         store.cfg.mode = "mock"; store.save();
         mock.start(store.cfg);
+        if (UI.chart && UI.chart.clear) UI.chart.clear();
         log.ok("已切到虚拟数据");
       } else {
         store.cfg.mode = "real"; store.save();
@@ -2054,6 +2090,7 @@
           sw.checked = true;
           log.error("切真机失败：当前浏览器不支持 EventSource");
         } else {
+          if (UI.chart && UI.chart.clear) UI.chart.clear();
           log.info("已切到真机：等待遥测桥连接");
         }
       }
@@ -2081,6 +2118,9 @@
         log.error("启动器：真机连接启动失败（浏览器不支持 EventSource？）");
       } else {
         UI.connected = true;
+        /* 启动器固定真机：开图时 store 里可能还是“虚拟”，seedChart 会垫一段虚拟正弦；
+           连上真机后必须清掉，曲线只能从真机样本开始。 */
+        if (UI.chart && UI.chart.clear) UI.chart.clear();
         log.info("启动器：已固定真机模式，等待 real_bridge 遥测；首次运动自动停止保持恢复上力");
       }
       updateTopMode(); UI.renderSidebar();
