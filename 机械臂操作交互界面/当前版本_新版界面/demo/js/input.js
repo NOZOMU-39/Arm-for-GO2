@@ -240,12 +240,15 @@
     bus.emit("input-capture", capturing);
     var tip = device === "gamepad" ? "手柄按钮，或推一下摇杆" : "键盘按键，或鼠标中键 / 侧键（Esc 取消）";
     log.info("请按下要绑定的" + tip);
+    /* 绑定期先把手柄动作从 Jetson 上摘掉，避免推杆绑定时机械臂真的动作 */
+    if (device === "gamepad") schedulePush();
   }
   function cancelCapture() {
     if (!capturing) return;
     capturing = null;
     captureBase = null;
     bus.emit("input-capture", null);
+    schedulePush();   /* 还原完整映射 */
   }
 
   /* ---------- 键盘 ---------- */
@@ -313,6 +316,19 @@
     }
     remotePad.connected = true;
     remotePad.last = performance.now();
+    /* 接收器插在 Jetson 上时浏览器看不到手柄，绑定只能靠这里推来的变化事件。
+       不看基线：只认“按下 / 推过阈值”的这一刻——绑定开始前已经按住的键不会再产生事件，不会误绑。 */
+    if (capturing && capturing.device === "gamepad" && performance.now() >= captureReadyAt) {
+      if (obj.kind === "button" && Number(obj.value)) {
+        if (bind(capturing.actionId, "gamepad", { type: "button", index: i, dir: 1 })) cancelCapture();
+      } else if (obj.kind === "axis") {
+        var av = remotePad.axes[i];
+        var thr = Math.max(0.6, (Number(cfg().gamepad.deadzone) || 0.35) + 0.3);
+        if (Math.abs(av) > thr) {
+          if (bind(capturing.actionId, "gamepad", { type: "axis", index: i, dir: av > 0 ? 1 : -1 })) cancelCapture();
+        }
+      }
+    }
   }
 
   function pollPad() {
@@ -330,7 +346,9 @@
     if (!padState.connected) { padState.connected = true; padState.id = pad.id || "标准手柄"; log.ok("手柄已连接：" + padState.id); }
     padState.buttons = pad.buttons.map(function (b) { return b ? b.value : 0; });
     padState.axes = pad.axes.slice();
-    if (capturing && capturing.device === "gamepad") {
+    /* 远程手柄（接收器在 Jetson）的绑定走 remotePadEvent，那边是事件驱动；
+       这里只处理本机浏览器能看到的手柄，避免用稀疏数组取基线把远程绑定卡死。 */
+    if (capturing && capturing.device === "gamepad" && !pad.remote) {
       var now = performance.now();
       if (now < captureReadyAt) return pad;
       /* 第一次采样只做基线：必须“从基线发生变化”才算用户输入。
@@ -391,10 +409,8 @@
   }
   function sourceActive(device, binding, pad, key) {
     if (binding == null) return false;
-    var c = cfg();
-    if (device === "keyboard") return c.keyboard.enabled !== false && !!pressedKeys[binding];
-    if (device === "mouse") return c.mouse.enabled !== false && !!pressedMouse[binding];
-    if (device === "gamepad" && c.gamepad.enabled === false) return false;
+    if (device === "keyboard") return !!pressedKeys[binding];
+    if (device === "mouse") return !!pressedMouse[binding];
     if (device === "gamepad") {
       if (!pad) return false;
       /* 手柄接收器在 Jetson 上时，执行归 gamepad_node，界面只做显示/绑定；
@@ -467,10 +483,6 @@
     if (holdTimers[hk]) { clearTimeout(holdTimers[hk]); delete holdTimers[hk]; }
   }
   function edgeFromInput(dev, value) {
-    var c = cfg();
-    if (dev === "keyboard" && c.keyboard.enabled === false) return;
-    if (dev === "mouse" && c.mouse.enabled === false) return;
-    if (dev === "gamepad" && c.gamepad.enabled === false) return;
     actionsForInput(dev, value).forEach(function (a) { pressAction(a, dev); });
   }
 
@@ -650,17 +662,32 @@
   });
 
   var MAP_SCHEMA = "armgo2.input-map.v1";
+  /* 绑定期间 Jetson 侧仍按自己的映射独立执行：用户为了绑「点动+」去推摇杆，机械臂会真的动。
+     因此捕获手柄输入时，先给 Jetson 推一份只留安全动作的临时映射，绑完 / 取消立刻还原。
+     保留急停类，是为了万一真出事，手柄上的锁定与停止失能仍然可用。 */
+  var CAPTURE_KEEP = ["estopToggle", "stopDisable"];
+  function captureSafeMap() {
+    var m = ensureMap(), out = { keyboard: {}, mouse: {}, gamepad: {} };
+    CAPTURE_KEEP.forEach(function (a) {
+      ["keyboard", "mouse", "gamepad"].forEach(function (d) {
+        if (m[d] && m[d][a] != null) out[d][a] = m[d][a];
+      });
+    });
+    return out;
+  }
   function snapshotMap() {
     var c = cfg();
     return {
       schema: MAP_SCHEMA,
       savedAt: new Date().toISOString(),
       jog: { stepDeg: c.jog.stepDeg, rateHz: c.jog.rateHz, fastMul: c.jog.fastMul },
-      gamepad: { enabled: c.gamepad.enabled !== false, deadzone: c.gamepad.deadzone },
-      keyboard: { enabled: c.keyboard.enabled !== false },
-      mouse: { enabled: c.mouse.enabled !== false },
+      /* 界面上已去掉“键鼠/手柄”开关：映射一律生效，同步给 Jetson 的也恒为启用，
+         避免旧配置里残留的 enabled=false 让手柄在板上被一直忽略。 */
+      gamepad: { enabled: true, deadzone: c.gamepad.deadzone },
+      keyboard: { enabled: true },
+      mouse: { enabled: true },
       triggers: JSON.parse(JSON.stringify(ensureTriggers())),
-      map: ensureMap()
+      map: (capturing && capturing.device === "gamepad") ? captureSafeMap() : ensureMap()
     };
   }
   function exportMap() {
@@ -681,9 +708,7 @@
       if (!data || data.schema !== MAP_SCHEMA || !data.map || !data.map.keyboard) { cb({ ok: false, error: "不是本界面的输入映射文件（schema=" + (data && data.schema) + "）" }); return; }
       var c = cfg();
       c.jog = Object.assign({}, c.jog, data.jog || {});
-      if (data.gamepad) { c.gamepad.enabled = data.gamepad.enabled !== false; c.gamepad.deadzone = data.gamepad.deadzone; }
-      if (data.keyboard) c.keyboard.enabled = data.keyboard.enabled !== false;
-      if (data.mouse) c.mouse.enabled = data.mouse.enabled !== false;
+      if (data.gamepad) { c.gamepad.deadzone = data.gamepad.deadzone; }
       c.map = data.map;
       ensureMap();
       if (data.triggers) { var tg = ensureTriggers(); EDGE_ACTIONS.forEach(function (a) { if (data.triggers[a]) tg[a] = data.triggers[a]; }); }

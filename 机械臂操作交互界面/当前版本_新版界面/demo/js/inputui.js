@@ -36,30 +36,8 @@
   function panel() {
     var IN = APP.input, ci = store.cfg.inputs;
     var wrap = U.el("div", "inp");
-    var head = U.el("div", "inp-tabs");
-    devices().forEach(function (d) {
-      var lab = U.el("label", "inp-chip" + ((ci[d.id] && ci[d.id].enabled !== false) ? " on" : ""));
-      var cb = U.el("input"); cb.type = "checkbox";
-      var devOn = d.id === "kb"
-        ? (!(ci.keyboard && ci.keyboard.enabled === false) || !(ci.mouse && ci.mouse.enabled === false))
-        : !(ci[d.id] && ci[d.id].enabled === false);
-      cb.checked = devOn;
-      cb.onchange = function () {
-        if (d.id === "kb") {
-          ci.keyboard = ci.keyboard || {}; ci.keyboard.enabled = cb.checked;
-          ci.mouse = ci.mouse || {}; ci.mouse.enabled = cb.checked;
-        } else {
-          ci[d.id] = ci[d.id] || {}; ci[d.id].enabled = cb.checked;
-        }
-        lab.classList.toggle("on", cb.checked);
-        store.save();
-        log.info("输入设备 " + d.name + "：" + (cb.checked ? "启用" : "停用"));
-      };
-      lab.appendChild(cb);
-      lab.appendChild(document.createTextNode(d.name));
-      head.appendChild(lab);
-    });
-    wrap.appendChild(head);
+    /* 2026-11-12：去掉“键鼠 / 手柄”两个启用勾选。它们只是本地执行开关，
+       实际使用中一直全开，留着反而会因残留的关闭状态把手柄静默关掉。 */
 
     var cols = U.el("div", "inp-cols");
     var left = U.el("div", "inp-left");
