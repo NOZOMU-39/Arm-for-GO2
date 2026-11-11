@@ -368,7 +368,7 @@
   }
 
   /* IMU 轴 → 基坐标轴的对应关系：map[k] 是 IMU 第 k 根轴在基坐标里指向哪根轴
-     （如 ["-y","+x","+z"]）。T 的第 k 列就是它；基座姿态 = IMU 姿态 · Tᵀ。 */
+     （如 ["-y","+x","+z"]）。T 的第 k 列就是它，即 T 把 IMU 坐标换成基坐标。 */
   var AXIS_NAMES = ["x", "y", "z"];
   function mapMatrix(map) {
     var cols = [];
@@ -383,10 +383,13 @@
     }
     return new T.Matrix4().makeBasis(cols[0], cols[1], cols[2]);
   }
+  /* 把 IMU 测到的转动按基坐标重新表达：R_基座 = T · R_imu · Tᵀ。
+     只是换基，不引入安装偏置——IMU 平放时基座就是平的，狗背抬头
+     时 IMU 的 roll 会变成基坐标 −Y 轴上的俯仰，而不是左右翻转。 */
   function mountQuat(im) {
     var m = mapMatrix(im && im.mountMap);
     if (!m) return new T.Quaternion();
-    return new T.Quaternion().setFromRotationMatrix(m).invert();
+    return new T.Quaternion().setFromRotationMatrix(m);
   }
   function mapValid(map) {
     var m = mapMatrix(map);
@@ -403,10 +406,13 @@
       var im = imuList().filter(function (x) { return x.id === id; })[0];
       if (im && !im.lost) {
         e.set(im.roll * DEG, im.pitch * DEG, im.yaw * DEG, "ZYX");
-        /* IMU 自身的姿态，右边再乘安装朝向：安装朝向描述的是“建模坐标系的轴
-           在 IMU 坐标里怎么摆”，属于同一刚体的体坐标系变换，必须右乘；
-           左乘等于在世界系里再转一次，轴向对不上时滚转符号会反。 */
-        baseGroup.quaternion.copy(new T.Quaternion().setFromEuler(e)).multiply(mountQuat(im));
+        /* 换基：q_基座 = q_T · q_IMU · q_Tᵀ。q_T 是“IMU 坐标 → 基坐标”的轴映射；
+           换基不改变物理姿态，IMU 平放时基座就平放；roll 绕 IMU 的 X 轴，
+           映射到基坐标就变成绕 −Y 的俯仰，而不是左右翻转。 */
+        var qT = mountQuat(im);
+        baseGroup.quaternion.copy(qT)
+          .multiply(new T.Quaternion().setFromEuler(e))
+          .multiply(qT.clone().invert());
         return;
       } else if (!warnShown) {
         warnShown = true;
