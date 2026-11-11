@@ -171,6 +171,7 @@ class GamepadNode(Node):
         self.stop_queue = []
         self.home_queue = []
         self.home_seq = {}          # 回默认命令 seq → motor_id，用于接 cmd_result 报失败
+        self._rearm_at = {}         # motor_id → 上次自动补停止保持的时刻（1.5 s 防抖）
         self.jog_want_since = 0.0   # 摇杆连续推过死区的起点，防止漂移立刻取消回默认队列
         self.jog_locked = False     # 失能后必须等点动输入回中，才允许再次点动
         self._jog_bad_logged = ""
@@ -313,6 +314,31 @@ class GamepadNode(Node):
             self._event("回默认 #%s 被拒绝：%s" % (mid, why), action="home_fail", motor_id=mid)
         else:
             self._event("命令 #%s kind=%s 被拒绝：%s" % (mid, kind, why), action="cmd_fail", motor_id=mid)
+        # 控制器回「已失能」= 这台的运动帧会一直被拒，直到先补一帧停止保持。
+        # 不补的话切换电机后第一次推摇杆必然空推（2026-11-12 真机实测：第二次才动）。
+        if mid is not None and int(kind or 0) in (1, 2, 5, 6) and "失能" in str(why):
+            self._auto_rearm(int(mid), int(kind))
+
+    def _auto_rearm(self, mid, kind):
+        """控制器把这台当「已失能」：补一次停止保持恢复上力，再把被拒的运动重发一次。
+        每台 1.5 s 内只救一次，避免持续拒绝时反复补帧。"""
+        now = time.monotonic()
+        if now - self._rearm_at.get(mid, 0.0) < 1.5:
+            return
+        self._rearm_at[mid] = now
+        self._publish(mid, 3)
+        cfg = self.map_cfg.get("jog") or {}
+        if kind == 6 and self.jog_id == mid and self.jog_dir:
+            base = float(cfg.get("baseDps", 10.0) or 10.0)
+            mul = float(cfg.get("fastMul", 5.0) or 5.0) if self._fast_pressed() else 1.0
+            self._publish(mid, 6, spd=self.jog_dir * base * mul)
+            self._event("点动 #%s 控制器报已失能：已补停止保持并重发" % mid, motor_id=mid, action="rearm")
+        elif kind == 5:
+            self.home_queue.append((now + 0.2, mid))
+            self._event("回默认 #%s 控制器报已失能：已补停止保持并重试" % mid, action="rearm", motor_id=mid)
+        else:
+            self._event("命令 #%s 控制器报已失能：已补停止保持" % mid, action="rearm", motor_id=mid)
+        print("[warn] #%s 控制器报已失能：已补 stop-hold（kind=%s 重发）" % (mid, kind), flush=True)
 
     def _on_state(self, msg):
         mid = int(msg.motor_id)
@@ -548,14 +574,14 @@ class GamepadNode(Node):
             self._stop_disable(source="手柄")
         elif action == "goDefault":
             # 与旧界面 goDefaultAllSeq 一致：按 ID 从高到低逐台下发，不能四台同时动。
-            # 间隔放宽到 0.5 s，让操作者能看清“依次慢慢动”。
+            # 间隔放宽到 1 s（2026-11-12 用户要求），让操作者能看清“依次慢慢动”。
             # 执行中再次双击 Y 不能覆盖队列，否则前面几台会被取消，表现为“有的电机不动”。
             if self.home_queue:
                 self._event("回默认位置执行中，忽略重复触发")
                 print("[warn] 回默认位置执行中，忽略重复触发", flush=True)
                 return
             order = sorted(self._ids(), reverse=True)
-            self.home_queue = [(time.monotonic() + 0.5 * i, mid) for i, mid in enumerate(order)]
+            self.home_queue = [(time.monotonic() + 1.0 * i, mid) for i, mid in enumerate(order)]
             self._event("回默认位置排队（%s，从高到低）" % order, action="home_queue")
             print("[info] 双击回默认：排队（从高到低）: %s" % order, flush=True)
         elif action == "nextMotor":
