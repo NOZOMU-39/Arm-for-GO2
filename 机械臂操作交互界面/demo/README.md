@@ -78,7 +78,7 @@
 
 ## 第九十四版改了什么
 
-- IMU 真数据接进界面：Jetson 上 imu_daemon（1000 Hz 采集）→ imu_ros_node（200 Hz 话题）
+- IMU 真数据接进界面：Jetson 上 imu_daemon（1000 Hz 采集）→ imu_ros_node（1000 Hz 话题）
   → tcp_gateway（50 Hz 抽帧）→ real_bridge（SSE）→ 界面（默认 20 Hz 显示）。
   采集和录制始终 1000 Hz，界面降频不拖实机。
 - IMU 状态页现在显示真实姿态/角速度/加计/温度/质量位（ACC_SAT/GYR_SAT/STATIC）和实时 UUID；
@@ -669,7 +669,7 @@ Jetson: ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true   # 控制
 
 ## IMU 数据链路
 
-Jetson 上由 imu_daemon 独占串口，两路 921600/1000 Hz 采集；imu_ros_node 按 200 Hz 发
+Jetson 上由 imu_daemon 独占串口，两路 921600/1000 Hz 采集；imu_ros_node 按 1000 Hz 发
 /imu/base/data_raw 与 /imu/muzzle/data_raw，另发 5 Hz 的 /imu/<role>/status（温度、质量位、UUID）。
 tcp_gateway 订阅这些话题，按 50 Hz 抽帧转成 0x06 遥测；real_bridge 原样转发 SSE；界面默认按 20 Hz 显示。
 采集与录制始终 1000 Hz，界面降频不影响实机。
@@ -685,7 +685,7 @@ tcp_gateway 订阅这些话题，按 50 Hz 抽帧转成 0x06 遥测；real_bridg
 ## 关于速率
 
 电机轮询由 Jetson 侧 controller 决定（当前 20 ms/轮、命令间隔 1.5 ms，实测约 45.5 样本/秒/台，按 50 Hz 档使用）；界面只按 10 Hz 推状态，静止时值不变就不发。
-IMU 设备 1000 Hz、ROS 话题 200 Hz、界面显示 20 Hz，三档互不影响；界面显示降频不会拖慢采集。
+IMU 设备 1000 Hz、ROS 话题 1000 Hz、界面显示 20 Hz；网关仍只发 50 Hz，界面显示降频不会拖慢采集。
 
 ## 文件
 

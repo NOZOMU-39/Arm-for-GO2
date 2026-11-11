@@ -6,7 +6,7 @@
   Unix socket 的订阅者。这样录制、状态查询、ROS 发布看的是同一份数据。
 - 时间戳用记录里的 t_rx_ns（同机 CLOCK_MONOTONIC 接收时刻），换算到 ROS 时间时
   加一个启动时测定的 wall/mono 偏移——不要用帧内 system_time（u32 毫秒、24h 回绕）。
-- 录制仍全速 1 kHz，话题默认降频到 200 Hz（可配），避免订阅端被淹没。
+- 录制仍全速 1 kHz；话题默认 1 kHz（可配），订阅端自行降频。
 - 单位换算：文件里存 g 与 deg/s，ROS 里必须是 m/s² 与 rad/s。
 """
 import json
@@ -36,7 +36,7 @@ class ImuRosNode(Node):
     def __init__(self):
         super().__init__("imu_ros_node")
         self.declare_parameter("socket_path", "~/.local/share/imu/ctl.sock")
-        self.declare_parameter("publish_rate_hz", 200.0)
+        self.declare_parameter("publish_rate_hz", 1000.0)
         self.declare_parameter("frame_prefix", "imu")
         self.declare_parameter("orientation_variance", 0.001)
         self.declare_parameter("angular_variance", 1e-4)
