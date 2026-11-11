@@ -8,7 +8,7 @@
 
 - **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动）；旧界面的限位/报警停止安全链与弹窗已移植进 demo；急停/失能在界面与 Jetson 手柄本地状态之间双向联动。用户 2026-11-11 明确不再切回只读；当前为 motion-enabled 手动栈。
 - **机械臂（2026-11-11 08:1x 部署重启后）**：controller 已用新代码重启，`/arm/status` 为 **mode=1 normal**、`lock_reason=0`、四台在线；四台仍是 **0x80 失能**，速度/电流 0。当前角度约 #1 0.32°、#2 93.55°（error=2）、#3 -170.79°、#4 -5.68°。`gamepad.service` 仍 **stop**，`/dev/input/js0` 无节点占用。**运动前先点界面「使能」**；#1 实际姿态仍需现场核实/重标。
-- **Jetson 当前栈**：`arm-telemetry.service` 已 stop；tmux `ops:motion` 手动栈运行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5`（不再写 `poll_order`）。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 200 Hz + status 5 Hz）、`input-map-sync.service`（8899）常驻；**`gamepad.service` 已 stop（事故后）**。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。Jetson 重启后 systemd 仍会拉起只读 `arm-telemetry`；需要运动时按上面的手动栈覆盖。`can0` 不存在；旧 `arm-stack.service` 已 disable。
+- **Jetson 当前栈**：`arm-telemetry.service` 已 stop；tmux `ops:motion` 手动栈运行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5`（不再写 `poll_order`）。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 1000 Hz + status 5 Hz）、`input-map-sync.service`（8899）常驻；**`gamepad.service` 已 stop（事故后）**。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。Jetson 重启后 systemd 仍会拉起只读 `arm-telemetry`；需要运动时按上面的手动栈覆盖。`can0` 不存在；旧 `arm-stack.service` 已 disable。
 - **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。测完是否回只读由用户决定；本会话按用户要求保持 motion-enabled。
 - **四台电机**：1 基座云台Yaw（约 0.32°）、2 大臂Pitch（约 93.55°，error=2 为上限锁存；界面限位 95°，静态姿态不再自动 0x81）、3 小臂Pitch（约 -170.79°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -5.68°）。部分「无响应」还要看方向；#2 上限 95°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
@@ -45,7 +45,7 @@
 电机：四台电机 —CAN—> Jetson arm_controller —0x06 motor—> tcp_gateway :8888
       —TCP—> Windows real_bridge.py :8899 —SSE—> demo（电机状态/曲线）
 IMU： imu_daemon（Jetson，独占串口，1 kHz）
-      —socket—> imu_ros_node —200 Hz /imu/<role>/data_raw—> tcp_gateway
+      —socket—> imu_ros_node —1000 Hz /imu/<role>/data_raw—> tcp_gateway
       —50 Hz type="imu"—> real_bridge —SSE—> demo（默认 20 Hz 入图）
 状态：imu_ros_node —5 Hz /imu/<role>/status JSON—> tcp_gateway 合并进同一条 imu 事件
 ```
@@ -73,7 +73,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 
 ## 5. IMU 实装（2026-11-11 完成）
 
-- **链路**：`imu_daemon`（1 kHz）→ `imu_ros_node`（200 Hz 两话题 + 5 Hz status）→ `tcp_gateway`（50 Hz 抽帧）→ `real_bridge`（SSE）→ demo（20 Hz 分桶显示）。
+- **链路**：`imu_daemon`（1 kHz）→ `imu_ros_node`（1000 Hz 两话题 + 5 Hz status）→ `tcp_gateway`（50 Hz 抽帧）→ `real_bridge`（SSE）→ demo（20 Hz 分桶显示）。
 - **gateway**：`gateway_node.py` 参数 `imu_enable=True`、`imu_rate_hz=50.0`、`imu_stale_s=1.0`、`imu_topics`、`imu_status_topics`；订阅 `sensor_msgs/Imu` 与 status JSON，0x06 发 `type="imu"`；`frames.py` 的 `quat_to_euler_deg(q)` 用 ZYX（pitch ±90 为奇异点）；`package.xml` 加 `sensor_msgs`。
 - **imu_ros_node**：`ros_node.py` 的 `status_hz=5.0`，发 `/imu/<role>/status`（std_msgs/String JSON：role/uuid/t_rx_ns/temp/status/acc_sat/gyr_sat/static/utc_unsync/sout_pulse/seq/rate_hz）；`query_uuids()` 从 daemon status 取 role→UUID；`package.xml` 加 `std_msgs`。不改 data_raw 话题与 64 B 记录格式。
 - **demo**：`core.js` 的 `U.quatEuler`（与 Jetson 同口径）；`APP.real.start()` 清 `realSeen/lastRealMs/realUuid/_lastBucket`；`_apply` 的 `imu` 分支按样本时间戳分桶（默认 `rates.imuDisplayHz=20`）调 `UI.pushRealImu`；UUID 不一致只告警一次。`ui.js` 的 `chartChannels` 中 `igyr` 改取 gx/gy/gz、`iatt` 取 roll/pitch/yaw；`UI.pushRealImu` 按图表选中通道入图；`updateLive` 真机无数据/超 2 s 显示「—」，`imu_rate` 用 `realRateHz/rateHz`。
