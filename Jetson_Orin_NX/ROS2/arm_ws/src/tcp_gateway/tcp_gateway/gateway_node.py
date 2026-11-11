@@ -26,20 +26,24 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import String
 
 from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState, RegistryEntry
-from arm_interfaces.srv import (RemoveRegistryEntry, SafetyReset, Scan, SetCalib, SetLimits,
-                                SetRegistry)
+from arm_interfaces.srv import (GetRegistry, RemoveRegistryEntry, SafetyReset, Scan, SetCalib,
+                                SetLimits, SetRegistry)
 
 from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RTC,
                      CMD_SET_CAN_RATE, CMD_TELEMETRY, FRAME_CAN_PUSH, FRAME_CAN_SEND,
                      FRAME_CMD_ACK, FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_JOINT_CMD, FRAME_RECORD_CMD,
+                     FRAME_REST_FIX,
                      FRAME_SAFETY_RESET,
                      FRAME_SCAN, FRAME_SET_CALIB, FRAME_SET_LIMITS, FRAME_SET_REGISTRY,
                      FRAME_TELEMETRY, decode_can_send, decode_frame, decode_joint_cmd,
+                     decode_rest_fix,
                      decode_safety_reset,
                      decode_scan, decode_set_calib, decode_set_limits, decode_set_registry,
                      encode_batch_push, encode_frame,
                      encode_single_push, encode_telemetry,
                      quat_to_euler_deg)
+
+from .restcheck import rest_check
 
 Q = lambda: QoSProfile(depth=100, history=HistoryPolicy.KEEP_LAST,
                        reliability=ReliabilityPolicy.RELIABLE)
@@ -107,6 +111,8 @@ class GatewayNode(Node):
         #   create_service("safety_reset")，节点命名空间是 /，实际落在根命名空间。
         #   /arm/safety_reset 只是 gamepad_node 那边的客户端名字，没有服务器。
         self.cli_safety_reset = self.create_client(SafetyReset, "/safety_reset")
+        # 上电参考位（丢圈）核对/修正：读全表档案 + 写回 E4。只读写档案，不发运动。
+        self.cli_get_registry = self.create_client(GetRegistry, "/get_registry")
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
         # 遥测: 处理好的电机状态/臂状态(订阅后才推, 只读, 不参与 CAN 发送)
         self.sub_state = self.create_subscription(MotorState, "/arm/motor_states", self._on_motor_state, Q())
@@ -598,6 +604,91 @@ class GatewayNode(Node):
         except OSError:
             pass
 
+    def _handle_rest_fix(self, conn: socket.socket, payload: bytes) -> None:
+        """0x0F：上电参考位核对 / 显示偏移修正。读 controller 档案 + 按需写回 E4。
+
+        apply=false 只算不写（核对）；apply=true 且判定为整数圈时才写
+        E4_new = E4 + (restDeg − 显示角)。只读写档案，不发运动、不碰电机 ROM。
+        判定必须用 controller 档案与 controller 算出的显示角：界面缓存可能过期
+        （2026-11-12 实况：界面 #3 还留着 11-07 的 restDeg，controller 档案是空的）。
+        """
+        req = decode_rest_fix(payload)
+        if req is None:
+            self._rest_ack(conn, False, "bad_payload", 0, 0, {})
+            return
+        mid = req["motor_id"]
+        st = self._last_motor.get(mid)
+        if st is None or not st.online:
+            self._rest_ack(conn, False, f"#{mid} 不在线或刚掉线", req["seq"], mid, {})
+            return
+        if not (self.cli_get_registry.service_is_ready()
+                and self.cli_set_registry.service_is_ready()):
+            self._rest_ack(conn, False, "controller 档案服务不在线", req["seq"], mid, {})
+            return
+        fut = self.cli_get_registry.call_async(GetRegistry.Request())
+
+        def _after_read(f) -> None:
+            try:
+                res = f.result()
+                entries = list(res.entries)
+            except Exception as exc:  # noqa: BLE001 服务异常只回 ACK, 不拖垮连接线程
+                self._rest_ack(conn, False, f"读取档案失败: {exc}", req["seq"], mid, {})
+                return
+            entry = next((e for e in entries if int(e.id) == mid), None)
+            if entry is None:
+                self._rest_ack(conn, False, f"#{mid} 不在注册表中", req["seq"], mid, {})
+                return
+            if str(entry.proto) == "V3":
+                self._rest_ack(conn, False, "该台机型没有多圈计圈，不需要上电位置校正",
+                               req["seq"], mid, {})
+                return
+            # NaN(未设) 统一转成 None：json 里是 null，界面好判
+            rest = None if entry.rest_deg != entry.rest_deg else float(entry.rest_deg)
+            turn = None if entry.turn_deg != entry.turn_deg else float(entry.turn_deg)
+            e4 = 0.0 if entry.e4_deg != entry.e4_deg else float(entry.e4_deg)
+            default_pos = (None if entry.default_pos_deg != entry.default_pos_deg
+                           else float(entry.default_pos_deg))
+            disp = float(st.deg)
+            chk = rest_check(disp, e4, rest, turn)
+            extra = {"status": chk["status"], "display": round(disp, 4),
+                     "rest": rest, "turn": turn, "e4": round(e4, 4),
+                     "default": default_pos,
+                     "turns": chk["n"], "residual": chk["residual"],
+                     "short": chk["short"]}
+            if not req["apply"] or chk["status"] != "fix":
+                self._rest_ack(conn, True, "", req["seq"], mid, extra)
+                return
+            entry.e4_deg = float(chk["new_e4"])
+            fut2 = self.cli_set_registry.call_async(SetRegistry.Request(entry=entry))
+
+            def _after_write(f2) -> None:
+                try:
+                    r2 = f2.result()
+                    ok, msg = bool(r2.ok), str(r2.msg)
+                except Exception as exc:  # noqa: BLE001
+                    ok, msg = False, f"写入档案失败: {exc}"
+                extra["new_e4"] = round(float(entry.e4_deg), 4)
+                self._rest_ack(conn, ok, "" if ok else msg, req["seq"], mid, extra)
+                # 固定 info：同一 logger 在 info/warn 间切换会抛 ValueError 并让网关退出
+                self.get_logger().info(
+                    f"上电位置校正: #{mid} 圈数 {chk['n']:+d} 显示 {disp:.2f}° -> "
+                    f"{disp + chk['short']:.2f}°，E4 {e4:+.2f} -> {entry.e4_deg:+.2f}；{msg}")
+
+            fut2.add_done_callback(_after_write)
+
+        fut.add_done_callback(_after_read)
+
+    def _rest_ack(self, conn: socket.socket, ok: bool, error: str, seq: int,
+                  motor_id: int, extra: dict) -> None:
+        body = {"kind": "rest", "ok": bool(ok), "error": error,
+                "seq": int(seq), "motor_id": int(motor_id)}
+        body.update(extra or {})
+        raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        try:
+            self._send(conn, encode_frame(FRAME_CMD_ACK, raw))
+        except OSError:
+            pass
+
     def _registry_ack(self, conn: socket.socket, ok: bool, error: str,
                       motor_id: int, seq: int) -> None:
         body = json.dumps({"kind": "registry", "ok": bool(ok), "error": error,
@@ -765,6 +856,8 @@ class GatewayNode(Node):
                     self._handle_scan(conn, payload)
                 elif ftype == FRAME_SAFETY_RESET:
                     self._handle_safety_reset(conn, payload)
+                elif ftype == FRAME_REST_FIX:
+                    self._handle_rest_fix(conn, payload)
                 elif ftype == FRAME_CMD_REQ:
                     self._handle_cmd(conn, payload)
                 else:

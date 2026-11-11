@@ -51,7 +51,8 @@ FRAME_SET_LIMITS = 0x0A
 FRAME_SET_CALIB = 0x0B      # 零点/偏移标定 → controller /set_calib；只写 registry
 FRAME_SET_REGISTRY = 0x0C   # 电机档案增改/删除 → controller /set_registry
 FRAME_SCAN = 0x0D           # 总线扫描 → controller /scan；只读探测
-FRAME_SAFETY_RESET = 0x0E   # 整臂锁定复位 → controller /arm/safety_reset；只清软件锁
+FRAME_SAFETY_RESET = 0x0E   # 整臂锁定复位 → controller /safety_reset；只清软件锁
+FRAME_REST_FIX = 0x0F      # 上电参考位核对/显示偏移修正 → controller 档案；只读写 E4
 FRAME_CMD_ACK = 0x08
 FRAME_RECORD_CMD = 0x09
 FRAME_CMD_REQ = 0x01
@@ -427,6 +428,17 @@ class Hub:
         if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
             raise PermissionError("遥测链路超时，拒绝复位")
         return self._send_sync_frame(FRAME_SAFETY_RESET, {}, 20.0, "整臂复位")
+
+    def send_rest_fix(self, obj: dict) -> dict:
+        """上电参考位核对/修正(0x0F)；只读写 controller 档案里的显示偏移，不发运动。
+
+        apply=false 只核对；apply=true 且网关判定为整数圈丢圈时才写 E4。
+        """
+        if not self.allow_commands:
+            raise PermissionError("real_bridge 未开启 --allow-commands")
+        if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
+            raise PermissionError("遥测链路超时，拒绝上电位置操作")
+        return self._send_sync_frame(FRAME_REST_FIX, obj, 10.0, "上电位置核对")
 
     def send_record_cmd(self, obj: dict) -> dict:
         """发 IMU 录制控制(0x09 JSON)；只写文件，不经过 controller/运动链。
@@ -1072,6 +1084,32 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
                 code = 403
             except (ValueError, TypeError, OSError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/rest/fix":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                mid = int(obj.get("motor_id", 0))
+                if not (1 <= mid <= 32):
+                    raise ValueError("motor_id 非法")
+                res = self.hub.send_rest_fix({"motor_id": mid,
+                                              "apply": bool(obj.get("apply", False))})
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200 if res.get("ok") else 409
+            except PermissionError as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 403
+            except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
                 body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
                 code = 400
             self.send_response(code)

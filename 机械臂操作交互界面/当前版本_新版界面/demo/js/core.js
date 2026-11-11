@@ -1043,6 +1043,7 @@ window.APP = window.APP || {};
       persistMotors();
       log.ok("已记为上电位置：" + m.name + " " + U.fmt(m.restDeg, 2) + "°");
       bus.emit("motor-cfg-changed", m);
+      return this.pushRestPose([id]);
     },
     setDefault: function (id) {
       var m = this.find(id);
@@ -1095,12 +1096,41 @@ window.APP = window.APP || {};
       log.ok("已记录整机上电位置（一组关节角，" + this.motors.length + " 个）：" + snap.date);
       bus.emit("motors-changed");
       bus.emit("pose-changed");
+      return this.pushRestPose(null);
     },
 
-    /* 上电位置核对（2026-11-11；旧版 autoCalibRest 的只核对版）
-       仅比较「当前显示角」与 restDeg 的差是否 ≈ N×turnDeg；不写 E4、不发运动命令。
-       真正的 E4 修正必须走 Jetson rest_calib.py --apply（demo 只显示 Jetson 已换算的角，
-       在 demo 里改 E4 只会让显示和实机脱节）。 */
+    /* 上电位置档案（上电参考位角 + 一圈角度 + 日期）同步到控制器。
+       为什么必须下发：丢圈校正的判定在 Jetson 侧用**控制器档案**做（网关 0x0F 读 /get_registry），
+       只记在界面本地的话，控制器侧像 #3 这类台永远没档案，核对永远是「缺档案」（2026-11-12 实况）。
+       只写档案、不发运动；V3 没有多圈计圈，跳过。 */
+    pushRestPose: function (ids) {
+      var list = this.motors.filter(function (m) {
+        if (m.proto === "V3") return false;
+        if (ids && ids.indexOf(m.id) < 0) return false;
+        return m.restDeg != null && isFinite(Number(m.restDeg));
+      });
+      if (!APP.real || !APP.real.active || !APP.real.link) {
+        if (list.length) log.info("上电位置只记在本机（真机未连接）：控制器侧档案没有更新");
+        return Promise.resolve();
+      }
+      var chain = Promise.resolve(), okN = 0, failN = 0;
+      list.forEach(function (m) {
+        chain = chain.then(function () {
+          return APP.real.pushRegistry(registryEntry(m, true, true)).then(function () { okN++; })
+            .catch(function (err) {
+              failN++;
+              log.warn("上电位置档案同步失败 #" + m.id + "：" + err.message);
+            });
+        });
+      });
+      return chain.then(function () {
+        if (okN) log.ok("上电位置档案已同步到控制器：" + okN + " 台" + (failN ? ("，失败 " + failN + " 台") : ""));
+      });
+    },
+
+    /* 上电位置核对（2026-11-11；2026-11-12 起真机走控制器档案）
+       真机：逐台 POST /rest/fix(apply=false) → 网关 0x0F 用控制器档案判定，界面只显示；
+       离线：用本机档案自检。真正的显示偏移修正走同一个 0x0F 的 apply=true（只改档案 E4）。 */
     checkRest: function () {
       var results = [], self = this;
       this.motors.forEach(function (m) {
@@ -1248,7 +1278,7 @@ window.APP = window.APP || {};
      事件: {type:"motor",id,t,online,deg,vel,cur,src,err} / {type:"status",mode,...} / {type:"link",up} */
   /* 控制器档案条目：字段名与 arm_interfaces/msg/RegistryEntry.msg 一一对应。
      null 在网关上转成 NaN，表示“未设/未标定”。 */
-  function registryEntry(m, metaOnly) {
+  function registryEntry(m, metaOnly, withRest) {
     function n(v) { return (v == null || v === "") ? null : round2(v); }
     return {
       id: Number(m.id),
@@ -1266,9 +1296,9 @@ window.APP = window.APP || {};
       lim_max_iq: metaOnly ? null : n(m.limMaxIq),
       default_pos_deg: metaOnly ? null : n(m.defaultPosDeg),
       note: String(m.note || ""),
-      rest_deg: metaOnly ? null : n(m.restDeg),
-      rest_deg_date: metaOnly ? "" : String(m.restDegDate || ""),
-      turn_deg: metaOnly ? null : n(m.turnDeg)
+      rest_deg: (withRest || !metaOnly) ? n(m.restDeg) : null,
+      rest_deg_date: (withRest || !metaOnly) ? String(m.restDegDate || "") : "",
+      turn_deg: (withRest || !metaOnly) ? n(m.turnDeg) : null
     };
   }
 
@@ -1399,6 +1429,16 @@ window.APP = window.APP || {};
       return fetch(realUrl() + "/calib", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ motor_id: Number(id), calib_deg: Number(calibDeg) })
+      }).then(function (r) { return r.json(); });
+    },
+    restFix: function (id, apply) {
+      /* 上电参考位核对/修正 → bridge /rest/fix → 网关 0x0F → controller 档案。
+         apply=false 只核对；apply=true 只写显示偏移 E4，不发运动。 */
+      if (!REAL.active) return Promise.reject(new Error("真机未连接"));
+      if (!REAL.link) return Promise.reject(new Error("遥测未连接"));
+      return fetch(realUrl() + "/rest/fix", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ motor_id: Number(id), apply: !!apply })
       }).then(function (r) { return r.json(); });
     },
     pushRegistry: function (entry) {
