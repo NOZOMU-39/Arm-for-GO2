@@ -111,10 +111,12 @@ window.APP = window.APP || {};
     imus: [
       { id: "base", name: "基座 IMU", model: "HI12S2-MI1-000", uuid: "24B4EB573C480701",
         role: "base", roleLocked: false, port: "auto", baud: 921600, rateHz: 1000,
-        coord: "右-前-上（ENU）", mountNote: "X8 定子侧", enabled: true, mountedOn: "base" },
+        coord: "右-前-上（ENU）", mountNote: "X8 定子侧", enabled: true, mountedOn: "base",
+        mountRpy: [0, 0, 0] },
       { id: "muzzle", name: "枪口 IMU", model: "HI12S2-MI1-000", uuid: "243173AE3CCD8701",
         role: "muzzle", roleLocked: false, port: "auto", baud: 921600, rateHz: 1000,
-        coord: "右-前-上（ENU）", mountNote: "腕部/枪座", enabled: true, mountedOn: "j4" }
+        coord: "右-前-上（ENU）", mountNote: "腕部/枪座", enabled: true, mountedOn: "j4",
+        mountRpy: [0, 0, 0] }
     ],
     record: {
       items: [
@@ -523,6 +525,7 @@ window.APP = window.APP || {};
                  roleLocked: !!im.roleLocked, port: im.port || "auto", baud: im.baud || 921600,
                  rateHz: im.rateHz || 1000, coord: mock.normCoord(im.coord),
                  mountNote: im.mountNote || "",
+                 mountRpy: (im.mountRpy || [0, 0, 0]).slice(),
                  roll: 0, pitch: 0, yaw: 0, gx: 0, gy: 0, gz: 0,
                  ax: 0, ay: 0, az: 1, temp: 30, phase: Math.random() * 6.283,
                  accSat: false, gyrSat: false, isStatic: true, lost: 0,
@@ -801,6 +804,21 @@ window.APP = window.APP || {};
       log.ok("IMU 设置已更新：" + im.name + "（" + im.model + "，" + im.rateHz + " Hz）");
       bus.emit("motors-changed");
     },
+    /* 安装朝向（IMU 轴向 → 建模坐标系）改了立刻落盘，不等“应用设置”：
+       这个值只影响显示，写错也只是看着歪，但丢了要重调，所以随手保存。 */
+    setImuMount: function (id, rpy) {
+      var im = this.imus.filter(function (x) { return x.id === id; })[0];
+      if (!im) return;
+      var v = [Number(rpy[0]) || 0, Number(rpy[1]) || 0, Number(rpy[2]) || 0];
+      im.mountRpy = v.slice();
+      var arr = store.cfg.imus || (store.cfg.imus = []);
+      var ci = arr.filter(function (x) { return x.id === id; })[0];
+      if (!ci) { ci = { id: id }; arr.push(ci); }
+      ci.mountRpy = v.slice();
+      store.save();
+      if (APP.view3d) APP.view3d.refresh();
+      log.info("安装朝向 " + id + "：" + v.map(function (x) { return U.fmt(x, 1); }).join(" / ") + "°");
+    },
     addImu: function () {
       var n = (this.imus || []).length + 1;
       var id = "imu" + n;
@@ -808,6 +826,7 @@ window.APP = window.APP || {};
       var dev = { id: id, name: "新 IMU " + n, roleLocked: false,
         model: "自定义型号", uuid: "", port: "auto", baud: 921600, rateHz: 1000,
         coord: "右-前-上（ENU）", mountNote: "", enabled: true, phase: Math.random() * 6.283,
+        mountRpy: [0, 0, 0],
         roll: 0, pitch: 0, yaw: 0, gx: 0, gy: 0, gz: 0, ax: 0, ay: 0, az: 1, temp: 30,
         accSat: false, gyrSat: false, isStatic: true, lost: 0 };
       this.imus.push(dev);
