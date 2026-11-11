@@ -1081,19 +1081,24 @@ window.APP = window.APP || {};
       }).join(" ");
     },
     poses: function () { return store.cfg.poses || {}; },
-    markRestAll: function () {
+    markRestAll: function (ids) {
       var snap = this.snapshot();
       store.cfg.poses = store.cfg.poses || {};
       store.cfg.poses.rest = snap;
       store.save();
+      var written = 0;
       this.motors.forEach(function (m) {
+        /* ids 可选：顶栏/单台入口只记「参与核对的那几台」（V3 没有多圈计圈，记了也不参与判定），
+           这样确认框里列出的台数与真正写下去的台数一致。 */
+        if (ids && ids.indexOf(m.id) < 0) return;
+        written++;
         m.restDeg = snap.angles[m.id];
         m.restDegDate = snap.date.slice(0, 10);
         m.restStale = false;
         if (!m.turnDeg) m.turnDeg = (m.proto === "V44") ? 12.78 : (m.proto === "V43" ? 10 : null);
       });
       persistMotors();
-      log.ok("已记录整机上电位置（一组关节角，" + this.motors.length + " 个）：" + snap.date);
+      log.ok("已记录整机上电位置（一组关节角，" + written + " 个）：" + snap.date);
       bus.emit("motors-changed");
       bus.emit("pose-changed");
       return this.pushRestPose(null);

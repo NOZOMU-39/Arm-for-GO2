@@ -2204,7 +2204,29 @@
       UI.flashStopDisable("界面");
       log.warn("停止（失能）：全部失能指令已下发，等待逐台确认；手柄本地也同步失能");
     };
-    U.$("#btnMarkRestAll").onclick = function () { mock.markRestAll(); UI.renderContext(); };
+    U.$("#btnMarkRestAll").onclick = function () {
+      /* 旧界面「记录机械臂上电位置」是先弹确认再写（用户 2026-11-12 要求对齐）：
+         这一下会把当前姿态固化成丢圈核对的基准，误点就会把基准带偏，所以必须先让人看清每台读数。
+         只列参与核对的那几台（基座这类没有多圈计圈的机型记了也不参与判定）。 */
+      var list = mock.motors.filter(function (m) { return m.proto !== "V3"; });
+      if (!list.length) { log.error("没有可记录上电位置的电机（当前机型都不参与丢圈核对）"); return; }
+      var staleN = list.filter(function (m) { return m.restStale; }).length;
+      var rows = list.map(function (m) {
+        return "  #" + m.id + "  " + (m.name || "未命名") + "：" + U.fmt(m.angle(), 2) + "°" +
+          (m.restStale ? "（需重标）" : "");
+      });
+      UI.confirm("记录上电位置",
+        "把下面 " + list.length + " 台电机的当前角度记录为整臂上电位置：\n\n" + rows.join("\n") +
+        (staleN ? "\n\n其中 " + staleN + " 台标着「需重标」，会一并更新。" : "") +
+        "\n\n用途：每次上电前人工把整臂摆到这个姿态，核对时以它为准，用来判断急停/掉电是否丢了整圈。\n" +
+        "请先确认整臂确实已经摆在参考位、周围无人。记录只写角度，不会让电机运动。",
+        "记录")
+        .then(function (ok) {
+          if (!ok) return;
+          mock.markRestAll(list.map(function (m) { return m.id; }));
+          UI.renderContext();
+        });
+    };
     U.$("#btnSetDefaultAll").onclick = function () {
       /* 旧界面就是先确认再记录（用户 2026-11-12 要求恢复）：这一步会把当前姿态写成
          「回默认位置」的目标，随手点到就会改掉全机安全姿态，必须先让人看清角度。
