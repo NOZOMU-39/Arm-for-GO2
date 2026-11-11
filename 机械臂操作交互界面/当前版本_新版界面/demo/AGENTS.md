@@ -13,6 +13,7 @@
 - **四台电机**：1 基座云台Yaw（约 0.355°）、2 大臂Pitch（约 93.82°；界面限位 95°，静态姿态不再自动 0x81）、3 小臂Pitch（约 -171.29°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -4.72°）。部分「无响应」还要看方向；#2 上限 95°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量约 1.04 GB / 2 GB，`quota_removed=0`（会话减少是用户自己删测试）。
 - **2026-11-12 01:1x 控制/急停/界面标定实装（未真机运动）**：界面标定改为「只写控制器档案」：新增 controller `/set_calib`（`arm_controller/calib.py`，只改 E0/E4 并把限位/restDeg/defaultPosDeg 同步平移，不重写电机内部零位、不发 0x64/0x76）；bridge 新增 `POST /calib`，网关新增 0x0B → `/set_calib`。标定按钮先弹确认框，真机等控制器返回后才落本地；失败不写本地。输入设备 enabled 开关真正生效；点动速度上限 20→30°/s、rateHz 从输入映射读取。急停锁存、失能逐台确认、回默认逐台逻辑未改。
+- **2026-11-12 02:0x 按钮文案**：顶栏「紧急停止（保持）/解除急停」改为「锁定/解除锁定」，输入映射动作名同步为「锁定/解除锁定」；语义不变（锁存、停止保持，不失能）。
 - **验证**：`node --check` core/ui/input 通过；arm_controller pytest 113 passed（标定 4 项单跑通过）；无头 Edge 虚拟模式验证键盘点动、急停锁存/解除、标定确认框、真机分支用桩 `setCalib` 调通、无 console/page 错误。Jetson 已 colcon build（arm_interfaces/arm_controller/tcp_gateway），Windows bridge 已重启；**2026-11-12 01:2x 已停 `arm-telemetry` 并起手动运动栈（`read_only:=false`、`allow_joint_cmd:=true`）；新 controller/gateway 已加载，`/set_calib` 已在服务列表，bridge link_up=true；未发运动/设零/标定命令，四台保持原位，#3 约 -171.29°，不得失能**。现场四台约 #1 0.27°、#2 93.71°、#3 -171.29°、#4 -4.74°，电流 0；#3 内部零位仍是上一轮误设后的状态，不得再用设零去修。
 - **最近提交**：`eb5f8c9`（修正 #2 5/2 测试残留记录）、`68920c3`（真机无遥测时角度显示“—”）、`af0c299`（界面通用文案去协议码/型号）、`b6d2a1d`（0x0A 限幅同步）、`6d298af`/`70b3885`（IMU 1000 Hz/30 min 验收）。
 
