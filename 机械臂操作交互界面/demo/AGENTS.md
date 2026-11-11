@@ -67,7 +67,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 | 三维、场景树、关节/连杆/传感器编辑器 | 完成代理几何与 FK；SLDPRT 未导入，STL 只在内存 |
 | 输入映射 | 界面完成，键鼠可用；输入映射同步服务已常驻；Jetson 手柄已实测（切换/日志/#4 点动），Windows 手柄待测 |
 | IMU 面板 | 完成：真机姿态/角速度/加计/温度/质量位/UUID；掉线或 >2 s 无新样本显示「—」 |
-| 录制 | 真机已接并短录验证：0x09 → gateway → imu_daemon ctl.sock；开始/停止/会话/保留/下载/删除；会话来自 ~/imu_data。界面勾选只作标记，daemon 始终录两路 1000 Hz 原始流；「下载」用 `showDirectoryPicker` 让用户选本机文件夹后流式写入（Jetson input-map-sync 8899），不占 8888；「删除」录制中拒绝 |
+| 录制 | 真机已接并短录验证：0x09 → gateway → imu_daemon ctl.sock；开始/停止/会话/保留/导出/删除；会话来自 ~/imu_data。界面勾选只作标记，daemon 始终录两路 1000 Hz 原始流；「下载」弹居中导出框选格式（CSV/JSON/JSONL/TXT/BIN）和文件夹，文件夹可用 bridge 的 Windows 原生选择器；导出由 bridge 从 Jetson input-map-sync(8899) 流式读取并转换，不占 8888；「删除」录制中拒绝 |
 | 桌面启动器 | 完成：`demo_launcher.py` + `启动Demo.bat` + `demo_app.spec`；固定真机、隐藏虚拟开关、复用/启动 real_bridge；onedir exe 已生成并实测（开窗/`--bridge` 子进程/关窗回收桥） |
 | 使能（enable） | 已部署并验证：界面顶部「使能」→ kind=7 → controller 0x88；失能后运动被 UI 拦截，必须先在界面使能。2026-11-11 在真机模式的实际界面点「使能」→ 四台 CAN tx 首字节 136（0x88），点「停止（失能）」→ 四台 128（0x80），0x80 后无 0x81；界面默认按失能态进入 |
 
@@ -139,9 +139,9 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **控制链**：界面 `POST /record` → `real_bridge` 的 `send_record_cmd` 走常驻命令连接 0x09 → `tcp_gateway` 的 `_handle_record` 直接连 `~/.local/share/imu/ctl.sock` → `imu_daemon` 的 `record.start/stop`、`sessions`、`keep`。不经过 controller 或运动链。
 - **状态链**：gateway 每秒读 `status`、每 5 秒读 `sessions`，广播 `type="record"`（recording/tag/dir/usage_bytes/quota_gb/sessions）；bridge 缓存并在新 SSE 订阅时补一帧；界面 `mock.applyRealRecord` 更新会话列表。
 - **语义**：daemon 始终写两路 IMU 的 1000 Hz 原始流，界面「录制通道」勾选只作标记，不裁剪数据；会话字段来自 `quota_mod.list_sessions`：name/path/size/created/keep/state/frames。
-- **界面**：真机模式「开始录制/停止录制」调真实 daemon；会话行显示名称、大小、closed/recording、锁定状态；「保留/取消」走 `keep`；「下载」用 Edge 的 `showDirectoryPicker` 让用户选本机文件夹，再在该目录建 `<name>` 子目录，把 base.bin/muzzle.bin/meta.json 直接流式写入（Jetson `input-map-sync`(8899) HTTP 文件接口，不占 8888）；只有不支持目录选择器的窗口才退回 bridge 默认 `D:\CodexCache\ArmGO2_imu`。「删除」调 `POST /api/imu-delete`，只删 `~/imu_data` 单层目录、录制中拒绝，界面先确认。
+- **界面**：真机模式「开始录制/停止录制」调真实 daemon；会话行显示名称、大小、closed/recording、锁定状态；「保留/取消」走 `keep`；「下载」打开居中导出框，选 CSV/JSON/JSONL/TXT/BIN 与文件夹；文件夹默认 `D:\CodexCache\ArmGO2_imu`，可输入或点「浏览文件夹…」调 `real_bridge` 的 Windows 原生 `FolderBrowserDialog`（浏览器 `showDirectoryPicker` 在 `file://` 下会被系统目录拦，已弃用）。`real_bridge` 直接从 Jetson `input-map-sync`(8899) 读 64 B 记录并转换，不占 8888；BIN 保留 base.bin/muzzle.bin/meta.json。「删除」调 `POST /api/imu-delete`，只删 `~/imu_data` 单层目录、录制中拒绝，界面先确认。
 - **实测**：用户在界面实际开始/停止录制约 5 秒，Jetson 生成 `20261111T011238Z_rec_091238`（340282 B、5272 帧、closed），证明 0x09→daemon 链路可用。之后 `~/imu_data` 触发过配额清理，会话从 14 个降到 11 个（`swap30`、`mount2`、`rec_091238` 已不在列表）；要保留的数据先「保留」或先下载。
-- **下载/删除**：3.7 MB 会话 `20261107T045951Z_swap30` 已完整下载到 `D:\CodexCache\ArmGO2_imu\...`（base.bin/meta.json/muzzle.bin 大小一致）；临时会话 `__delete_test__` 经 `POST /record/delete` → Jetson `/api/imu-delete` 删除成功。删除只接受 `~/imu_data` 单层目录，`meta.json.state=="recording"` 时返回 409，界面另有不可恢复确认。
+- **导出/删除**：3.8 MB 会话 `20261107T050504Z_portfix30` 已导出 CSV（`imu.csv`，11.3 MB）和 JSON（`imu.json`，23.5 MB，首尾 `[`/`]` 正确）到 `D:\CodexCache\ArmGO2_imu_test\...`，转换按 64 B `imu-record-v1` 逐条解包；临时会话 `__delete_test__` 经 `POST /record/delete` → Jetson `/api/imu-delete` 删除成功。删除只接受 `~/imu_data` 单层目录，`meta.json.state=="recording"` 时返回 409，界面另有不可恢复确认。
 
 ## 6. 安全与操作纪律
 

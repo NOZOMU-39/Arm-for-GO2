@@ -439,7 +439,7 @@
         kb.onclick = function (ev) { ev.stopPropagation(); mock.setKeep(x.name, !x.keep); };
         line1.appendChild(kb);
         var dl = U.el("button", "primary", "下载");
-        dl.title = "选择本机文件夹，把这段会话（base.bin / muzzle.bin / meta.json）保存进去";
+        dl.title = "选择保存格式和文件夹，把这段会话导出到本机";
         dl.onclick = function (ev) { ev.stopPropagation(); mock.downloadSession(x.name); };
         line1.appendChild(dl);
         var db = U.el("button", "ghost", "删除");
@@ -468,7 +468,7 @@
     host.appendChild(section("录制", isRealRec ? "真机" : (chans.length + " 通道"), [
       hint("一行 = 一台设备的一个参数。要同一台设备录位置和电流，就加两行。"),
       hint(isRealRec
-        ? "真机录制由 imu_daemon 写 Jetson ~/imu_data/<时间>_<tag>/；开始/停止/保留走 0x09 控制，不经过运动链。导出请用 imu_core.exporter。"
+        ? "真机录制由 imu_daemon 写 Jetson ~/imu_data/<时间>_<tag>/；开始/停止/保留走 0x09 控制，不经过运动链。点会话行『下载』选择 CSV/JSON/JSONL/TXT/BIN 和保存文件夹。"
         : "停止后这一行出现『导出』：点它把这段录制写成文件（演示环境直接下载 JSON）。"),
       rowsWrap, addRow, sumBox, rbr, rst, sesWrap
     ], true));
@@ -1804,6 +1804,23 @@
     if (mask) mask.classList.add("hidden");
   };
 
+  UI._exportName = "";
+  UI.openExportModal = function (name) {
+    UI._exportName = name;
+    U.$("#exportSessionName").textContent = "会话：" + name;
+    var fld = U.$("#exportFolder");
+    fld.value = store.cfg.exportDir || "D:/CodexCache/ArmGO2_imu";
+    U.$("#exportFormat").value = store.cfg.exportFormat || "csv";
+    U.$("#exportModalMask").classList.remove("hidden");
+    setTimeout(function () { fld.focus(); fld.select(); }, 0);
+  };
+  UI.setExportFolder = function (path) {
+    U.$("#exportFolder").value = path || "";
+  };
+  UI.closeExportModal = function () {
+    U.$("#exportModalMask").classList.add("hidden");
+  };
+
   /* 统一的居中确认框。不要再用浏览器 window.confirm：在 Edge 应用窗口里
      它像网页调试弹窗，和界面本身的安全弹窗不是一套。 */
   UI.confirm = function (title, message, okLabel, danger) {
@@ -1891,6 +1908,17 @@
     });
     var _lb = U.$("#limitBanner");
     if (_lb) _lb.addEventListener("click", function () { UI.dismissLimitBanner(); });
+    U.$("#btnPickExportFolder").onclick = function () { mock.pickExportFolder(); };
+    U.$("#btnExportCancel").onclick = function () { UI.closeExportModal(); };
+    U.$("#btnExportOk").onclick = function () {
+      var dest = U.$("#exportFolder").value.trim();
+      var fmt = U.$("#exportFormat").value;
+      if (!dest) { log.error("先选择或填写保存文件夹"); return; }
+      store.cfg.exportDir = dest; store.cfg.exportFormat = fmt; store.save();
+      var name = UI._exportName;
+      UI.closeExportModal();
+      mock.exportSession(name, fmt, dest);
+    };
     bus.on("estop-changed", function (on) {
       var b = U.$("#btnEStop"), r = U.$("#btnRelease");
       b.classList.toggle("latched", on);

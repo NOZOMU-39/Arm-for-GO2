@@ -261,6 +261,11 @@ body.col-chart #chartList{display:none}
 .dlgbox{min-width:320px;max-width:460px;background:#141d27;border:1px solid #2c3d4f;border-radius:8px;padding:16px 18px;box-shadow:0 12px 40px rgba(0,0,0,.6)}
 .dlgtext{color:#d7e2ee;font-size:13px;line-height:1.6;margin-bottom:12px}
 .dlgbox .btnrow{display:flex;gap:8px;justify-content:flex-end}
+.dlgbox.export-dlg{min-width:460px;max-width:520px}
+.export-row{display:flex;align-items:center;gap:10px;margin:10px 0}
+.export-row label{width:76px;flex:0 0 76px;color:#9fb3c8;font-size:12px}
+.export-row select,.export-row input{flex:1;min-width:0}
+.export-browse{justify-content:flex-start;margin-top:-4px}
 
 #chartPanel .pane-head #btnAddChart{margin-left:auto}
 body.col-chart #chartList{display:none}
