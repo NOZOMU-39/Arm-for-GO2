@@ -35,6 +35,7 @@ from arm_protocol.bytes_ops import pad8
 
 from .commands import plan_command
 from .enable_guard import DisableTracker, command_allowed
+from .stop_guard import StopRepeater
 from .registry import RegistryStore, load_list
 from .remote_gate import MOTION_KINDS, SAFETY_KINDS, RemoteMotionQueue
 from .state import MotorView, SRC_92, SRC_9C, SRC_NONE, update_from_parse
@@ -166,6 +167,9 @@ class ArmControllerNode(Node):
         self._armed = {}
         self._disables = DisableTracker()
         self._disable_lock = threading.Lock()
+        # 0x81 停止重发: 单帧可能被电机忽略(2026-11-11 #3 真机), controller 自己补发。
+        self._stops = StopRepeater()
+        self._stop_lock = threading.Lock()
         self._remote_queue = RemoteMotionQueue(max_age_s=self._remote_max_age)
         self._remote_lock = threading.Lock()
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
@@ -186,8 +190,9 @@ class ArmControllerNode(Node):
             self._poll_thread.start()
         self.create_timer(1.0 / STATE_HZ, self._publish_states)
         self.create_timer(1.0 / STATUS_HZ, self._publish_status)
-        self.create_timer(0.05, self._jog_watchdog)
+        self.create_timer(0.05, self._jog_watchdog, callback_group=self._cmd_group)
         self.create_timer(0.02, self._tick_disables, callback_group=self._cmd_group)
+        self.create_timer(0.02, self._tick_stops, callback_group=self._cmd_group)
         self.create_timer(1.0 / self._remote_hz, self._tick_remote, callback_group=self._cmd_group)
         self.get_logger().info(
             f"遥控隔离: {self._remote_topic} 运动槽 {self._remote_hz:.0f}Hz, "
@@ -274,10 +279,37 @@ class ArmControllerNode(Node):
                 continue
             self._jog_until.pop(mid, None)
             try:
-                self._send(mid, pad8(bytes([0x81])))
-                self.get_logger().error(f"JOG 看门狗 #{mid}: 350ms 无刷新，已发 0x81 停止")
+                self._send_stop_and_repeat(mid)
+                self.get_logger().error(f"JOG 看门狗 #{mid}: 350ms 无刷新，已发 0x81 并重发")
             except Exception as exc:  # noqa: BLE001
                 self.get_logger().error(f"JOG 看门狗 #{mid} 停车失败: {exc}")
+
+    def _send_stop_and_repeat(self, mid: int):
+        """立即发一帧 0x81，并登记 controller 侧重发。"""
+        with self._stop_lock:
+            self._send(mid, pad8(bytes([0x81])))
+            self._stops.start(mid, time.monotonic())
+
+    def _begin_stop_repeat(self, mid: int):
+        """stop 帧已经发出，只登记后续重发。"""
+        with self._stop_lock:
+            self._stops.start(mid, time.monotonic())
+
+    def _cancel_stop_repeat(self, mid: int):
+        with self._stop_lock:
+            self._stops.cancel(mid)
+
+    def _tick_stops(self):
+        """补发 0x81: 单帧可能被电机忽略，客户端重发不可依赖。"""
+        with self._stop_lock:
+            due = self._stops.tick(time.monotonic())
+        for mid in due:
+            try:
+                self._send(mid, pad8(bytes([0x81])))
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().error(f"STOP 重发 #{mid} 失败: {exc}")
+            else:
+                self.get_logger().warn(f"STOP 重发 #{mid}: 0x81")
 
     def _tick_disables(self):
         """0x80 回显确认: 超时重发(≤3 次); 仍无回显则向界面报失败并置 last_alarm。"""
@@ -345,8 +377,8 @@ class ArmControllerNode(Node):
                 return
             last = self._last_motion.get(n)
             if last is not None and time.monotonic() - last <= 2.0:
-                self._send(m["id"], bytes([0x81, 0, 0, 0, 0, 0, 0, 0]))
-                self._last_alarm = f"#{m['name']} 反馈{first}越限, 已发 0x81 停止保持"
+                self._send_stop_and_repeat(m["id"])
+                self._last_alarm = f"#{m['name']} 反馈{first}越限, 已发 0x81 停止保持并重发"
             else:
                 self._last_alarm = f"#{m['name']} 反馈{first}越限(无近期运动命令, 未发 0x81)"
             self.get_logger().warn(self._last_alarm)
@@ -439,6 +471,7 @@ class ArmControllerNode(Node):
             return
         if kind == 4:
             # 失能: 单发 0x80 后等回显, 由 _tick_disables 重发/报失败; 结果不立即报成功。
+            self._cancel_stop_repeat(mid)
             self._jog_until.pop(mid, None)
             self._last_motion.pop(mid, None)
             self._armed[mid] = False
@@ -451,6 +484,7 @@ class ArmControllerNode(Node):
             return
         if kind == 7:
             # 使能: 0x88 无回显; 若还有未完成的失能确认则取消, 防重发把电机重新失能。
+            self._cancel_stop_repeat(mid)
             self._armed[mid] = True
             with self._disable_lock:
                 old = self._disables.cancel(mid)
@@ -489,6 +523,7 @@ class ArmControllerNode(Node):
                 return
             rot = arm_angles.out2rot(spd, m)
             frame = arm_build.BUILD_V3["SPEED"](rot) if m["proto"] == "V3" else arm_build.BUILD_V44["SPEED"](50, rot)
+            self._cancel_stop_repeat(mid)   # 新点动覆盖旧停止重发, 避免互相打架
             self._send(mid, frame)
             self._last_motion[mid] = time.monotonic()
             self._jog_until[mid] = (time.monotonic() + 0.35, seq)
@@ -496,6 +531,8 @@ class ArmControllerNode(Node):
             self._cmd_result(seq, mid, kind, True, f"jog {spd:+.2f}°/s")
             return
         self._jog_until.pop(mid, None)   # 位置/停止/失能/回位命令都撤销速度看门狗
+        if kind in (1, 2, 5):
+            self._cancel_stop_repeat(mid)
         if kind in (3, 4, 7):
             self._last_motion.pop(mid, None)   # 停止/失能/使能后，限幅反馈不得再补 0x81
 
@@ -509,6 +546,9 @@ class ArmControllerNode(Node):
             self._cmd_result(seq, mid, kind, False, why)
             return
         self._send(mid, frame)
+        if kind == 3:
+            # 停止保持: 首帧已发, controller 自己再补 5 帧(约 1s); 不依赖客户端重发。
+            self._begin_stop_repeat(mid)
         if kind in (1, 2, 5):
             self._last_motion[mid] = time.monotonic()
         self.get_logger().info(f"JointCmd #{m['name']} kind={kind}: {why}")

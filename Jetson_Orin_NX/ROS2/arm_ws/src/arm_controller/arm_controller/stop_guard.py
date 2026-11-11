@@ -1,0 +1,64 @@
+"""停止保持(0x81)重发器。
+
+真机实测(2026-11-11 #3): 单帧 0x81 可能被电机忽略/漏执行；1.5 s 后仍以
++10°/s 继续走，而同一停止分 6 帧发出后 0.74° 内停住。因此 kind=3、
+点动看门狗超时、越限补停都不能只发一帧，必须由 controller 自己重发。
+"""
+
+from __future__ import annotations
+
+from typing import Dict, List
+
+DEFAULT_INTERVAL_S = 0.2
+DEFAULT_REPEATS = 5
+
+
+class StopRepeater:
+    """每台电机独立的 0x81 重发计划。
+
+    start() 只登记"首帧之后"的重发；首帧由调用方立即发出。tick() 返回
+    当前到期、需要补发的电机 id；重发次数用尽后自动移除。
+    """
+
+    def __init__(self, interval_s: float = DEFAULT_INTERVAL_S,
+                 repeats: int = DEFAULT_REPEATS):
+        if interval_s <= 0:
+            raise ValueError("interval_s must be > 0")
+        if repeats < 1:
+            raise ValueError("repeats must be >= 1")
+        self.interval_s = float(interval_s)
+        self.repeats = int(repeats)
+        self._next: Dict[int, float] = {}
+        self._left: Dict[int, int] = {}
+
+    def start(self, mid: int, now: float) -> int:
+        """登记一台电机的重发；返回剩余重发次数。重复 start 会重置。"""
+        self._next[int(mid)] = float(now) + self.interval_s
+        self._left[int(mid)] = self.repeats
+        return self.repeats
+
+    def cancel(self, mid: int) -> None:
+        self._next.pop(int(mid), None)
+        self._left.pop(int(mid), None)
+
+    def cancel_all(self) -> None:
+        self._next.clear()
+        self._left.clear()
+
+    def pending(self) -> List[int]:
+        return sorted(self._next)
+
+    def tick(self, now: float) -> List[int]:
+        """返回到期需重发的电机 id，并推进各自的计划。"""
+        due: List[int] = []
+        for mid in list(self._next):
+            if now < self._next[mid]:
+                continue
+            due.append(mid)
+            self._left[mid] -= 1
+            if self._left[mid] <= 0:
+                self._next.pop(mid, None)
+                self._left.pop(mid, None)
+            else:
+                self._next[mid] = float(now) + self.interval_s
+        return due
