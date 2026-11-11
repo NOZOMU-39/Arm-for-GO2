@@ -36,6 +36,7 @@ from arm_protocol.bytes_ops import pad8
 from .calib import apply_calibration
 from .commands import plan_command
 from .enable_guard import DisableTracker, command_allowed
+from .move_confirm import MoveConfirm
 from .stop_guard import StopRepeater
 from .registry import RegistryStore, load_list
 from .remote_gate import MOTION_KINDS, SAFETY_KINDS, RemoteMotionQueue
@@ -173,6 +174,10 @@ class ArmControllerNode(Node):
         # 0x81 停止重发: 单帧可能被电机忽略(2026-11-11 #3 真机), controller 自己补发。
         self._stops = StopRepeater()
         self._stop_lock = threading.Lock()
+        # 位置帧执行确认(2026-11-12 待办 #24): 驱动器偶发收下 0xA4 却不执行,
+        # 控制器按 30 Hz 遥测确认, 超时且毫无进展就原样重发同一条位置帧。
+        self._moves = MoveConfirm(max_resends=4)
+        self._move_wake = {}          # mid -> (due, frame, tries)：0x81 唤醒后待补发的位置帧
         self._remote_queue = RemoteMotionQueue(max_age_s=self._remote_max_age)
         self._remote_lock = threading.Lock()
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
@@ -196,6 +201,7 @@ class ArmControllerNode(Node):
         self.create_timer(0.05, self._jog_watchdog, callback_group=self._cmd_group)
         self.create_timer(0.02, self._tick_disables, callback_group=self._cmd_group)
         self.create_timer(0.02, self._tick_stops, callback_group=self._cmd_group)
+        self.create_timer(0.1, self._tick_moves, callback_group=self._cmd_group)
         self.create_timer(1.0 / self._remote_hz, self._tick_remote, callback_group=self._cmd_group)
         self.get_logger().info(
             f"遥控隔离: {self._remote_topic} 运动槽 {self._remote_hz:.0f}Hz, "
@@ -313,6 +319,53 @@ class ArmControllerNode(Node):
                 self.get_logger().error(f"STOP 重发 #{mid} 失败: {exc}")
             else:
                 self.get_logger().warn(f"STOP 重发 #{mid}: 0x81")
+
+    def _tick_moves(self):
+        """位置帧确认: 电机偶发收下 0xA4 却不执行（2026-11-12 真机 #3）。
+
+        判据在 arm_controller/move_confirm.py：到位（0.5° 内）就撤计划；还在动就
+        刷新截止时间；0.45 s 毫无进展才算丢帧。真机实测单纯重发不够（有时连续
+        三条都无视），但先发一帧停止保持(0x81)把它叫醒、隔 80 ms 再补同一条位置帧，
+        多数情况立刻执行，所以每一轮都是「0x81 唤醒 → 补发」。最多 4 轮，仍不动
+        才报警（那已经是驱动器/机械层面的问题）。
+        只覆盖绝对定位（kind=1）与回默认（kind=5）——相对移动没有绝对目标可比。
+        """
+        now = time.monotonic()
+
+        def angle_of(mid):
+            v = self.views.get(int(mid))
+            a = v.last_angle if v is not None else None
+            return float(a) if isinstance(a, (int, float)) and math.isfinite(float(a)) else None
+
+        # 先补发上一轮唤醒后挂起的帧
+        for mid, (due, frame, tries) in list(self._move_wake.items()):
+            if now < due:
+                continue
+            self._move_wake.pop(mid, None)
+            m = self._motor(mid)
+            name = m["name"] if m else f"#{mid}"
+            try:
+                self._send(mid, frame)
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().error(f"MOVE 唤醒后重发 #{name} 失败: {exc}")
+            else:
+                self.get_logger().warn(
+                    f"MOVE 唤醒后重发 #{name}: 第 {tries} 次(0x81 之后补发位置帧)")
+
+        for act, mid, tries, _seq, frame in self._moves.tick(now, angle_of):
+            m = self._motor(mid)
+            name = m["name"] if m else f"#{mid}"
+            if act == "resend":
+                try:
+                    self._send(mid, pad8(bytes([0x81])))     # 唤醒: 停止保持让驱动复位到受控态
+                except Exception as exc:  # noqa: BLE001
+                    self.get_logger().error(f"MOVE 唤醒 #{name} 失败: {exc}")
+                    continue
+                self._move_wake[mid] = (now + 0.08, frame, tries)
+            else:
+                # 不写 _last_alarm：它会被状态发布带到界面并一直挂着，而这一台
+                # 往往在下一条命令就恢复（实测 2 s 后又听使唤），挂着只会制造误报。
+                self.get_logger().error(f"#{name} 位置帧唤醒 {tries} 轮仍无动作（等下一条命令重试）")
 
     def _tick_disables(self):
         """0x80 回显确认: 超时重发(≤3 次); 仍无回显则向界面报失败并置 last_alarm。"""
@@ -562,6 +615,18 @@ class ArmControllerNode(Node):
                 self._cmd_result(old, mid, 4, False, "停止保持取消了未完成的失能")
             self._armed[mid] = True
         self._send(mid, frame)
+        self._move_wake.pop(mid, None)   # 新命令撤销旧的唤醒补发
+        if kind in (1, 5):
+            # 绝对定位/回默认：登记确认计划，丢帧由 _tick_moves 唤醒后补发。
+            # kind=5 的目标是控制器档案里的默认位置；相对移动(kind=2)没有绝对目标可比。
+            tgt = float(msg.deg) if kind == 1 else m.get("defaultPosDeg")
+            if (cur_angle is not None and isinstance(tgt, (int, float))
+                    and math.isfinite(float(tgt)) and math.isfinite(float(cur_angle))):
+                self._moves.arm(mid, float(tgt), float(cur_angle), time.monotonic(), frame, seq)
+            else:
+                self._moves.cancel(mid)
+        else:
+            self._moves.cancel(mid)   # 相对移动/停止/失能/点动/使能都撤掉旧计划
         if kind == 3:
             # 停止保持: 首帧已发, controller 自己再补 10 帧(50ms, 约0.5s); 不依赖客户端重发。
             self._begin_stop_repeat(mid)
