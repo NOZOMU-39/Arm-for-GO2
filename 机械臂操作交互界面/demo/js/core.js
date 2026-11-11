@@ -573,14 +573,18 @@ window.APP = window.APP || {};
     downloadSession: function (name) {
       if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能导出"); return; }
       if (!APP.real.jetsonHost) { log.error("还没有拿到 Jetson 地址，先等真机连接"); return; }
-      if (APP.ui && APP.ui.openExportModal) APP.ui.openExportModal(name);
-    },
-    pickExportFolder: function () {
-      fetch(realUrl() + "/record/pick-folder").then(function (r) { return r.json(); })
+      var self = this;
+      log.info("选择保存位置和格式：" + name);
+      fetch(realUrl() + "/record/save-dialog?name=" + encodeURIComponent(name))
+        .then(function (r) { return r.json(); })
         .then(function (j) {
-          if (!j || !j.ok) { if (!(j && j.cancelled)) log.error("选择文件夹失败：" + ((j && j.error) || "未知原因")); return; }
-          if (APP.ui && APP.ui.setExportFolder) APP.ui.setExportFolder(j.path);
-        }).catch(function (e) { log.error("选择文件夹请求失败：" + e.message); });
+          if (!j || !j.ok) {
+            if (!(j && j.cancelled)) log.error("保存对话框失败：" + ((j && j.error) || "未知原因"));
+            return;
+          }
+          log.info("保存为 " + j.format.toUpperCase() + "：" + j.path);
+          self.exportSession(name, j.format, j.path);
+        }).catch(function (e) { log.error("保存对话框请求失败：" + e.message); });
     },
     exportSession: function (name, fmt, dest) {
       if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能导出"); return; }

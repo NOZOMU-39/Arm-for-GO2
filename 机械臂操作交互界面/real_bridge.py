@@ -37,6 +37,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -343,14 +344,56 @@ class Hub:
             # 这里不能用 -WindowStyle Hidden/CREATE_NO_WINDOW：会让 FolderBrowserDialog 一起看不见，
             # 用户只看到界面卡住。PowerShell 控制台会闪一下，但原生文件夹对话框可靠。
             p = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-STA", "-Command", script],
-                capture_output=True, timeout=300)
+                ["powershell.exe", "-NoProfile", "-STA", "-WindowStyle", "Normal", "-Command", script],
+                capture_output=True, timeout=300,
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
             path = p.stdout.decode("utf-8", "replace").strip()
             if path and os.path.isdir(path):
                 return {"ok": True, "path": path}
             return {"ok": False, "cancelled": True}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"打开文件夹选择器失败: {exc}"}
+
+    def save_dialog(self, name: str) -> dict:
+        """Windows 原生「另存为」：文件夹、文件名、保存类型在一次对话框里选。"""
+        name = str(name or "imu_session")
+        default = (name + ".csv").replace("'", "''")
+        lines = [
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+            "Add-Type -AssemblyName System.Windows.Forms",
+            "$d = New-Object System.Windows.Forms.SaveFileDialog",
+            "$d.Title = '导出 IMU 会话'",
+            "$d.Filter = 'CSV (Excel, *.csv)|*.csv|JSON (对象数组, *.json)|*.json|JSON Lines (*.jsonl)|*.jsonl|TXT (制表符, *.txt)|*.txt|BIN 原始包 (*.zip)|*.zip'",
+            "$d.FilterIndex = 1",
+            "$d.AddExtension = $true",
+            "$d.OverwritePrompt = $true",
+            "$d.FileName = '" + default + "'",
+            "$d.InitialDirectory = 'D:\\CodexCache\\ArmGO2_imu'",
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {",
+            "  @{ path = $d.FileName; filter = $d.FilterIndex } | ConvertTo-Json -Compress",
+            "}",
+        ]
+        try:
+            p = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-STA", "-WindowStyle", "Normal", "-Command", "\n".join(lines)],
+                capture_output=True, timeout=300,
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            out = p.stdout.decode("utf-8", "replace").strip().splitlines()
+            obj = json.loads(out[-1]) if out else {}
+            path = str(obj.get("path") or "")
+            if not path:
+                return {"ok": False, "cancelled": True}
+            ext = Path(path).suffix.lower()
+            fmt_map = {".csv": "csv", ".json": "json", ".jsonl": "jsonl", ".txt": "txt", ".zip": "bin"}
+            fmt = fmt_map.get(ext)
+            if not fmt:
+                idx = int(obj.get("filter") or 1)
+                fmt = ["csv", "json", "jsonl", "txt", "bin"][max(0, min(4, idx - 1))]
+                ext = ".zip" if fmt == "bin" else "." + fmt
+                path += ext
+            return {"ok": True, "path": path, "format": fmt}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"打开另存为对话框失败: {exc}"}
 
     def start_export(self, name: str, fmt: str, dest: str) -> dict:
         if not self.link_up:
@@ -363,9 +406,9 @@ class Hub:
             return {"ok": False, "error": "格式必须是 csv/json/jsonl/txt/bin"}
         if not dest:
             return {"ok": False, "error": "还没有选择保存文件夹"}
-        dest_path = Path(dest).expanduser()
-        if not dest_path.is_absolute():
-            return {"ok": False, "error": "保存文件夹必须是绝对路径"}
+        out_path = Path(dest).expanduser()
+        if not out_path.is_absolute():
+            return {"ok": False, "error": "保存路径必须是绝对路径"}
         with self._download_lock:
             for job, st in self.exports.items():
                 if st.get("session") == name and st.get("state") == "running":
@@ -374,9 +417,9 @@ class Hub:
             self.exports[job] = {
                 "job": job, "session": name, "format": fmt, "state": "running",
                 "done_bytes": 0, "total_bytes": 0, "current": "",
-                "path": str(dest_path / name), "error": "", "started": time.time(),
+                "path": str(out_path), "error": "", "started": time.time(),
             }
-        threading.Thread(target=self._export_session, args=(job, name, fmt, str(dest_path)),
+        threading.Thread(target=self._export_session, args=(job, name, fmt, str(out_path)),
                          daemon=True).start()
         return {"ok": True, "job": job, "state": "running"}
 
@@ -393,7 +436,8 @@ class Hub:
     def _export_session(self, job: str, name: str, fmt: str, dest: str) -> None:
         base = f"http://{self.jetson}:8899"
         q = urllib.parse.urlencode
-        outdir = Path(dest) / name
+        out_path = Path(dest)
+        outdir = out_path.parent
         try:
             with urllib.request.urlopen(base + "/api/imu-files?" + q({"session": name}), timeout=15) as resp:
                 listing = json.loads(resp.read().decode("utf-8"))
@@ -403,31 +447,35 @@ class Hub:
                 raise OSError("Jetson 没有返回该会话的 bin 文件")
             total = sum(int(f.get("size") or 0) for f in bins)
             with self._download_lock:
-                self.exports[job].update(total_bytes=total, path=str(outdir))
+                self.exports[job].update(total_bytes=total, path=str(out_path))
             outdir.mkdir(parents=True, exist_ok=True)
             meta = next((f for f in files if f.get("name") == "meta.json"), None)
+            meta_data = b""
             if meta:
                 with urllib.request.urlopen(
                         self._http_file_url(self.jetson, name, "meta.json"), timeout=15) as resp:
-                    (outdir / "meta.json").write_bytes(resp.read())
+                    meta_data = resp.read()
+                if fmt != "bin":
+                    (outdir / (out_path.stem + ".meta.json")).write_bytes(meta_data)
             done = 0
             if fmt == "bin":
-                for f in bins:
-                    fn = str(f.get("name") or "")
-                    with urllib.request.urlopen(
-                            self._http_file_url(self.jetson, name, fn), timeout=30) as resp, \
-                            open(outdir / fn, "wb") as fh:
-                        while True:
-                            chunk = resp.read(1024 * 1024)
-                            if not chunk:
-                                break
-                            fh.write(chunk)
-                            done += len(chunk)
-                            with self._download_lock:
-                                self.exports[job].update(done_bytes=done, current=fn)
+                with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                    if meta_data:
+                        zf.writestr("meta.json", meta_data)
+                    for f in bins:
+                        fn = str(f.get("name") or "")
+                        with urllib.request.urlopen(
+                                self._http_file_url(self.jetson, name, fn), timeout=30) as resp, \
+                                zf.open(fn, "w") as fh:
+                            while True:
+                                chunk = resp.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                fh.write(chunk)
+                                done += len(chunk)
+                                with self._download_lock:
+                                    self.exports[job].update(done_bytes=done, current=fn)
             else:
-                ext = {"csv": "csv", "json": "json", "jsonl": "jsonl", "txt": "txt"}[fmt]
-                out_path = outdir / ("imu." + ext)
                 with open(out_path, "w", encoding="utf-8", newline="") as out:
                     if fmt == "csv":
                         out.write(IMU_CSV_HEADER)
@@ -487,7 +535,7 @@ class Hub:
             with self._download_lock:
                 self.exports[job].update(state="completed", current="", done_bytes=done,
                                          finished=time.time())
-            print(f"[bridge] IMU 导出完成: {outdir} ({fmt})", flush=True)
+            print(f"[bridge] IMU 导出完成: {out_path} ({fmt})", flush=True)
         except Exception as exc:  # noqa: BLE001
             with self._download_lock:
                 self.exports[job].update(state="error", error=str(exc), finished=time.time())
@@ -631,6 +679,18 @@ class Handler(BaseHTTPRequestHandler):
             res = self.hub.export_status(job)
             body = json.dumps(res, ensure_ascii=False).encode()
             self.send_response(200 if res.get("ok", True) is not False else 404)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.split("?")[0] == "/record/save-dialog":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            name = (q.get("name") or [""])[0]
+            res = self.hub.save_dialog(name)
+            body = json.dumps(res, ensure_ascii=False).encode()
+            self.send_response(200)
             self._cors()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
