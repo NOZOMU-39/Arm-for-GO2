@@ -1804,22 +1804,6 @@
     if (mask) mask.classList.add("hidden");
   };
 
-  UI._exportName = "";
-  UI.openExportModal = function (name) {
-    UI._exportName = name;
-    U.$("#exportSessionName").textContent = "会话：" + name;
-    var fld = U.$("#exportFolder");
-    fld.value = store.cfg.exportDir || "D:/CodexCache/ArmGO2_imu";
-    U.$("#exportFormat").value = store.cfg.exportFormat || "csv";
-    U.$("#exportModalMask").classList.remove("hidden");
-    setTimeout(function () { fld.focus(); fld.select(); }, 0);
-  };
-  UI.setExportFolder = function (path) {
-    U.$("#exportFolder").value = path || "";
-  };
-  UI.closeExportModal = function () {
-    U.$("#exportModalMask").classList.add("hidden");
-  };
 
   /* 统一的居中确认框。不要再用浏览器 window.confirm：在 Edge 应用窗口里
      它像网页调试弹窗，和界面本身的安全弹窗不是一套。 */
@@ -1908,17 +1892,6 @@
     });
     var _lb = U.$("#limitBanner");
     if (_lb) _lb.addEventListener("click", function () { UI.dismissLimitBanner(); });
-    U.$("#btnPickExportFolder").onclick = function () { mock.pickExportFolder(); };
-    U.$("#btnExportCancel").onclick = function () { UI.closeExportModal(); };
-    U.$("#btnExportOk").onclick = function () {
-      var dest = U.$("#exportFolder").value.trim();
-      var fmt = U.$("#exportFormat").value;
-      if (!dest) { log.error("先选择或填写保存文件夹"); return; }
-      store.cfg.exportDir = dest; store.cfg.exportFormat = fmt; store.save();
-      var name = UI._exportName;
-      UI.closeExportModal();
-      mock.exportSession(name, fmt, dest);
-    };
     bus.on("estop-changed", function (on) {
       var b = U.$("#btnEStop"), r = U.$("#btnRelease");
       b.classList.toggle("latched", on);

@@ -47,23 +47,6 @@
     </div>
   </div>
 </div>
-<div id="exportModalMask" class="dlgmask hidden">
-  <div class="dlgbox export-dlg">
-    <div class="dlgtitle">导出 IMU 会话</div>
-    <div id="exportSessionName" class="dlgtext"></div>
-    <div class="export-row"><label>保存格式</label><select id="exportFormat">
-      <option value="csv">CSV（Excel 可打开，逗号分隔）</option>
-      <option value="json">JSON（对象数组，通用交换格式）</option>
-      <option value="jsonl">JSON Lines（每行一条，适合大文件流式分析）</option>
-      <option value="txt">TXT（制表符分隔，方便 MATLAB）</option>
-      <option value="bin">BIN（原始 64 字节记录 + meta.json）</option>
-    </select></div>
-    <div class="export-row"><label>保存文件夹</label><input id="exportFolder" type="text" spellcheck="false"></div>
-    <div class="btnrow export-browse"><button id="btnPickExportFolder" class="ghost">浏览文件夹…</button></div>
-    <div class="hint">导出会新建一个以会话名命名的子目录；CSV/TXT/JSONL 由 Jetson 的 64 字节原始记录逐条转换，角速度单位 °/s、加速度单位 g、四元数 WXYZ。</div>
-    <div class="btnrow"><button id="btnExportCancel" class="ghost">取消</button><button id="btnExportOk" class="primary">开始导出</button></div>
-  </div>
-</div>
 <div id="confirmModalMask" class="dlgmask hidden">
   <div class="dlgbox">
     <div id="confirmModalTitle" class="dlgtitle">确认</div>
