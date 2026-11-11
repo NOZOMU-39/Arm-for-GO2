@@ -21,6 +21,7 @@
 | `srv/RemoveRegistryEntry.srv` | 删除一台配置（不动电机） |
 | `srv/SetLimits.srv` | 写软限幅（全量替换，下限<上限校验） |
 | `srv/SetZero.srv` | 设零（V3 记档案 / V4 三步，踩坑要求写在内） |
+| `srv/SetCalib.srv` | 软件坐标标定：只改 registry 的 E0/E4 并把限位/参考位/默认位置同步平移，不重写电机内部零位（2026-11-12） |
 | `srv/Scan.srv` | 总线扫描（只读探测在线电机） |
 | `srv/SafetyReset.srv` | 人工复位全局锁 |
 

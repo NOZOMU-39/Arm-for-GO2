@@ -44,6 +44,7 @@ from pathlib import Path
 FRAME_TELEMETRY = 0x06
 FRAME_JOINT_CMD = 0x07
 FRAME_SET_LIMITS = 0x0A
+FRAME_SET_CALIB = 0x0B      # 零点/偏移标定 → controller /set_calib；只写 registry
 FRAME_CMD_ACK = 0x08
 FRAME_RECORD_CMD = 0x09
 FRAME_CMD_REQ = 0x01
@@ -306,6 +307,54 @@ class Hub:
                     self._cmd_sock = None
                 raise OSError(f"限幅写入发送失败: {exc}") from exc
             return {"ok": True, "sent": True, "seq": seq, "motor_id": obj.get("motor_id")}
+
+    def send_calib(self, obj: dict) -> dict:
+        """发零点/偏移标定(0x0B)并同步等 0x08 ACK。
+
+        与 /cmd 不同：标定只写 controller registry，不动电机，适合同步等待结果。
+        用独立短连接，避免和持续点动的常驻命令连接抢同一读线程。
+        """
+        if not self.allow_commands:
+            raise PermissionError("real_bridge 未开启 --allow-commands")
+        if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
+            raise PermissionError("遥测链路超时，拒绝标定")
+        with self._cmd_state_lock:
+            self.cmd_seq = (self.cmd_seq + 1) & 0xFFFFFFFF
+            seq = self.cmd_seq
+        body_obj = dict(obj)
+        body_obj["seq"] = seq
+        payload = json.dumps(body_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = bytes([FRAME_SET_CALIB]) + payload
+        s = socket.create_connection((self.jetson, self.port), timeout=3)
+        try:
+            s.settimeout(15.0)
+            s.sendall(struct.pack(">H", len(body)) + body)
+            while True:
+                head = recv_exact(s, 2)
+                if head is None:
+                    raise OSError("网关命令连接关闭")
+                total = struct.unpack(">H", head)[0]
+                if total == 0 or total > MAX_FRAME:
+                    raise OSError(f"命令连接帧长异常 {total}")
+                frame = recv_exact(s, total)
+                if frame is None or not frame:
+                    raise OSError("网关命令连接关闭")
+                if frame[0] != FRAME_CMD_ACK:
+                    continue
+                try:
+                    res = json.loads(frame[1:].decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(res, dict):
+                    continue
+                if int(res.get("seq", -1)) != seq:
+                    continue
+                return res
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
 
     def send_record_cmd(self, obj: dict) -> dict:
         """发 IMU 录制控制(0x09 JSON)；只写文件，不经过 controller/运动链。
@@ -818,6 +867,34 @@ class Handler(BaseHTTPRequestHandler):
                 res = self.hub.send_record_cmd(obj)
                 body = json.dumps(res, ensure_ascii=False).encode()
                 code = 200
+            except PermissionError as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 403
+            except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/calib":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                mid = int(obj.get("motor_id", 0))
+                if not (1 <= mid <= 32):
+                    raise ValueError("motor_id 非法")
+                calib = float(obj.get("calib_deg"))
+                if calib != calib or abs(calib) == float("inf"):
+                    raise ValueError("calib_deg 非法")
+                res = self.hub.send_calib({"motor_id": mid, "calib_deg": calib})
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200 if res.get("ok") else 409
             except PermissionError as exc:
                 body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
                 code = 403

@@ -1335,7 +1335,37 @@
       var x = U.el("input"); x.type = "number"; x.value = "0"; x.step = "0.5";
       x.placeholder = "0";
       var z = U.el("button", "primary", "设为该角度");
-      z.onclick = function () { mock.setZero(m.id, parseFloat(x.value)); UI.renderContext(); };
+      z.onclick = function () {
+        var target = parseFloat(x.value);
+        if (!isFinite(target)) { log.warn("标定角度不是数字"); return; }
+        var cur = m.angle();
+        var body = "将把 #" + m.id + " " + m.name + " 的当前位置（约 " + U.fmt(cur, 2) +
+          "°）定义为 " + U.fmt(target, 2) + "°。\n" +
+          "只更新控制器档案中的零点/偏移，不重写电机内部零位；限位、上电参考位、默认位置会同步平移。\n" +
+          "确认当前电机处于你能接受的安全姿态，且标定后不会立即运动？";
+        UI.confirm("标定当前位置", body, "确认标定", true).then(function (ok) {
+          if (!ok) return;
+          if (APP.real && APP.real.active) {
+            z.disabled = true;
+            var old = z.textContent; z.textContent = "标定中…";
+            APP.real.setCalib(m.id, target).then(function (j) {
+              if (!j || !j.ok) {
+                log.error("标定失败：" + ((j && (j.error || j.msg)) || "控制器未确认"));
+                return;
+              }
+              mock.applyCalibResult(m.id, j);
+              log.ok("标定成功：#" + m.id + " 当前位置 = " + U.fmt(target, 2) + "°（档案已更新）");
+              UI.renderContext();
+            }).catch(function (e) {
+              log.error("标定请求失败：" + e.message);
+            }).finally(function () {
+              z.disabled = false; z.textContent = old;
+            });
+          } else {
+            if (mock.setZero(m.id, target)) UI.renderContext();
+          }
+        });
+      };
       var c3 = U.el("div", "card");
       c3.appendChild(U.el("h4", null, "标定（把当前位置定义为所填角度）"));
       var calNow = U.el("div", "v", U.fmt(now, 2) + "°");
@@ -1343,7 +1373,7 @@
       c3.appendChild(row("当前读数 °", calNow));
       c3.appendChild(row("设为角度 °", x));
       var b3 = U.el("div", "btnrow"); b3.appendChild(z); c3.appendChild(b3);
-      c3.appendChild(U.el("div", "hint", "填 0 就是设零；填其它角度就是偏移标定。会改写该电机的零点标定。"));
+      c3.appendChild(U.el("div", "hint", "填 0 就是设零；填其它角度就是偏移标定。只更新控制器档案，不重写电机内部零位；限位和参考位会同步平移。"));
       host.appendChild(c3);
       var c4 = U.el("div", "card");
       c4.appendChild(U.el("h4", null, "整机位置快照（顶栏三个按钮记录）"));

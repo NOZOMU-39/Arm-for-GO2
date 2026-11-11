@@ -18,6 +18,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/CanFrame.msg"
   "srv/Scan.srv"
   "srv/SetZero.srv"
+  "srv/SetCalib.srv"
   "srv/SetLimits.srv"
   "srv/GetRegistry.srv"
   "srv/SetRegistry.srv"

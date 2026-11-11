@@ -26,13 +26,14 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import String
 
 from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState
-from arm_interfaces.srv import SetLimits
+from arm_interfaces.srv import SetCalib, SetLimits
 
 from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RTC,
                      CMD_SET_CAN_RATE, CMD_TELEMETRY, FRAME_CAN_PUSH, FRAME_CAN_SEND,
                      FRAME_CMD_ACK, FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_JOINT_CMD, FRAME_RECORD_CMD,
-                     FRAME_SET_LIMITS, FRAME_TELEMETRY, decode_can_send, decode_frame, decode_joint_cmd,
-                     decode_set_limits, encode_batch_push, encode_frame, encode_single_push, encode_telemetry,
+                     FRAME_SET_CALIB, FRAME_SET_LIMITS, FRAME_TELEMETRY, decode_can_send, decode_frame,
+                     decode_joint_cmd, decode_set_calib, decode_set_limits, encode_batch_push, encode_frame,
+                     encode_single_push, encode_telemetry,
                      quat_to_euler_deg)
 
 Q = lambda: QoSProfile(depth=100, history=HistoryPolicy.KEEP_LAST,
@@ -88,6 +89,8 @@ class GatewayNode(Node):
         self.pub_joint = self.create_publisher(JointCmd, self._remote_topic, Q())
         # 软限幅写入走 controller 的 /set_limits 服务（写 registry，不碰电机）
         self.cli_set_limits = self.create_client(SetLimits, "/set_limits")
+        # 零点/偏移标定走 controller 的 /set_calib（只写 registry，不写 ROM）
+        self.cli_set_calib = self.create_client(SetCalib, "/set_calib")
         self.sub_rx = self.create_subscription(CanFrame, "/arm/can/rx", self._on_rx, Q())
         # 遥测: 处理好的电机状态/臂状态(订阅后才推, 只读, 不参与 CAN 发送)
         self.sub_state = self.create_subscription(MotorState, "/arm/motor_states", self._on_motor_state, Q())
@@ -413,6 +416,49 @@ class GatewayNode(Node):
 
         fut.add_done_callback(_done)
 
+    def _handle_set_calib(self, conn: socket.socket, payload: bytes) -> None:
+        """0x0B：零点/偏移标定。转 controller /set_calib；只写 registry，不动电机。"""
+        req_data = decode_set_calib(payload)
+        if req_data is None:
+            self._calib_ack(conn, False, "bad_payload", 0, 0, {})
+            return
+        if not self.cli_set_calib.service_is_ready():
+            self._calib_ack(conn, False, "controller /set_calib 不在线",
+                            req_data["motor_id"], req_data["seq"], {})
+            return
+        req = SetCalib.Request()
+        req.motor_id = int(req_data["motor_id"])
+        req.calib_deg = float(req_data["calib_deg"])
+        fut = self.cli_set_calib.call_async(req)
+
+        def _done(f) -> None:
+            try:
+                res = f.result()
+                ok, msg = bool(res.ok), str(res.msg)
+                extra = {
+                    "new_e0": _num(res.new_e0), "new_e4": _num(res.new_e4),
+                    "lim_min_deg": _num(res.lim_min_deg), "lim_max_deg": _num(res.lim_max_deg),
+                    "rest_deg": _num(res.rest_deg), "default_pos_deg": _num(res.default_pos_deg),
+                }
+            except Exception as exc:  # noqa: BLE001 服务异常只回 ACK
+                ok, msg, extra = False, f"set_calib 异常: {exc}", {}
+            self._calib_ack(conn, ok, msg, req_data["motor_id"], req_data["seq"], extra)
+            (self.get_logger().info if ok else self.get_logger().warn)(
+                f"set_calib #{req_data['motor_id']}: {msg}")
+
+        fut.add_done_callback(_done)
+
+    def _calib_ack(self, conn: socket.socket, ok: bool, error: str,
+                   motor_id: int, seq: int, extra: dict) -> None:
+        body = {"kind": "calib", "ok": bool(ok), "error": error,
+                "motor_id": int(motor_id), "seq": int(seq)}
+        body.update(extra or {})
+        raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        try:
+            self._send(conn, encode_frame(FRAME_CMD_ACK, raw))
+        except OSError:
+            pass
+
     def _limits_ack(self, conn: socket.socket, ok: bool, error: str = "",
                     motor_id: int = 0, seq: int = 0) -> None:
         body = json.dumps({"kind": "limits", "ok": bool(ok), "error": error,
@@ -540,6 +586,8 @@ class GatewayNode(Node):
                     self._handle_record(conn, payload)
                 elif ftype == FRAME_SET_LIMITS:
                     self._handle_set_limits(conn, payload)
+                elif ftype == FRAME_SET_CALIB:
+                    self._handle_set_calib(conn, payload)
                 elif ftype == FRAME_CMD_REQ:
                     self._handle_cmd(conn, payload)
                 else:

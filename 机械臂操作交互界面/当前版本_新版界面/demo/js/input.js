@@ -391,8 +391,10 @@
   }
   function sourceActive(device, binding, pad, key) {
     if (binding == null) return false;
-    if (device === "keyboard") return !!pressedKeys[binding];
-    if (device === "mouse") return !!pressedMouse[binding];
+    var c = cfg();
+    if (device === "keyboard") return c.keyboard.enabled !== false && !!pressedKeys[binding];
+    if (device === "mouse") return c.mouse.enabled !== false && !!pressedMouse[binding];
+    if (device === "gamepad" && c.gamepad.enabled === false) return false;
     if (device === "gamepad") {
       if (!pad) return false;
       /* 手柄接收器在 Jetson 上时，执行归 gamepad_node，界面只做显示/绑定；
@@ -465,6 +467,10 @@
     if (holdTimers[hk]) { clearTimeout(holdTimers[hk]); delete holdTimers[hk]; }
   }
   function edgeFromInput(dev, value) {
+    var c = cfg();
+    if (dev === "keyboard" && c.keyboard.enabled === false) return;
+    if (dev === "mouse" && c.mouse.enabled === false) return;
+    if (dev === "gamepad" && c.gamepad.enabled === false) return;
     actionsForInput(dev, value).forEach(function (a) { pressAction(a, dev); });
   }
 
