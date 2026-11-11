@@ -7,7 +7,7 @@
 ## 1. 当前状态（2026-11-11）
 
 - **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动）；旧界面的限位/报警停止安全链与弹窗已移植进 demo；急停/失能在界面与 Jetson 手柄本地状态之间双向联动。2026-11-11 19:25 起为恢复真实遥测，`arm-telemetry.service` 以只读模式重新启动（controller read_only=true、gateway allow_joint_cmd=false/allow_can_send=false）；未发运动命令，#3 当前保持使能见下。电机当天一直上电。
-- **机械臂（2026-11-11 23:1x 只读遥测）**：四台在线；真实角度约 #1 **0.118°**、#2 **93.72°**、#3 **-133.38°**、#4 **-0.11°**；速度/电流 0。**#3 保持使能、cur≈0.61、err 0，处于高势能位置，未发 kind=4，不要失能/断电。**`gamepad.service` **active**。**任何运动前先由用户现场确认、再切 motion 栈；界面已无「使能」按钮，首次运动自动发停止保持恢复上力。**#1 实际姿态仍需现场核实/重标。
+- **机械臂（2026-11-11 23:1x 只读遥测）**：四台在线；真实角度约 #1 **0.118°**、#2 **93.72°**、#3 **-133.38°**、#4 **0.24°**；速度/电流 0。**#3 保持使能、cur≈0.64、err 0，处于高势能位置，未发 kind=4，不要失能/断电；#4 已失能。**`gamepad.service` **active**。**任何运动前先由用户现场确认、再切 motion 栈；界面已无「使能」按钮，首次运动自动发停止保持恢复上力。**#1 实际姿态仍需现场核实/重标。
 - **Jetson 当前栈（2026-11-11 19:25 起）**：`arm-telemetry.service` **active**（只读遥测：can_bridge + controller read_only=true + gateway allow_joint_cmd=false/allow_can_send=false）；tmux `ops:motion` 手动栈**已停**，无运动栈。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` **1000 Hz** + status 5 Hz）常驻；`input-map-sync.service`（8899）常驻；`gamepad.service` **active**（23:12:34 恢复，`/dev/input/js0` 已打开）。`can0` 不存在；旧 `arm-stack.service` 已 disable。恢复运动前先停只读 `arm-telemetry`、确认 8888/pcan 无旧进程，再按 §6 起手动 motion 栈。
 - **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。但 Jetson 侧 gateway `allow_joint_cmd=false`，最终闸门仍禁发；不要只看 bridge 的 `allow_commands=true` 就认为可以运动。
 - **四台电机**：1 基座云台Yaw（约 0.355°）、2 大臂Pitch（约 93.82°；界面限位 95°，静态姿态不再自动 0x81）、3 小臂Pitch（约 -170.54°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -4.72°）。部分「无响应」还要看方向；#2 上限 95°。
