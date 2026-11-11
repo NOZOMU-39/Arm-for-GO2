@@ -399,9 +399,13 @@
     };
 
     var chans = mock.recordChannels ? mock.recordChannels() : [];
+    var isRealRec = !!(mock.rec.real && APP.real.active);
     var sumBox = U.el("div", "rec-summary");
     sumBox.id = "rec_summary";
-    if (!(rc.items || []).length) {
+    if (isRealRec) {
+      sumBox.textContent = "真机录制：imu_daemon 按 1000 Hz 写两路 IMU 原始流（勾选只作标记，不裁剪数据）";
+      sumBox.className = "rec-summary ok";
+    } else if (!(rc.items || []).length) {
       sumBox.textContent = "还没有任何录制通道 → 开始录制前先加一行";
       sumBox.className = "rec-summary warn";
     } else {
@@ -419,30 +423,54 @@
 
     var rst = U.el("div", "hint"); rst.id = "rec_state";
     rst.textContent = mock.rec.active
-      ? ("录制中：" + mock.rec.tag + " · " + ((mock.rec.channels || []).length) + " 通道")
-      : ("未录制 · 会话 " + mock.rec.sessions.length + " 个");
+      ? ("录制中：" + mock.rec.tag + (isRealRec ? " · 两路 IMU 原始数据" : " · " + ((mock.rec.channels || []).length) + " 通道"))
+      : ("未录制 · " + (isRealRec ? "真机" : "") + "会话 " + mock.rec.sessions.length + " 个");
 
     var sesWrap = U.el("div", "mlist");
-    (mock.rec.sessions || []).slice(0, 6).forEach(function (x) {
-      var row = U.el("div", "mitem online");
-      row.appendChild(U.el("span", "nm", x.name));
-      row.appendChild(U.el("span", "meta", U.fmt(x.dur, 1) + "s / " + U.fmt(x.sizeMB, 1) + "MB"));
-      var kb = U.el("button", "primary", "导出");
-      kb.title = "把这个会话导出成文件（演示环境直接下载 JSON）";
-      kb.style.padding = "0 6px";
-      kb.onclick = function (ev) { ev.stopPropagation(); mock.saveSession(x.name); };
-      row.appendChild(kb);
-      var db = U.el("button", "ghost", "删除");
-      db.title = "从列表里删除这个录制会话";
-      db.style.padding = "0 6px";
-      db.onclick = function (ev) { ev.stopPropagation(); mock.removeSession(x.name); UI.renderSidebar(); };
-      row.appendChild(db);
+    (mock.rec.sessions || []).slice(0, 8).forEach(function (x) {
+      var row = U.el("div", isRealRec ? "rec-session" : "mitem online");
+      if (isRealRec) {
+        var line1 = U.el("div", "rec-session-line");
+        var nameEl = U.el("span", "nm", x.name);
+        nameEl.title = x.name;
+        line1.appendChild(nameEl);
+        var kb = U.el("button", x.keep ? "warn" : "primary", x.keep ? "取消" : "保留");
+        kb.title = x.keep ? "取消保留：配额清理时可以删" : "保留：配额清理不会删这个会话";
+        kb.onclick = function (ev) { ev.stopPropagation(); mock.setKeep(x.name, !x.keep); };
+        line1.appendChild(kb);
+        var db = U.el("button", "ghost", "路径");
+        db.title = "复制 Jetson 上的会话目录";
+        db.onclick = function (ev) {
+          ev.stopPropagation();
+          var p = "~/imu_data/" + x.name;
+          if (navigator.clipboard) navigator.clipboard.writeText(p).catch(function () {});
+          log.info("真机会话路径：" + p);
+        };
+        line1.appendChild(db);
+        var metaEl = U.el("div", "rec-session-meta", U.fmt(x.sizeMB, 1) + " MB · " + (x.state === "recording" ? "录制中" : (x.state || "已关闭")) + (x.keep ? " · 锁定" : ""));
+        row.appendChild(line1); row.appendChild(metaEl);
+      } else {
+        row.appendChild(U.el("span", "nm", x.name));
+        row.appendChild(U.el("span", "meta", U.fmt(x.dur, 1) + "s / " + U.fmt(x.sizeMB, 1) + "MB"));
+        var kb0 = U.el("button", "primary", "导出");
+        kb0.title = "把这个会话导出成文件（演示环境直接下载 JSON）";
+        kb0.style.padding = "0 6px";
+        kb0.onclick = function (ev) { ev.stopPropagation(); mock.saveSession(x.name); };
+        row.appendChild(kb0);
+        var db0 = U.el("button", "ghost", "删除");
+        db0.title = "从列表里删除这个录制会话";
+        db0.style.padding = "0 6px";
+        db0.onclick = function (ev) { ev.stopPropagation(); mock.removeSession(x.name); UI.renderSidebar(); };
+        row.appendChild(db0);
+      }
       sesWrap.appendChild(row);
     });
 
-    host.appendChild(section("录制", chans.length + " 通道", [
+    host.appendChild(section("录制", isRealRec ? "真机" : (chans.length + " 通道"), [
       hint("一行 = 一台设备的一个参数。要同一台设备录位置和电流，就加两行。"),
-      hint("停止后这一行出现『导出』：点它把这段录制写成文件（演示环境直接下载 JSON）。"),
+      hint(isRealRec
+        ? "真机录制由 imu_daemon 写 Jetson ~/imu_data/<时间>_<tag>/；开始/停止/保留走 0x09 控制，不经过运动链。导出请用 imu_core.exporter。"
+        : "停止后这一行出现『导出』：点它把这段录制写成文件（演示环境直接下载 JSON）。"),
       rowsWrap, addRow, sumBox, rbr, rst, sesWrap
     ], true));
 
@@ -1805,11 +1833,14 @@
     refreshDataAge();
     window.addEventListener("resize", function () { UI.chart.resize(); });
     bus.on("real-link", updateTopMode);
+    bus.on("rec-changed", function () {
+      if (UI.renderSidebar) UI.renderSidebar();
+    });
     bus.on("ui-tick", function () {
       UI.chart.push(); UI.chart.draw();
       updateTopRates();
       var rs = document.getElementById("rec_state");
-      if (rs) rs.textContent = mock.rec.active ? ("录制中：" + mock.rec.tag + " · " + U.fmt((Date.now() - mock.rec.startedAt) / 1000, 1) + " s") : ("会话 " + mock.rec.sessions.length + " 个");
+      if (rs) rs.textContent = mock.rec.active ? ("录制中：" + mock.rec.tag + " · " + U.fmt((Date.now() - mock.rec.startedAt) / 1000, 1) + " s") : ((mock.rec.real ? "真机" : "") + "会话 " + mock.rec.sessions.length + " 个");
       if (UI.tab === "状态" || UI.tab === "标定") UI.updateLive();
     });
     bus.on("motors-changed", function () {

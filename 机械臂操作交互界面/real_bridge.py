@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 FRAME_TELEMETRY = 0x06
 FRAME_JOINT_CMD = 0x07
 FRAME_CMD_ACK = 0x08
+FRAME_RECORD_CMD = 0x09
 FRAME_CMD_REQ = 0x01
 CMD_TELEMETRY = 0x0A20
 MAX_FRAME = 4096
@@ -83,6 +84,7 @@ class Hub:
         self.link_up = False
         self.motors: dict[int, dict] = {}
         self.imus: dict[str, dict] = {}
+        self.record: dict = {}
         self.status: dict | None = None
         self.last_rx_t: float = 0.0
         self.rx_count = 0
@@ -171,6 +173,9 @@ class Hub:
                     self.imus[str(obj.get("role") or "")] = obj
             elif kind == "status":
                 self.status = obj
+            elif kind == "record":
+                with self._lock:
+                    self.record = obj
             self._broadcast(obj)
 
     def _cmd_reader(self, sock: socket.socket) -> None:
@@ -253,6 +258,28 @@ class Hub:
                 raise OSError(f"网关命令连接发送失败: {exc}") from exc
             return {"ok": True, "seq": seq, "motor_id": obj.get("motor_id"), "sent": True}
 
+    def send_record_cmd(self, obj: dict) -> dict:
+        """发 IMU 录制控制(0x09 JSON)；只写文件，不经过 controller/运动链。
+
+        走同一条常驻命令连接，写入即返回；真实结果由网关每秒回推的 type="record" 事件更新。
+        """
+        if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
+            raise PermissionError("遥测链路超时，拒绝录制控制")
+        with self._cmd_lock:
+            self._cmd_connect()
+            payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            body = bytes([FRAME_RECORD_CMD]) + payload
+            sock = self._cmd_sock
+            if sock is None:
+                raise OSError("网关命令连接不可用")
+            try:
+                sock.sendall(struct.pack(">H", len(body)) + body)
+            except OSError as exc:
+                with self._cmd_state_lock:
+                    self._cmd_sock = None
+                raise OSError(f"录制控制发送失败: {exc}") from exc
+            return {"ok": True, "sent": True, "op": obj.get("op")}
+
     def snapshot_events(self) -> list[dict]:
         with self._lock:
             motors = list(self.motors.values())
@@ -264,6 +291,8 @@ class Hub:
         evs.extend(imus)
         if status:
             evs.append(status)
+        if self.record:
+            evs.append(self.record)
         return evs
 
 
@@ -293,6 +322,7 @@ class Handler(BaseHTTPRequestHandler):
                 "link_up": self.hub.link_up,
                 "motors": len(self.hub.motors),
                 "allow_commands": self.hub.allow_commands,
+                "record": self.hub.record,
                 "rx": self.hub.rx_count,
                 "last_rx_age_s": (round(time.time() - self.hub.last_rx_t, 3)
                                   if self.hub.last_rx_t else None),
@@ -313,7 +343,33 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path.split("?")[0] != "/cmd":
+        path = self.path.split("?")[0]
+        if path == "/record":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                op = str(obj.get("op") or "")
+                if op not in ("start", "stop", "sessions", "keep", "status"):
+                    raise ValueError("op 必须是 start/stop/sessions/keep/status")
+                res = self.hub.send_record_cmd(obj)
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200
+            except PermissionError as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 403
+            except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path != "/cmd":
             self.send_response(404)
             self._cors()
             self.send_header("Content-Length", "0")

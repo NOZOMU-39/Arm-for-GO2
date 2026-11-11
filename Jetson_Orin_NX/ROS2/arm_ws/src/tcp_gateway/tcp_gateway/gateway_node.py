@@ -13,6 +13,7 @@ QoS 与 can_bridge/arm_controller 一致(KEEP_LAST reliable)。
 """
 import json
 import math
+import os
 import socket
 import threading
 import time
@@ -28,8 +29,8 @@ from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState
 
 from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RTC,
                      CMD_SET_CAN_RATE, CMD_TELEMETRY, FRAME_CAN_PUSH, FRAME_CAN_SEND,
-                     FRAME_CMD_ACK, FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_JOINT_CMD, FRAME_TELEMETRY,
-                     decode_can_send, decode_frame, decode_joint_cmd, encode_batch_push,
+                     FRAME_CMD_ACK, FRAME_CMD_RESP, FRAME_CMD_REQ, FRAME_JOINT_CMD, FRAME_RECORD_CMD,
+                     FRAME_TELEMETRY, decode_can_send, decode_frame, decode_joint_cmd, encode_batch_push,
                      encode_frame, encode_single_push, encode_telemetry,
                      quat_to_euler_deg)
 
@@ -110,6 +111,16 @@ class GatewayNode(Node):
                 self.create_subscription(String, topic, lambda msg, r=role: self._on_imu_status(r, msg), Q())
             self.create_timer(1.0 / self._imu_rate, self._flush_imu)
             self.get_logger().info(f"IMU 遥测: {self._imu_rate:.0f} Hz 抽帧（设备仍 1 kHz 采集）")
+        # ---- IMU 录制控制(0x09, 只写文件, 不碰运动链) ----
+        # 直接和 imu_daemon 的 Unix socket 说话；imu_ctl 不在 PATH，也不希望启子进程。
+        self.declare_parameter("imu_ctl_socket", "~/.local/share/imu/ctl.sock")
+        self._imu_ctl_socket = os.path.expanduser(str(self.get_parameter("imu_ctl_socket").value))
+        self._record_lock = threading.Lock()
+        self._record_sessions: list[dict] = []
+        self._record_last: dict = {}
+        self._record_last_error = ""
+        self._record_last_sessions = 0.0
+        self._record_thread = threading.Thread(target=self._record_loop, daemon=True)
         self._rx_frames: list[tuple[int, bool, int, bytes]] = []
         self._rx_lock = threading.Lock()
         self._tcp_clients: set[socket.socket] = set()
@@ -129,6 +140,7 @@ class GatewayNode(Node):
         self._server.listen(4)
         self._server.settimeout(1.0)
         threading.Thread(target=self._accept_loop, daemon=True).start()
+        self._record_thread.start()
         self.get_logger().info(f"TCP 监听 0.0.0.0:{port} (ESP32 v2.1.3 协议兼容, 界面连 Jetson IP 即可)")
         self.create_timer(0.05, self._flush_rx)     # 20Hz 批帧推送窗
 
@@ -257,6 +269,114 @@ class GatewayNode(Node):
         for obj in self._imu_objects():
             self._broadcast_telemetry(obj)
 
+    # ---------------- IMU 录制控制(0x09) ----------------
+    def _imu_ctl(self, cmd: str, timeout: float = 1.0, **kwargs) -> dict:
+        """直接和 imu_daemon 的 ctl.sock 说话。失败返回 {ok:false,error}，绝不抛到客户端线程。"""
+        req = {"cmd": cmd}
+        req.update(kwargs)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect(self._imu_ctl_socket)
+            s.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
+            buf = b""
+            while not buf.endswith(b"\n"):
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                if len(buf) > 2 * 1024 * 1024:
+                    raise ValueError("ctl 应答过大")
+            if not buf.endswith(b"\n"):
+                raise ValueError("ctl 应答未以换行结束")
+            resp = json.loads(buf.decode("utf-8"))
+            return resp if isinstance(resp, dict) else {"ok": False, "error": "ctl 应答不是对象"}
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return {"ok": False, "error": f"imu_daemon 控制口不可用: {exc}"}
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    def _refresh_record(self, force_sessions: bool = False) -> None:
+        if not self._record_lock.acquire(blocking=False):
+            return
+        try:
+            st = self._imu_ctl("status", timeout=0.6)
+            now = time.monotonic()
+            if not st.get("ok"):
+                err = str(st.get("error") or "未连接")
+                if err != self._record_last_error:
+                    self._record_last_error = err
+                    self.get_logger().warn("IMU 录制状态不可用: " + err)
+                obj = {"type": "record", "ok": False, "error": err,
+                       "recording": False, "tag": "", "dir": "",
+                       "usage_bytes": 0, "quota_gb": 0,
+                       "sessions": self._record_sessions}
+            else:
+                self._record_last_error = ""
+                rec = st.get("record") or {}
+                if force_sessions or not self._record_sessions or (now - self._record_last_sessions) > 5.0:
+                    ss = self._imu_ctl("sessions", timeout=1.0)
+                    if ss.get("ok"):
+                        self._record_sessions = list(ss.get("sessions") or [])
+                        self._record_last_sessions = now
+                obj = {
+                    "type": "record", "ok": True,
+                    "recording": bool(st.get("recording")),
+                    "tag": str(rec.get("tag") or ""),
+                    "dir": str(rec.get("dir") or ""),
+                    "started_utc": str(rec.get("started_utc") or ""),
+                    "usage_bytes": int(st.get("usage_bytes") or 0),
+                    "quota_gb": float(st.get("quota_gb") or 0),
+                    "sessions": list(self._record_sessions),
+                }
+            self._record_last = obj
+            self._broadcast_telemetry(obj)
+        finally:
+            self._record_lock.release()
+
+    def _record_loop(self) -> None:
+        # 先给缓存一个值，再每秒刷新；daemon 没起时也只是 record.ok=false，不影响电机遥测。
+        while not self._stop.is_set():
+            try:
+                self._refresh_record()
+            except Exception as exc:  # noqa: BLE001 控制面异常不能拖垮网关
+                self.get_logger().warn(f"录制状态刷新异常: {exc}")
+            self._stop.wait(1.0)
+
+    def _record_ack(self, conn: socket.socket, resp: dict) -> None:
+        body = json.dumps(resp, ensure_ascii=False, separators=(",", ":")).encode()
+        try:
+            self._send(conn, encode_frame(FRAME_CMD_ACK, body))
+        except OSError:
+            pass
+
+    def _handle_record(self, conn: socket.socket, payload: bytes) -> None:
+        try:
+            req = json.loads(payload.decode("utf-8"))
+            if not isinstance(req, dict):
+                raise ValueError("载荷必须是 JSON 对象")
+            op = str(req.get("op") or "").strip()
+            if op == "start":
+                resp = self._imu_ctl("record.start", timeout=3.0, tag=str(req.get("tag") or ""))
+            elif op == "stop":
+                resp = self._imu_ctl("record.stop", timeout=3.0)
+            elif op == "sessions":
+                resp = self._imu_ctl("sessions", timeout=2.0)
+            elif op == "keep":
+                resp = self._imu_ctl("keep", timeout=2.0, dir=str(req.get("dir") or ""),
+                                     keep=bool(req.get("keep", True)))
+            elif op == "status":
+                resp = self._imu_ctl("status", timeout=1.0)
+            else:
+                resp = {"ok": False, "error": "未知录制操作: " + op}
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            resp = {"ok": False, "error": "0x09 载荷非法: " + str(exc)}
+        self._record_ack(conn, resp)
+        self._refresh_record(force_sessions=True)
+
     def _send(self, conn: socket.socket, data: bytes):
         """整帧原子发送；遥测线程与命令线程不能交叉写同一 socket。"""
         with self._send_lock:
@@ -369,6 +489,8 @@ class GatewayNode(Node):
                     self._joint_ack(conn, True, "", msg.motor_id, msg.seq)
                     self.get_logger().info(
                         f"JointCmd #{msg.motor_id} kind={msg.kind} deg={msg.deg:.2f} spd={msg.spd_dps:.1f}")
+                elif ftype == FRAME_RECORD_CMD:
+                    self._handle_record(conn, payload)
                 elif ftype == FRAME_CMD_REQ:
                     self._handle_cmd(conn, payload)
                 else:
@@ -428,6 +550,8 @@ class GatewayNode(Node):
                     "err": int(m.error)}))
             for obj in self._imu_objects():
                 self._send(conn, encode_telemetry(obj))
+            if self._record_last:
+                self._send(conn, encode_telemetry(self._record_last))
             self.get_logger().info(f"遥测订阅已建立: {conn.getpeername()[0]}")
         else:
             self.get_logger().warn(f"未知命令 0x{cmd:04X}")
