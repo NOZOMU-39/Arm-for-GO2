@@ -927,6 +927,14 @@ window.APP = window.APP || {};
       REAL.link = false;
       REAL.lastTelemetryMs = 0;
       REAL.bridge = realUrl();
+      /* 默认按失能态进入真机：0x80 后界面的 Motor.disabled 不跨刷新保存，
+         重开页面时不能假装电机还带力；必须由用户点顶部「使能」再运动。 */
+      mock.motors.forEach(function (m) {
+        m.disabled = true;
+        m.alarm = "";
+        if (APP.limit) APP.limit.clear(m.id);
+      });
+      log.warn("真机连接：四台按「已失能」处理，运动前请先点顶部「使能」");
       /* 真机模式: 第一条 IMU 真数据到达前，界面显示“—”，不把上一轮模拟值当实时值 */
       (mock.imus || []).forEach(function (im) {
         im.realSeen = false; im.lastRealMs = 0; im.realUuid = "";

@@ -7,10 +7,10 @@
 ## 1. 当前状态（2026-11-11）
 
 - **主线**：IMU 真数据已接进 demo；速率栏已按真机/虚拟拆开；键鼠点动链路已修到实测通过（#4 与 #1/#2/#3 小点动）；Jetson 手柄已实测（切换、界面日志、#4 点动）；旧界面的限位/报警停止安全链与弹窗已移植进 demo；急停/失能在界面与 Jetson 手柄本地状态之间双向联动。用户 2026-11-11 明确不再切回只读；当前为 motion-enabled 手动栈。
-- **机械臂（2026-11-11 07:4x 事故后）**：`arm_controller` 参数仍 read_only=false，但 controller 当前 **`mode=6 LOCKED`（全失联 ≥2s）**，`last_alarm=全失联 ≥2s → 整臂 LOCKED, 需 SafetyReset 复位`；`gamepad.service` 已 **stop**，`/dev/input/js0` 无节点占用。**当前不可运动**；先按 §5.6 现场确认姿态，再决定 SafetyReset/重标。
+- **机械臂（2026-11-11 08:1x 部署重启后）**：controller 已用新代码重启，`/arm/status` 为 **mode=1 normal**、`lock_reason=0`、四台在线；四台仍是 **0x80 失能**，速度/电流 0。当前角度约 #1 0.32°、#2 93.55°（error=2）、#3 -170.79°、#4 -5.68°。`gamepad.service` 仍 **stop**，`/dev/input/js0` 无节点占用。**运动前先点界面「使能」**；#1 实际姿态仍需现场核实/重标。
 - **Jetson 当前栈**：`arm-telemetry.service` 已 stop；tmux `ops:motion` 手动栈运行 `ros2 launch arm_bringup arm_bringup.launch.py telemetry:=true read_only:=false allow_joint_cmd:=true backend:=chardev schedule:=serial poll_ms:=20 gap_ms:=1.5`（不再写 `poll_order`）。`imu-daemon.service`（两路 1000 Hz 采集）、`imu-ros.service`（`/imu/<role>/data_raw` 200 Hz + status 5 Hz）、`input-map-sync.service`（8899）常驻；**`gamepad.service` 已 stop（事故后）**。节点 `/arm_controller`、`/can_bridge`、`/imu_ros_node`、`/tcp_gateway`、`/gamepad_node`。Jetson 重启后 systemd 仍会拉起只读 `arm-telemetry`；需要运动时按上面的手动栈覆盖。`can0` 不存在；旧 `arm-stack.service` 已 disable。
 - **Windows 桥**：`real_bridge.py` 当前以 `--allow-commands` 运行，127.0.0.1:8899；`/health` link_up=true、4 电机。测完是否回只读由用户决定；本会话按用户要求保持 motion-enabled。
-- **四台电机**：1 基座云台Yaw（约 0.42°）、2 大臂Pitch（约 94.01°，error=2 为上限锁存；已进入 demo 限幅报警，需反向回限幅内）、3 小臂Pitch（约 -167.99°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 21.34°，本轮平滑度探针后停在正方向安全区）。部分「无响应」还要看方向；#2 上限 94°。
+- **四台电机**：1 基座云台Yaw（约 0.32°）、2 大臂Pitch（约 93.55°，error=2 为上限锁存；超过界面 94° 上限，点使能后先反向回 92° 以下解锁）、3 小臂Pitch（约 -170.79°；该轴上电位置本来就贴近下限，软下限不作为异常判据）、4 手腕Pitch（约 -5.68°）。部分「无响应」还要看方向；#2 上限 94°。
 - **IMU**：base=24B4EB573C480701、muzzle=243173AE3CCD8701；`jetson-performance.service` 在 `nvpmodel` 之后把 governor 切 performance（否则会被拉回 schedutil）；daemon 干净窗口约 1002 fps；`~/imu_data` 用量 2093 MB / 2 GB（超配额）。
 - **最近提交**：`982f04c`（限位落盘 + 手柄点动 10 Hz + 状态回传 30 Hz）、`c0c6e0c`（文档）；此前 `f5db4ee`（上电位置核对 + 手柄松手阈值纠正）、`b7862b8`（速率栏 + 键鼠点动链路）。
 
@@ -66,7 +66,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 | IMU 面板 | 完成：真机姿态/角速度/加计/温度/质量位/UUID；掉线或 >2 s 无新样本显示「—」 |
 | 录制 | 只有界面和模拟会话；真机 IMU 录制没接进界面 |
 | 桌面启动器、正式打包、并入旧界面 | 未做 |
-| 使能（enable） | 源码已实现：界面顶部「使能」→ kind=7 → controller 0x88；失能后运动被 UI 拦截，必须先在界面使能。**尚未部署到正在运行的 controller/bridge，也未真机验证**（当前 controller LOCKED、四台 0x80 失能） |
+| 使能（enable） | 已部署并验证：界面顶部「使能」→ kind=7 → controller 0x88；失能后运动被 UI 拦截，必须先在界面使能。2026-11-11 实测四台 0x88 → 0x80 的 CAN tx/rx，0x80 后无 0x81；界面默认按失能态进入 |
 
 ## 5. IMU 实装（2026-11-11 完成）
 
@@ -93,7 +93,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **发送前拦截**：`core.js` 的 `APP.limit.block()`；所有 `moveTo`/相对移动/回默认位置先过它，角度、速度、电流任一超限则 `log.error` + 横幅，不发送。报警锁存期间按方向放行：反向回限幅内可以动，继续向外拦。
 - **运行中监控**：`APP.limit.monitor()` 在 `mock.tick()` 和真机 `_apply` 的 motor 分支各调一次；角度/速度/电流越限先发 `kind=3`（`0x81`）停止，再 `limit-alarm` 事件；角度回到限幅内 2° 才解锁，速度/电流回到限内即清。
 - **UI**：`index.html` 顶部 `#limitBanner` + `#limitModalMask`；弹窗三按钮「失能本台 / 回默认位置 / 关闭」；顶栏 `#alarmBadge` 显示「限位告警 N」；日志区同步错误。**报警横幅可点击收起（只消音，不解除锁存）；`limit-clear` 归零时同时关闭弹窗。**`回默认位置` 按 ID 从高到低、间隔 0.5 s，恢复动作绕过 limitBlock（`LIMIT.bypass`），未设默认位置的台发停止保持。
-- **当前真机启动即报警**：#2 大臂在 94.01°，上限 94°，UI 真机模式第一条遥测就会触发限幅报警并自动 `0x81`；这是旧版逻辑，反向回 92° 以下后自动解锁。
+- **当前真机点使能后即报警**：#2 大臂在 93.55°，上限 94°，界面在失能态先跳过监控；一点「使能」，第一条遥测就会触发限幅报警并自动 `0x81`；这是旧版逻辑，反向回 92° 以下后自动解锁。
 - **点动**：`jogStart` 先过 `blockJog`，`jogTick` 每 50–100 ms 检查 `jogStopReason`，到限位/锁存直接停并重发 stop-hold；点动速度受 `limMaxSpd` 限制。
 
 ## 5.3 手柄通信与安全状态联动（2026-11-11）
@@ -114,7 +114,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 - **必须区分**：失能 = 掉力，不是抱闸；#3 小臂和 #1 基座在负载下会掉/被反驱。急停/失能后应有人扶住或先到低势能位；不要把“失能”当“停止保持”。
 - **失能后的 UI 闸门（2026-11-11）**：`core.js` 的 `Motor.disabled` 在 0x80 后置 true；`moveTo/jogStart/jogTick/limit.block/limit.monitor` 全部跳过或拦截，防止限幅监控事后补 0x81；顶部「使能」发 kind=7（0x88）后清除。手柄本地失能也通过 `disable_all` 事件把 UI 各台标为 disabled。
 - **已修**：`input.js` 捕获改为“先取基线，只接受从基线发生的按键/轴变化，取变化最大的轴”，并拒绝把 jog 绑到 LT/RT（轴 4/5）；`ensureMap` 检测到扳机或同轴同向映射会恢复手柄默认；`bind` 拒绝同轴同向。`inputui.js` 的加速倍率改完立即 `syncSchedule()`，不再等刷新。`core.js` 的 `setEstop`/`disable` 先 `jogStop`，`jogTick` 在急停中直接停，避免 0x81/0x80 后定时器继续发 kind=6；`disable` 还在 `jogStop` 后立即 `JOG.stopToken++`，取消它排的 1 s 内 5 次 0x81 重发，确保 0x80 是最后一条。`gamepad_node.py` 失能时清 jog/stop 队列并 `jog_locked=True`，必须等摇杆回中才允许再点动；映射加载时校验扳机/同轴同向，不安全直接禁点动。
-- **当前状态（2026-11-11 08:0x，用户要求失能后）**：`gamepad.service` 已 **stop**；controller `mode=6 LOCKED`（全失联 ≥2s），`lock_reason=1`。**四台 kind=4（0x80）已发**，CAN `/arm/can/tx` 看到 321/322/323/324 的 `[128,0,...]`，`/arm/can/rx` 看到 321/578/579/580 回显；**0x80 后没有 0x81**。当前 #1≈0.08°、#2≈93.51°、#3≈-170.42°、#4≈-6.62°，速度 0、电流 0。**未调用 SafetyReset，未重启 gamepad**；等用户现场确认。
+- **当前状态（2026-11-11 08:1x 部署重启后）**：`gamepad.service` 仍 **stop**；controller 重启后 `mode=1 normal`、`lock_reason=0`（LOCKED 被这次重启清掉，不是 SafetyReset）。四台仍 0x80 失能，CAN 回显确认过；**0x80 后没有 0x81**。当前 #1≈0.32°、#2≈93.55°、#3≈-170.79°、#4≈-5.68°，速度 0、电流 0。已实测 kind=7 使能四台 `0x88`、再 kind=4 `0x80`、全程无 `0x81`。**未重启 gamepad**；#1 现场确认前不要使能运动。
 - **恢复顺序**：现场确认/扶住臂 → 检查 #1 是否真的偏 60°（桥/界面可能显示旧帧，以 `/arm/motor_states` 为准）→ 需要复位时 `ros2 service call /arm/safety_reset arm_interfaces/srv/SafetyReset "{}"` → 确认点动映射为左摇杆、扳机未绑 jog → 再 `systemctl start gamepad`。不要在未确认姿态时直接复位/使能。
 
 ## 5.5 手柄↔电机变化诊断日志（2026-11-11）
@@ -133,7 +133,7 @@ IMU： imu_daemon（Jetson，独占串口，1 kHz）
 
 ## 6. 安全与操作纪律
 
-- 机械臂当前 controller **mode=6 LOCKED**（全失联 ≥2s），不可运动；`read_only=false`/`allow_joint_cmd=true`/bridge `--allow-commands` 只是允许路径，LOCKED 会拒绝运动。先按 §5.6 现场确认姿态，再决定 SafetyReset/重标。
+- 机械臂当前 controller **mode=1 normal**，但四台仍 **0x80 失能**；`read_only=false`/`allow_joint_cmd=true`/bridge `--allow-commands` 只是允许路径，运动前必须先在界面「使能」。先按 §5.6 现场确认姿态，再决定 #1 重标/复位。
 - 重启 Jetson 后 systemd 只读 `arm-telemetry` 会先起来；需要运动时先 `systemctl stop arm-telemetry`，再在 tmux `ops` 起手动 motion 栈，并给 bridge 加 `--allow-commands`。不要把手动 motion 栈和 `arm-telemetry` 同时留着（会抢 8888 和 `/dev/pcanusb32`）。
 - 不碰旧 `index.html` / `main.py`；demo 是独立试验版。
 - Jetson 操作走 tmux `ops`，base64+paste；命令里不能出现 `#`；不要用 heredoc 配 `sudo -S`。

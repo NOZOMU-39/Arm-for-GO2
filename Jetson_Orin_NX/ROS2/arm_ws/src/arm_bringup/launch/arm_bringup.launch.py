@@ -32,6 +32,15 @@ def _stack(context):
     allow_joint = LaunchConfiguration("allow_joint_cmd").perform(context)
     backend = LaunchConfiguration("backend").perform(context)
     chardev = LaunchConfiguration("chardev_dev").perform(context)
+    # 空 poll_order 不能作为 ROS 参数传：rclpy 会报 "Couldn't parse parameter override rule"
+    # 并让 controller 直接退出（2026-11-11 实测）。空值 = 不传，交给 controller 用档案顺序。
+    ctrl_args = ["controller_node", "--ros-args",
+                 "-p", f"poll_interval_ms:={poll_ms}",
+                 "-p", f"frame_gap_min_ms:={gap_ms}",
+                 "-p", f"schedule:={schedule}",
+                 "-p", f"same_motor_gap_ms:={same_gap}"]
+    if poll_order.strip():
+        ctrl_args += ["-p", f"poll_order:={poll_order}"]
     actions = [ExecuteProcess(cmd=["can_bridge", "--ros-args",
                                    "-p", f"backend:={backend}",
                                    "-p", f"chardev_dev:={chardev}"],
@@ -41,12 +50,7 @@ def _stack(context):
             LogInfo(msg="遥测模式: can_bridge + arm_controller + tcp_gateway"
                      + ("(只读, 丢弃一切 CAN 发送)" if read_only == "true"
                         else "(语义控制已开, controller 负责限幅/安全链)")),
-            ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", f"read_only:={read_only}",
-                               "-p", f"poll_interval_ms:={poll_ms}",
-                               "-p", f"frame_gap_min_ms:={gap_ms}",
-                               "-p", f"schedule:={schedule}",
-                               "-p", f"same_motor_gap_ms:={same_gap}",
-                               "-p", f"poll_order:={poll_order}"],
+            ExecuteProcess(cmd=[*ctrl_args, "-p", f"read_only:={read_only}"],
                            name="arm_controller", output="screen"),
             ExecuteProcess(cmd=["tcp_gateway", "--ros-args", "-p", "allow_can_send:=false",
                                "-p", f"allow_joint_cmd:={allow_joint}"],
@@ -55,12 +59,7 @@ def _stack(context):
     elif ctrl:
         actions += [
             LogInfo(msg="自主任模式: can_bridge + arm_controller —— Windows 界面请勿连接(单主)"),
-            ExecuteProcess(cmd=["controller_node", "--ros-args", "-p", f"poll_interval_ms:={poll_ms}",
-                                           "-p", f"frame_gap_min_ms:={gap_ms}",
-                                           "-p", f"schedule:={schedule}",
-                                           "-p", f"same_motor_gap_ms:={same_gap}",
-                               "-p", f"poll_order:={poll_order}"],
-                           name="arm_controller", output="screen"),
+            ExecuteProcess(cmd=ctrl_args, name="arm_controller", output="screen"),
         ]
     else:
         actions += [
