@@ -200,6 +200,11 @@ class GamepadNode(Node):
         self.create_subscription(String, "/arm/cmd_result", self._on_cmd_result, qos)
         self.create_timer(0.02, self._tick)
         self._read_ctl(force=True)
+        # 手柄每次连上都要求解锁：断开或服务重启后，哪怕上次是「已解锁」，
+        # 也重新锁存（安全语义：没有手柄在手时不留可控状态）。_set_estop 只发
+        # stop-hold（保持力矩），不失能、不掉力。
+        if self.js.fd is not None:
+            self._set_estop(True, source="手柄连接")
         self._start_watch()
         print("[ok] gamepad_node 已启动：topic=/arm/remote_cmd，映射=%s" % STORE, flush=True)
 
@@ -725,6 +730,8 @@ class GamepadNode(Node):
             self._read_ctl()
         if self.js.fd is None:
             # 拔掉时先停掉当前速度，再尝试重新打开；controller 另有 350ms 看门狗兜底。
+            # 断开即锁存：重新连上时必须再按一次解锁（用户 2026-11-12 要求）。
+            self._set_estop(True, source="手柄断开")
             self._announced = False     # 重新插上后再给一次连接提示
             if self.jog_dir and self.jog_id is not None:
                 self._publish(self.jog_id, 3)
@@ -737,6 +744,7 @@ class GamepadNode(Node):
             self.js.open()
             if self.js.fd is None:
                 return
+            self._set_estop(True, source="手柄连接")
         if not self._announced and self.motor_ids:
             self._announce()
         evs = self.js.read(0.0)

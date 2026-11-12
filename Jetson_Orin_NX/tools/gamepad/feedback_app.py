@@ -183,6 +183,7 @@ class Feedback:
         self._reload_pending = False
         self._io_id = None
         self._devwatch = None
+        self._show_timer = None
         self._dev_present = os.path.exists(DEV)
         self._watch_map()
         self._watch_device()
@@ -318,13 +319,26 @@ class Feedback:
         print("[dev] %s js0" % action, flush=True)
         if action == "add":
             self._dev_present = True
-            self._attach_js()
+            # 起停/插拔瞬间 udev 会连着发事件，节点也可能晚几十毫秒才可用；
+            # 延迟 250 ms 再显示，期间若来了 remove 就取消，避免窗口闪一下又关。
+            if self._show_timer is not None:
+                GLib.source_remove(self._show_timer)
+            self._show_timer = GLib.timeout_add(250, self._delayed_attach)
         else:
             self._dev_present = False
+            if self._show_timer is not None:
+                GLib.source_remove(self._show_timer)
+                self._show_timer = None
             self._detach_js()
         return False
 
+    def _delayed_attach(self):
+        self._show_timer = None
+        self._attach_js()
+        return False
+
     def _detach_js(self):
+        print("[dev] hide %s" % time.strftime("%H:%M:%S"), flush=True)
         self.joy.close()
         if self._io_id is not None:
             GLib.source_remove(self._io_id)
@@ -364,6 +378,7 @@ class Feedback:
             self._io_id = GLib.io_add_watch(
                 self.joy.fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self._on_js)
         if not self.win.get_visible():
+            print("[dev] show %s" % time.strftime("%H:%M:%S"), flush=True)
             self.refresh_ctl(force=True)
             self.fit_workarea()
             self.win.show_all()
@@ -377,6 +392,7 @@ class Feedback:
                 GLib.source_remove(self._io_id)
                 self._io_id = None
             if self.win.get_visible():
+                print("[dev] hide %s (read HUP)" % time.strftime("%H:%M:%S"), flush=True)
                 self.win.hide()
             return False
         if evs:
