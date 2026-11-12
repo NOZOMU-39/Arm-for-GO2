@@ -28,7 +28,11 @@ class DisableTracker:
     tick() 返回动作列表: ("retry", mid, tries, seq) / ("fail", mid, tries, seq)。
     """
 
-    def __init__(self, interval: float = 0.12, max_tries: int = 3):
+    # 2026-11-12 真机: #3 小臂的驱动会静默丢弃命令帧(位置帧已证 28%)，失能帧
+    # 同样会被丢——实测一次双击失能里连续 4 帧 0x80(约 550 ms)都没回显，3 s 后
+    # 再发一帧立刻回显；同一台 15 次探测里首帧约 1/3 不回显、1~2 次重发就能恢复。
+    # 实测里还见到回显拖到 1.3 s 才来，因此确认窗口从 0.48 s 放宽到 2.0 s(9 帧)，\n    # 仍无回显才是真问题。
+    def __init__(self, interval: float = 0.25, max_tries: int = 8):
         self.interval = float(interval)
         self.max_tries = int(max_tries)
         self._pending = {}
