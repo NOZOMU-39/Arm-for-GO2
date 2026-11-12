@@ -1512,6 +1512,17 @@ window.APP = window.APP || {};
         if (st && typeof st.estop === "boolean" && st.estop !== mock.estop) {
           mock.setEstop(st.estop, { fromGamepad: true });
         }
+        /* 刷新/重连时 Jetson 的确认门可能正开着：界面必须知道要拦运动、要提示确认，
+           否则刷新一下就把门「忘掉」，用户以为可以直接动。 */
+        if (st && st.restGate === true && !REAL.restGate) {
+          REAL.restGate = true;
+          bus.emit("rest-gate", { lost: [], all: true, status: REAL.status, source: "ctl" });
+        } else if (st && st.restGate === false && REAL.restGate) {
+          /* 反方向也要同步：Jetson 那边门已经关了（可能在屏幕/手柄上确认过、或服务重启恢复），
+             界面不能继续拿旧的门拦运动。 */
+          REAL.restGate = false;
+          bus.emit("rest-gate-cleared", { text: "", passive: true });
+        }
       }).catch(function () { /* 服务未开时静默；不要干扰真机遥测 */ });
     },
     gamepadCtl: function (obj) {
@@ -1527,10 +1538,16 @@ window.APP = window.APP || {};
       var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 1500) : null;
       var opts = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj) };
       if (ctrl) opts.signal = ctrl.signal;
-      fetch(url, opts).then(function (r) { return r.json(); }).then(function (j) {
-        if (!j || !j.ok) log.warn("手柄控制同步失败：" + ((j && j.error) || "未知原因"));
+      return fetch(url, opts).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j || !j.ok) {
+          var err = (j && j.error) || "未知原因";
+          log.warn("手柄控制同步失败：" + err);
+          return { ok: false, error: err };
+        }
+        return { ok: true, state: j.state };
       }).catch(function (e) {
         log.warn("手柄控制同步失败：" + e.message + "（Jetson 8899 是否在运行？）");
+        return { ok: false, error: e.message };
       }).finally(function () { if (timer) clearTimeout(timer); });
     },
     _clearDisableWatch: function (mid, seq) {
@@ -1665,6 +1682,30 @@ window.APP = window.APP || {};
           mock.motors.forEach(function (m) { m.disabled = true; if (APP.limit) APP.limit.clear(m.id); });
           bus.emit("gamepad-disable", { source: "手柄" });
         }
+        /* 确认门状态以 Jetson 为准：节点开/关都会广播事件，界面跟着同步。
+           这样用户在任意一路确认（屏幕按钮 / 手柄 Back+Start / 界面），两边锁定态都不分叉。 */
+        if (obj.action === "rest_gate" && !REAL.restGate) {
+          REAL.restGate = true;
+          bus.emit("rest-gate", { lost: [], all: true, status: REAL.status, source: "jetson" });
+        } else if (obj.action === "rest_gate_closed") {
+          /* 门被关掉但没有走核对（例如控制文件被外部关掉、节点恢复后同步）：
+             界面只需收门，不要冒充「核对通过」。 */
+          if (REAL.restGate) {
+            REAL.restGate = false;
+            bus.emit("rest-gate-cleared", { text: obj.text || "", passive: true });
+          }
+        } else if (obj.action === "rest_ok") {
+          REAL.restGate = false;
+          bus.emit("rest-gate-cleared", { text: obj.text || "" });
+        } else if (obj.action === "rest_check") {
+          /* 节点回的过程信息：例如「已记下确认：电机 #x 不在线，等全部上电后自动核对」。
+             门保持开着，界面继续拦运动，等 rest_ok 才解除。 */
+          bus.emit("rest-gate-status", { text: obj.text || "" });
+        } else if (obj.action === "rest_fail") {
+          /* 核对没通过：整臂仍锁定，界面必须继续拦运动，不能当成已完成。 */
+          REAL.restGate = true;
+          bus.emit("rest-gate-failed", { text: obj.text || "" });
+        }
         if (obj.motor_id != null && (obj.action === "select" || obj.action === "jog" || obj.action === "jog_stop") && APP.ui) {
           var gid = Number(obj.motor_id);
           if (APP.ui.sel !== gid) {
@@ -1713,27 +1754,29 @@ window.APP = window.APP || {};
         }
       } else if (obj.type === "status") {
         REAL.status = obj;
-        /* 掉电强制绑定：任意一台从在线变离线（且不是整臂断）都要人确认上电位置。
-           整臂全失联由下面的 bus-lost 处理，这里只抓单台/部分掉线。 */
+        /* 掉电强制确认门：只要「本来在线、现在掉线」就必须先摆到上电位置再确认。
+           单台/部分掉线（控制器还没锁）和整臂一次性掉电（power cut，online 一次归零）走同一条门；
+           整臂掉电后约 2 s 控制器才进 mode=6，所以必须在 mode 变 6 之前抓住 online→0 那一刻。
+           判据不能再读 status.alarm：控制器只保存「最近一次告警」文案，锁定解除后那段字还挂着
+           （实测 mode=1 时 alarm 仍是「全失联 ≥2s → 整臂 LOCKED」），拿它判断会变成
+           「每次连上都弹一次、真掉电反而没有状态变化而不弹」。 */
         var _on = (obj.online_ids || []).map(Number);
-        var _lost = (REAL.onlineIds || []).filter(function (id) { return _on.indexOf(id) < 0; });
+        var _prevOn = REAL.onlineIds || [];
+        var _lost = _prevOn.filter(function (id) { return _on.indexOf(id) < 0; });
+        var _mode = Number(obj.mode) || 0;
+        var _justLocked = _mode === 6 && Number(REAL.statusMode) !== 6;
         REAL.onlineIds = _on;
-        if (_lost.length && _on.length > 0 && obj.mode !== 6 && !REAL.restGate) {
+        REAL.statusMode = _mode;
+        if (((_lost.length && _mode !== 6) || _justLocked) && !REAL.restGate) {
           REAL.restGate = true;
-          bus.emit("rest-gate", { lost: _lost, status: obj });
+          bus.emit("rest-gate", {
+            lost: _lost.length ? _lost : _prevOn,
+            all: _on.length === 0,
+            status: obj
+          });
         }
         /* 控制器档位（整臂锁定等）必须让 UI 立刻知道：这里只转发，显示归 ui.js。 */
         bus.emit("lock-state", obj);
-        /* 断电/总线全失联后电机可能丢圈：记一次事件，交给界面向用户确认姿势后自动核对。
-           复位回 MANUAL 且四台重新在线后清标志，下一次断电还能再提示。 */
-        var _busLost = obj.mode === 6 || /全失联|掉线/.test(String(obj.alarm || ""));
-        if (_busLost && !REAL.busLost) {
-          REAL.busLost = true;
-          bus.emit("bus-lost", obj);
-        } else if (!_busLost && REAL.busLost && obj.mode === 1 &&
-                   (obj.online_ids || []).length === mock.motors.length) {
-          REAL.busLost = false;
-        }
       } else if (obj.type === "link") {
         REAL.link = !!obj.up;
       } else if (obj.type === "hello") {
