@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Arm 手柄反馈
+Comment=手柄连接时在工作区显示离线操作提示（只读，不参与控制）
+Exec=/usr/bin/python3 /home/nvidia/gamepad/feedback_app.py
+Terminal=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=3
