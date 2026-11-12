@@ -2249,6 +2249,10 @@
       UI.confirm("掉电强制确认（上电位置）", msg, "已摆好，确认并核对").then(function (ok) {
         UI._restGateBusy = false;
         if (!ok) { log.warn("未确认上电位置：运动指令继续被拦截"); return; }
+        if (APP.real.gamepadCtl) APP.real.gamepadCtl({ restConfirm: String(Date.now()) });
+        APP.real.clearRestGate();
+        log.ok("已确认上电位置：Jetson 本地正在核对圈数（屏幕按钮/手柄 Back+Start 同样可以确认）");
+        return;
         UI.autoRestCheck().then(function (res) {
           if (!res || !res.ok) { log.warn("核对未通过：运动指令继续被拦截，摆好后再点一次确认"); return; }
           APP.real.clearRestGate();
