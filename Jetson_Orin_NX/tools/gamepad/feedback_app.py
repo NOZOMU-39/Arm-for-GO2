@@ -365,7 +365,8 @@ class Feedback:
         cr.set_source_rgb(*LINE)
         cr.set_line_width(1.1)
         cr.stroke()
-        self.text(cr, x + w / 2, y + h * 0.74, label, h * 0.58, TEXT, True, "center")
+        self.text(cr, x + w / 2, y + h * 0.74, label, h * 0.56,
+                  TEXT if value > 0.1 else DIM, False, "center")
 
     def key_chip(self, cr, x, y, w, h, label, active):
         self.rr(cr, x, y, w, h, h * 0.32)
