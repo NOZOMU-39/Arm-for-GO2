@@ -1950,6 +1950,13 @@
   UI.syncLockBanner = function (st) {
     var el = U.$("#lockBanner"), tx = U.$("#lockBannerText");
     if (!el || !tx) return;
+    /* 掉电确认门开着时，确认框已经把「整臂被锁、先摆回上电位置再确认」说全了，
+       再挂这条红条就是同一件事说两遍（用户 2026-11-12 明确要求去掉）。确认框收起后
+       若整臂仍锁定，下一帧 lock-state 会把红条重新显示出来，不会丢提示。 */
+    if (UI._gateDialogOpen) {
+      el.classList.add("hidden");
+      return;
+    }
     var mode = st ? Number(st.mode) : 1;
     if (mode !== 6) {
       el.classList.add("hidden");
@@ -2038,8 +2045,11 @@
         mask.classList.add("hidden");
         ok.onclick = null; cancel.onclick = null; mask.onclick = null;
         document.removeEventListener("keydown", onKey);
+        UI._confirmClose = null;
         resolve(!!v);
       }
+      /* 另一路确认成功时要能把框收起来（见 UI.confirmClose），所以把 close 挂到 UI 上。 */
+      UI._confirmClose = close;
       function onKey(ev) {
         if (ev.key === "Escape") close(false);
         else if (ev.key === "Enter") close(true);
@@ -2051,6 +2061,9 @@
       setTimeout(function () { cancel.focus(); }, 0);
     });
   };
+
+  /* 程序化收起确认框（Jetson 屏幕/手柄已确认时用），等同用户按取消；状态由事件总线同步。 */
+  UI.confirmClose = function () { if (UI._confirmClose) UI._confirmClose(false); };
 
   UI.flashStopDisable = function (source) {
     var b = U.$("#btnStopDisable");
@@ -2148,30 +2161,11 @@
     });
   };
 
-  /* ---------- 断电丢圈：连上以后先问姿势，再自动修正整数圈 ---------- */
-  UI._restPromptBusy = false;
-
-  UI.onBusLost = function (st) {
-    if (UI._restPromptBusy) return;
-    if (!APP.real || !APP.real.active) return;
-    UI._restPromptBusy = true;
-    var why = (st && st.alarm) ? String(st.alarm) : "整臂锁定（总线断开过）";
-    var msg = "检测到整臂曾经断电或总线断开：" + why + "\n\n" +
-      "断电后电机可能自由下落而丢圈（界面显示的角度会与真实姿态差整数圈）。\n" +
-      "请先把整臂摆到上电参考位——就是上次「记录上电位置」时的那个姿态，各轴对好——\n" +
-      "再点下面的「已摆好，自动核对」。\n\n" +
-      "核对只改控制器里的显示偏移：不改限位、不写电机、不发任何运动。";
-    setTimeout(function () {
-      UI.confirm("上电位置核对（断电丢圈）", msg, "已摆好，自动核对").then(function (ok) {
-        UI._restPromptBusy = false;
-        if (!ok) {
-          log.warn("已跳过上电位置核对；需要时可到「安全」页点「核对上电位置」手动处理");
-          return;
-        }
-        UI.autoRestCheck();
-      });
-    }, 300);
-  };
+  /* ---------- 断电丢圈 ----------
+     2026-11-12 起「断电丢圈」和「掉电强制确认」合并成一条门（见下面的 UI.onRestGate）：
+     确认统一写 ctl 的 restConfirm → Jetson 本地 GetRegistry → rest_check → SetRegistry → /safety_reset。
+     浏览器不再自己写 E4，避免两个写者同时改档案；原来的 onBusLost 弹框路径已删除。
+     UI.autoRestCheck 仍保留：安全页「核对上电位置」按钮，以及 Jetson 没在跑时由界面兜底。 */
 
   /* 用户已确认「整臂在上电参考位」，所以这里不再用近默认位置防呆：
      物理姿态由人确认，数值上「差一整圈」就该按丢圈处理。 */
@@ -2232,30 +2226,103 @@
     });
   };
 
-  /* ---------- 掉电强制绑定：单台/部分电机异常掉线 ---------- */
+  /* ---------- 掉电强制确认门（单台/部分掉线 与 整臂掉电共用同一条） ---------- */
   UI._restGateBusy = false;
+  UI._remoteGateConfirm = false;
 
   UI.onRestGate = function (d) {
     if (UI._restGateBusy) return;
     if (!APP.real || !APP.real.active) return;
     UI._restGateBusy = true;
+    UI._remoteGateConfirm = false;
     var lost = (d && d.lost) || [];
-    var msg = "检测到电机异常掉线：" + lost.map(function (i) { return "#" + i; }).join("、") + "\n\n" +
+    var who = ((d && d.all) || !lost.length)
+      ? "整臂掉电（电机全部失联）"
+      : "电机异常掉线：" + lost.map(function (i) { return "#" + i; }).join("、");
+    var msg = "检测到" + who + "\n\n" +
       "掉电后电机会自由下落，可能已经丢圈（界面显示的角度会与真实姿态差整数圈）。\n" +
       "请先把整臂摆到上电位置——就是上次「记录上电位置」时的姿态，各轴对好——\n" +
       "再点下面的「已摆好，确认并核对」。\n\n" +
-      "确认前所有运动指令都会被拦下；核对只改控制器里的显示偏移，不改限位、不写电机、不发运动。";
+      "确认会让 Jetson 本地核对圈数；核对通过后整臂仍然保持锁定，需要你再点一次「解除锁定」才能操作。\n" +
+      "确认前所有运动指令都会被拦下。\n" +
+      "屏幕上的按钮、手柄 Back+Start 按住两秒，效果完全一样。";
     setTimeout(function () {
-      UI.confirm("掉电强制确认（上电位置）", msg, "已摆好，确认并核对").then(function (ok) {
+      UI._gateDialogOpen = true;
+      UI.confirm("上电位置确认（掉电强制）", msg, "已摆好，确认并核对").then(function (ok) {
+        UI._gateDialogOpen = false;
         UI._restGateBusy = false;
-        if (!ok) { log.warn("未确认上电位置：运动指令继续被拦截"); return; }
-        if (APP.real.gamepadCtl) APP.real.gamepadCtl({ restConfirm: String(Date.now()) });
-        APP.real.clearRestGate();
-        log.ok("已确认上电位置：Jetson 本地正在核对圈数（屏幕按钮/手柄 Back+Start 同样可以确认）");
-        return;
+        if (!ok) {
+          if (UI._remoteGateConfirm) {
+            UI._remoteGateConfirm = false;
+            log.ok("另一路（屏幕按钮/手柄）已确认上电位置，界面同步解除拦截");
+          } else {
+            log.warn("未确认上电位置：运动指令继续被拦截");
+          }
+          return;
+        }
+        /* 不在这里解除拦截：用户的实际流程常是「断电 → 点确认 → 上电」，此时电机还没上线，
+           Jetson 会先记下这次确认、等整臂上线后再自动核对（见 gamepad_node._poll_pending_confirm）。
+           界面必须继续拦运动，等节点广播 rest_ok 才解除——core.js 收到 rest_ok 会清 REAL.restGate。
+           也绝不在这里再跑一次 UI.autoRestCheck()：那会变成第二个写 E4 的人，和节点抢着写档案。 */
+        var post = APP.real.gamepadCtl
+          ? APP.real.gamepadCtl({ restConfirm: String(Date.now()), restConfirmBy: "windows-ui" })
+          : null;
+        log.ok("已确认上电位置：Jetson 正在核对圈数；核对通过后整臂仍锁定，需再解除一次（屏幕 / 手柄同样可以确认）");
+        var warnTimer = null, settled = false;
+        function onCleared() {
+          settled = true;
+          clearTimeout(warnTimer);
+          bus.off("rest-gate-cleared", onCleared);
+          bus.off("rest-gate-failed", onFailed);
+        }
+        function onFailed(ev) {
+          settled = true;
+          clearTimeout(warnTimer);
+          bus.off("rest-gate-cleared", onCleared);
+          bus.off("rest-gate-failed", onFailed);
+          log.warn("上电位置核对未通过：" + ((ev && ev.text) || "整臂不在上电参考位")
+            + "；整臂仍锁定，摆正后可重新确认");
+        }
+        bus.on("rest-gate-cleared", onCleared);
+        bus.on("rest-gate-failed", onFailed);
+        warnTimer = setTimeout(function () {
+          bus.off("rest-gate-cleared", onCleared);
+          bus.off("rest-gate-failed", onFailed);
+          if (settled || !APP.real || !APP.real.active) return;
+          log.warn("Jetson 还没回确认结果：确认门仍在，运动继续被拦。若刚刚断电，"
+            + "请给整臂上电——Jetson 会在电机全部上线后自动核对；也可用屏幕按钮 / 手柄 Back+Start 再确认");
+        }, 15000);
+        if (post && post.then) {
+          post.then(function (r) {
+            if (r && r.ok === false) {
+              clearTimeout(warnTimer);
+              bus.off("rest-gate-cleared", onCleared);
+              bus.off("rest-gate-failed", onFailed);
+              log.warn("确认请求没送到 Jetson：" + ((r && r.error) || "端口 8899 不通"));
+            }
+          });
+        }
       });
     }, 300);
   };
+
+  /* 另一路（Jetson 屏幕按钮 / 手柄 Back+Start）确认成功后，节点会广播 rest_ok；
+     浏览器这边把确认框自己收起，否则用户会以为还要再点一次。 */
+  bus.on("rest-gate-status", function (d) {
+    if (d && d.text) log.info("上电位置确认：" + d.text);
+  });
+
+  bus.on("rest-gate-cleared", function (d) {
+    // 核对通过 ≠ 解锁：整臂仍保持锁定（用户 2026-11-12 的安全要求），这里只收起确认框。
+    // passive 表示门是被别的路径关掉的（不是本页核对通过），不冒充“核对通过”。
+    if (!(d && d.passive)) {
+      log.ok("上电位置核对通过：" + ((d && d.text) || "圈数已核对")
+        + "；整臂仍保持锁定，请点顶部「解除锁定」（或手柄双击 Start）后再操作");
+    }
+    if (!UI._gateDialogOpen) return;   // 只收确认门这个框，别把用户正在操作的其它确认框关掉
+    UI._remoteGateConfirm = true;
+    UI.confirmClose();
+  });
 
   UI.init = function () {
     updateCollapseGlyphs();
@@ -2275,7 +2342,6 @@
     refreshDataAge();
     window.addEventListener("resize", function () { UI.chart.resize(); });
     bus.on("real-link", updateTopMode);
-    bus.on("bus-lost", UI.onBusLost);
     bus.on("rest-gate", UI.onRestGate);
     bus.on("rec-changed", function () {
       if (UI.renderSidebar) UI.renderSidebar();

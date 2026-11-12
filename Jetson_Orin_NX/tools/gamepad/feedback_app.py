@@ -166,7 +166,6 @@ class Feedback:
         self.stop_disable = False
         self.rest_gate = False
         self.gate_reason = ""
-        self._ctl_mtime = 0.0
 
         self.win = Gtk.Window()
         self.win.set_title("手柄反馈")
@@ -195,7 +194,7 @@ class Feedback:
         self._watch_device()
         # 启动先读一次控制状态：手柄刚连上时页面就是锁定的，就必须直接显示「锁定中」，
         # 不能等下一次文件事件才对齐（此前这里是空白状态，要切两次才正常）。
-        self.refresh_ctl(force=True)
+        self.refresh_ctl()
         self._attach_js()
 
     # ---- 映射 ----
@@ -217,7 +216,7 @@ class Feedback:
                 self._reload_pending = True
                 GLib.timeout_add(80, self._do_reload)
         else:
-            self.refresh_ctl(force=True)
+            self.refresh_ctl()
         return False
 
     def _do_reload(self):
@@ -293,19 +292,23 @@ class Feedback:
                     elif not on:
                         self.axis_on[key] = False
 
-    def refresh_ctl(self, force=False):
-        try:
-            m = os.path.getmtime(CTL_STORE)
-        except OSError:
-            return
-        if not force and m == self._ctl_mtime:
-            return
-        self._ctl_mtime = m
+    def refresh_ctl(self):
+        # 触发源是 filewatch.DirWatch（inotify，内核推送），不是定时器；这里只做取值比较，
+        # 值没变就不重画。以前这里先 getmtime 判一次 mtime，那是为轮询兜底设计的，
+        # 事件驱动下多余（而且用户明确反对在配置路径上用 getmtime 轮询），已去掉。
         ctl = load_json(CTL_STORE, {})
+        before = (self.estop, self.stop_disable, self.rest_gate, self.gate_reason)
         self.estop = bool(ctl.get("estop"))
         self.stop_disable = bool(ctl.get("stopDisable"))
         self.rest_gate = bool(ctl.get("restGate"))
         self.gate_reason = str(ctl.get("restGateReason") or "")
+        if (self.estop, self.stop_disable, self.rest_gate, self.gate_reason) != before:
+            # 屏幕以前只有“手柄来输入”时才重画：掉电、确认这类没人碰手柄的时刻，
+            # 页面会一直停在旧画面（2026-11-12 实测：断电后要拨一下摇杆才弹提示，
+            # Back+Start 确认后也得再按一下才消）。控制状态一变就主动重画一次。
+            area = getattr(self, "area", None)
+            if area is not None:
+                area.queue_draw()
 
     # ---- 设备 ----
     def _watch_device(self):
@@ -400,7 +403,7 @@ class Feedback:
                 self.joy.fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self._on_js)
         if not self.win.get_visible():
             print("[dev] show %s" % time.strftime("%H:%M:%S"), flush=True)
-            self.refresh_ctl(force=True)
+            self.refresh_ctl()
             self.fit_workarea()
             self.win.show_all()
             self.area.queue_draw()
@@ -466,7 +469,7 @@ class Feedback:
             return False
         x, y, w, h = self._gate_btn
         if not (x <= ev.x <= x + w and y <= ev.y <= y + h):
-            return False
+            return True   # 弹窗开着时吞掉其它点击，避免误触
         try:
             ctl = load_json(CTL_STORE, {})
             if not isinstance(ctl, dict):
@@ -506,41 +509,88 @@ class Feedback:
 
         top = m + 34
         left_w = (w - 2 * m) * 0.58
-        gate_h = 34 if self.rest_gate else 0
-        self.paint_pad(cr, m, top, left_w, h - top - m - gate_h)
+        self.paint_pad(cr, m, top, left_w, h - top - m)
         rx = m + left_w + 16
         rw = w - rx - m
-        # 掉电确认门开着时不再画「锁定中」条：底部的门横幅已经把「整臂被锁、
-        # 要先摆位再确认」说清楚了，两条同时挂在屏上是重复（用户 2026-11-12 明确
-        # 要求门开着只留门横幅，待办 #28）。去掉后右栏从 top 起画，不留空档；
-        # 门一关（restGate 变 false）立刻恢复「锁定中」条。
-        if self.rest_gate:
-            card_y = top
-        else:
-            self.paint_lock(cr, rx, top, rw, 54)
-            card_y = top + 54 + 12
+        self.paint_lock(cr, rx, top, rw, 54)
+        card_y = top + 54 + 12
         self.paint_card(cr, rx, card_y, rw, 112)
         self.paint_history(cr, rx, card_y + 112 + 14, rw, h - card_y - 126 - m)
         if self.rest_gate:
-            # 掉电强制绑定：提示必须摆到上电位置并手动确认（Back+Start 长按）
-            bx, by = m + 10, h - m - 30
-            bw = left_w - 20
-            self.rr(cr, bx, by, bw, 26, 8)
-            cr.set_source_rgba(*WARN, 0.22)
-            cr.fill_preserve()
-            cr.set_source_rgba(*WARN, 0.9)
-            cr.set_line_width(1.2)
-            cr.stroke()
-            self.text(cr, bx + 10, by + 17,
-                      "掉电：摆好各轴后确认", 12, WARN, False)
-            btw, bth = 128, 26
-            btx = bx + bw - btw - 4
-            self._gate_btn = (btx, by, btw, bth)
-            self.rr(cr, btx, by, btw, bth, 8)
-            cr.set_source_rgba(*WARN, 0.85)
-            cr.fill()
-            self.text(cr, btx + btw / 2, by + 17, "已摆好，确认核对", 12, (1, 1, 1), True, "center")
+            # 掉电强制绑定：确认门改成盖在页面之上的居中弹窗。以前是左下角一条
+            # 小红条，位置偏、字小、容易被忽略（用户 2026-11-12 要求改成居中弹窗）。
+            self.paint_gate_modal(cr, w, h)
         return False
+
+    def paint_gate_modal(self, cr, w, h):
+        """确认门弹窗：半透明遮罩 + 居中卡片 + 居中按钮。"""
+        cr.set_source_rgba(0.015, 0.030, 0.060, 0.66)
+        cr.rectangle(0, 0, w, h)
+        cr.fill()
+        cw = min(w - 100, 560)
+        ch = 200
+        cx = (w - cw) / 2.0
+        cy = (h - ch) / 2.0
+        self.rr(cr, cx, cy, cw, ch, 16)
+        cr.set_source_rgb(0.070, 0.100, 0.155)
+        cr.fill_preserve()
+        cr.set_source_rgba(*WARN, 0.90)
+        cr.set_line_width(1.6)
+        cr.stroke()
+
+        cr.set_source_rgba(*WARN, 1.0)
+        cr.arc(cx + 26, cy + 30, 5, 0, 2 * math.pi)
+        cr.fill()
+        self.text(cr, cx + 42, cy + 37, "掉电：请先确认上电位置", 19, TEXT, True)
+        cr.set_source_rgb(*LINE)
+        cr.set_line_width(1.0)
+        cr.move_to(cx + 24, cy + 56)
+        cr.line_to(cx + cw - 24, cy + 56)
+        cr.stroke()
+
+        yy = cy + 84
+        for line in ("掉电后电机会丢圈，界面显示的角度可能与真实姿态差整圈。",
+                     "请先把各轴摆到上次记录的上电位置（记录上电位置时的那套姿态）。"):
+            size = self.fit(cr, line, cw - 52, 13, 11)
+            self.text(cr, cx + 26, yy, line, size, TEXT)
+            yy += 25
+
+        # 底部一行同时给出两种确认方式：手柄按键图形（Back + Start 按住两秒）| 按钮。
+        # 以前这里是一行小字说明，用户要求把手柄按键画成图形、与按钮并到同一行。
+        cap_h = 30.0
+        back_w, start_w = 64.0, 68.0
+        plus_gap, hint_gap, div_gap = 12.0, 10.0, 24.0
+        hint = "按住两秒"
+        cr.select_font_face("Noto Sans CJK SC", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        cr.set_font_size(11)
+        hint_w = cr.text_extents(hint).width
+        plus_gap_w = 10.0
+        bw, bh = 200.0, 38.0
+        total = (back_w + plus_gap * 2 + plus_gap_w + start_w + hint_gap + hint_w
+                 + div_gap * 2 + 1 + bw)
+        row_cy = cy + ch - 44.0
+        x = cx + (cw - total) / 2.0
+        cap_y = row_cy - cap_h / 2.0
+        self.key_chip(cr, x, cap_y, back_w, cap_h, "Back", False)
+        x += back_w + plus_gap
+        self.text(cr, x, row_cy + 5, "+", 14, DIM)
+        x += plus_gap_w + plus_gap
+        self.key_chip(cr, x, cap_y, start_w, cap_h, "Start", False)
+        x += start_w + hint_gap
+        self.text(cr, x, row_cy + 4, hint, 11, DIM)
+        x += hint_w + div_gap
+        cr.set_source_rgb(*LINE)
+        cr.set_line_width(1.0)
+        cr.move_to(x, row_cy - 11)
+        cr.line_to(x, row_cy + 11)
+        cr.stroke()
+        x += 1 + div_gap
+        by = row_cy - bh / 2.0
+        self._gate_btn = (x, by, bw, bh)
+        self.rr(cr, x, by, bw, bh, 10)
+        cr.set_source_rgba(*WARN, 0.92)
+        cr.fill()
+        self.text(cr, x + bw / 2.0, by + 24, "已摆好，确认核对", 15, (1, 1, 1), True, "center")
 
     # ---- 手柄 ----
     def paint_pad(self, cr, x, y, w, h):
@@ -749,3 +799,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

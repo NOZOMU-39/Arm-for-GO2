@@ -195,6 +195,15 @@ class GamepadNode(Node):
         self._rest_gate = False     # 掉电强制绑定：电机异常掉线后，须摆到上电位置并手动确认
         self._gate_chord = 0.0      # Back+Start 长按起点
         self._online = {}           # 上一次各台在线状态，用来抓 online -> offline 的跳变
+        # 掉电期间点的确认：2026-11-12 实测用户流程是「断电 → 点确认 → 上电」，
+        # 确认到达时电机还离线。直接核对会拿掉电前的旧角度算（写错 E4），
+        # 直接拒绝又让人以为纠圈失效——所以记下这次确认，等电机全部上线后自动执行。
+        self._pending_confirm = False
+        self._pending_ids = []
+        self._pending_ready_at = None
+        self._pending_registry = False   # registry 服务刚重启还没就绪：稍后自动重试核对
+        self._pending_registry_at = 0.0
+        self._ctl_first_read = True      # 启动首读：文件里已有的 restConfirm 视为已消费
         self.reload_at = time.monotonic()
         qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
         # 外部映射设备只走低频遥控通道；controller 负责排队/限幅/急停安全链。
@@ -305,9 +314,41 @@ class GamepadNode(Node):
         except Exception as exc:  # noqa: BLE001
             print("[warn] 读控制状态失败: %s" % exc, flush=True)
             return
+        # 门是持久状态：以前只存在进程内存里，服务一重启就静默丢掉（屏幕还在
+        # 提示、控制文件里 restGate 还是 true，节点却不再拦运动）。控制文件才是
+        # 唯一事实源，读回时以它为准恢复门；门关掉时 _finish_rest_confirm 会把
+        # restGate 写回 false，所以这里不会自己把门复活（2026-11-12 实测教训）。
+        if bool(data.get("restGate")) and not self._rest_gate:
+            self._rest_gate = True
+            self._gate_chord = 0.0
+            print("[warn] 从控制文件恢复上电位置确认门：%s"
+                  % (data.get("restGateReason") or "",), flush=True)
+            if not self.estop:
+                # 确认门必须伴随真实锁定：门在而没锁是“假锁定”，fail-closed 补锁一次
+                # （2026-11-12 调试写文件开门的场景实测到）
+                self._set_estop(True, source="确认门恢复（补锁）")
+            self._event("上电位置确认门（恢复）", action="rest_gate")
+        if self._rest_gate and not bool(data.get("restGate")):
+            # 门被关掉（目前只有节点自己 _finish_rest_confirm 会写 false）：同步内存态
+            self._rest_gate = False
+            self._gate_chord = 0.0
+            self._pending_confirm = False
+            self._pending_ready_at = None
+            if self.estop:
+                # 门关掉而整臂仍锁定：把保持力矩补回去（门开着时为了能掰臂是故意不保持的）
+                self._stop_all()
+            # 门是被别的路径关掉的（不是本节点核对通过）：也要广播一次，否则浏览器那边
+            # 继续拿旧的门拦运动、确认框也不收（2026-11-12 调试时页面被卡住就是这条）。
+            self._event("上电位置确认门已关闭", action="rest_gate_closed")
         rid = str(data.get("requestId") or "")
         cid = str(data.get("restConfirm") or "")
-        if cid and cid != self._last_confirm_id:
+        if self._ctl_first_read:
+            # 启动时文件里那条 restConfirm 可能是上一次（甚至上一次开机前）点的，
+            # 绝不能再执行一遍：2026-11-12 重启时就是这么在 registry 未就绪时
+            # 把门关掉、还让整臂保持锁定的。
+            self._ctl_first_read = False
+            self._last_confirm_id = cid
+        elif cid and cid != self._last_confirm_id:
             self._last_confirm_id = cid
             if self._rest_gate:
                 print("[info] 收到上电位置确认请求（控制文件）", flush=True)
@@ -439,6 +480,11 @@ class GamepadNode(Node):
         if was_on is True and not now_on:
             # 掉电强制绑定：任何一台从在线变离线都要求重新确认上电位置
             self._enter_rest_gate("电机 #%d 突然掉线" % mid)
+        if was_on is not True and now_on and self.estop and not self._rest_gate:
+            # 电机重新上电：主动补一次停止保持。否则界面显示“锁定”，电机其实还停在失能状态，
+            # 是假锁定（2026-11-12 用户实测指出）。确认门开着时不补——那段时间要人手掰臂摆位。
+            self._stop_hold(mid)
+            print("[warn] #%d 上线且整臂锁定中：补发 stop-hold（真实保持力矩）" % mid, flush=True)
         if mid not in self.motor_ids:
             self.motor_ids.append(mid)
             self.motor_ids.sort()
@@ -757,6 +803,31 @@ class GamepadNode(Node):
             speed = base * (float((self.map_cfg.get("jog") or {}).get("fastMul", 5)) if self._fast_pressed() else 1.0)
             self._publish(self.selected, 6, spd=wanted * speed)
 
+    def _poll_pending_confirm(self, now):
+        """掉电期间已经点过确认：等参与核对的电机全部上线、角度刷新后再真正核对。
+
+        2026-11-12 实测：用户流程是「断电 → 点确认 → 上电」。确认到达时电机离线，
+        拿掉电前的旧角度核对会把 E4 写错；但直接拒绝又让用户以为纠圈失效
+        （物理 #2 在 93.76°、界面还显示 83.76°）。这里只在全部在线后放行一次。
+        """
+        if not (self._pending_confirm and self._rest_gate):
+            return
+        ids = self._pending_ids
+        if (not ids or not all(self._online.get(i) for i in ids)
+                or not all(i in self.deg for i in ids)):
+            self._pending_ready_at = None
+            return
+        if self._pending_ready_at is None:
+            self._pending_ready_at = now + 1.0   # 等一帧新角度，避开上电瞬间的空值/旧值
+            return
+        if now < self._pending_ready_at:
+            return
+        self._pending_confirm = False
+        self._pending_ready_at = None
+        print("[info] 电机已全部上线，执行掉电期间记下的上电位置确认", flush=True)
+        self._event("电机已全部上线，开始核对圈数", action="rest_check")
+        self._confirm_rest_gate()
+
     def _enter_rest_gate(self, reason):
         if self._rest_gate:
             return
@@ -777,7 +848,10 @@ class GamepadNode(Node):
         self._fix_fail = []
         self._ok_count = 0
         if not self.cli_get_reg.service_is_ready():
-            self._finish_rest_confirm("核对未执行：registry 服务未就绪")
+            # 刚重启时服务还没上线：别立刻判失败关门，1 s 后再试（最多 5 s）。
+            self._pending_registry = True
+            self._pending_registry_at = time.monotonic() + 5.0
+            print("[info] registry 服务还没就绪，稍后自动重试核对", flush=True)
             return
         fut = self.cli_get_reg.call_async(GetRegistry.Request())
         fut.add_done_callback(self._on_rest_registry)
@@ -792,6 +866,28 @@ class GamepadNode(Node):
         if not entries:
             self._finish_rest_confirm("控制器没有电机档案，跳过自动纠圈")
             return
+        # 断电期间点确认（屏幕按钮/手柄/界面都拦不住）会拿掉电前的旧角度去核对，
+        # 极可能把 E4 写错——正是 2026-11-12 之前 #2 从 190.29 变 201.04 那类事故。
+        # 参与核对的电机没全部在线就只提示：不清门、不写档案，等上电后再确认。
+        participants = [e for e in entries
+                        if str(getattr(e, "proto", "")) != "V3"]
+        offline = [int(getattr(e, "id")) for e in participants
+                   if not self._online.get(int(getattr(e, "id")))]
+        if offline:
+            # 记下这次确认，等电机全部上线、角度刷新后再核对（见 _poll_pending_confirm）。
+            self._pending_confirm = True
+            self._pending_ids = [int(getattr(e, "id")) for e in participants]
+            self._pending_ready_at = None
+            msg = ("已记下确认：电机 #%s 不在线；等整臂全部上电后自动核对圈数（保持上电参考位不要动）"
+                   % "、#".join(str(i) for i in offline))
+            print("[info] %s" % msg, flush=True)
+            self._event(msg, action="rest_check")
+            return
+        # 2026-11-12 20:19 实况（推翻我先前的错误判断）：用户就是按老界面流程，
+        # 上电前把臂摆在上电参考位（#2 物理 93.76°），掉电丢 1 圈后显示 83.80°。
+        # 这个显示值碰巧接近 defaultPosDeg(83.0)，但**物理位置在参考位**——用显示角
+        # 去猜物理姿态正是丢圈要修的东西，不能拿来做「在默认位」的否决条件。
+        # 那次核对（E4 200.05→210.01、显示回到 93.76）是正确的，别再拦。
         results = []
         for e in entries:
             if str(getattr(e, "proto", "")) == "V3":
@@ -806,6 +902,9 @@ class GamepadNode(Node):
                 print("[warn] #%d 核对异常: %s" % (mid, exc), flush=True)
                 continue
             results.append((e, rc))
+        if not results:
+            self._finish_rest_confirm("核对未执行：没有可核对的电机角度")
+            return
         bad = [(e, rc) for e, rc in results if rc.get("status") in ("not_integer", "bad_turn")]
         if bad:
             detail = "；".join("#%d 差 %.2f°（非整圈）" % (int(e.id), float(rc.get("short") or 0.0))
@@ -818,7 +917,7 @@ class GamepadNode(Node):
             self._finish_rest_confirm("没有任何一台确认在参考位，拒绝自动纠圈")
             return
         if not fixes:
-            self._finish_rest_confirm("核对完成：%d 台正常，无需纠圈" % self._ok_count, unlock=True)
+            self._finish_rest_confirm("核对完成：%d 台正常，无需纠圈；整臂保持锁定" % self._ok_count, passed=True)
             return
         self._fix_queue = list(fixes)
         print("[info] 需要纠圈 %d 台，开始写入" % len(fixes), flush=True)
@@ -829,34 +928,50 @@ class GamepadNode(Node):
             msg = "核对完成：%d 台正常、%d 台已纠圈" % (self._ok_count, len(self._fix_done))
             if self._fix_fail:
                 msg += "；未成功：" + "、".join(self._fix_fail)
-            self._finish_rest_confirm(msg, unlock=not self._fix_fail)
+            self._finish_rest_confirm(msg, passed=not self._fix_fail)
             return
         e, rc = self._fix_queue.pop(0)
+        old_e4 = float(e.e4_deg)          # 必须在改 entry 之前取，否则日志里新旧值相同
         e.e4_deg = float(rc["new_e4"])
         fut = self.cli_set_reg.call_async(SetRegistry.Request(entry=e))
-        fut.add_done_callback(lambda f, ent=e, r=rc: self._on_fix_applied(f, ent, r))
+        fut.add_done_callback(
+            lambda f, ent=e, r=rc, old=old_e4: self._on_fix_applied(f, ent, r, old))
 
-    def _on_fix_applied(self, fut, entry, rc):
+    def _on_fix_applied(self, fut, entry, rc, old_e4):
         mid = int(entry.id)
         try:
             res = fut.result()
             if getattr(res, "ok", False):
                 self._fix_done.append(mid)
+                # 2026-11-12 实测：这里原来读 rc["e4"]（rest_check 结果里没有这个键，
+                # 实际字段是 new_e4），抛 KeyError 被下面 except 吞掉，于是 E4 已经
+                # 写进控制器、日志却报「未成功：#2 'e4'」并把整臂保持锁定。
                 print("[ok] #%d 已纠圈：E4 %.2f→%.2f（差 %.2f°，%d 圈）"
-                      % (mid, float(rc["e4"]), float(rc["new_e4"]),
-                         float(rc["short"]), abs(int(rc["turns"]))), flush=True)
+                      % (mid, old_e4, float(rc["new_e4"]),
+                         float(rc["short"]), abs(int(rc.get("n") or 0))), flush=True)
             else:
                 self._fix_fail.append("#%d %s" % (mid, getattr(res, "msg", "写入失败")))
         except Exception as exc:  # noqa: BLE001
             self._fix_fail.append("#%d %s" % (mid, exc))
         self._apply_next_fix()
 
-    def _finish_rest_confirm(self, summary, unlock=False):
+    def _finish_rest_confirm(self, summary, passed=False):
         print("[info] " + summary, flush=True)
-        self._event(summary, action="rest_ok")
+        # rest_ok 只表示“核对通过了”（界面据此收起确认门），**不再代表已解锁**：
+        # 2026-11-12 用户要求确认/纠圈之后整臂继续锁定，必须由人再显式解锁一次。
+        # 核对未通过时仍发 rest_fail，界面不会把门当成“已完成”。
+        self._event(summary, action="rest_ok" if passed else "rest_fail")
         self._rest_gate = False
         self._gate_chord = 0.0
+        self._pending_confirm = False
+        self._pending_ready_at = None
+        self._pending_registry = False
         self._write_ctl(restGate=False, restGateReason="")
+        if self.estop:
+            # 确认门开着的这段时间故意不给保持力矩（要人手掰臂）；门一关、整臂仍锁定时，
+            # 必须重新施加停止保持，让“锁定”是真实的保持力矩而不是只显示在界面上。
+            self._stop_all()
+            print("[info] 确认门已关：整臂锁定中，已重新施加停止保持", flush=True)
         try:
             if self.cli_reset.service_is_ready():
                 fut = self.cli_reset.call_async(SafetyReset.Request())
@@ -866,8 +981,11 @@ class GamepadNode(Node):
                 print("[warn] /safety_reset 未就绪，整臂锁定请在界面点「复位整臂锁定」", flush=True)
         except Exception as exc:  # noqa: BLE001
             print("[warn] 调用 SafetyReset 失败: %s" % exc, flush=True)
-        if unlock:
-            self._set_estop(False, source="确认上电位置（手柄）")
+        # 这里**不再自动解除本地急停**（以前 unlock=True 会 _set_estop(False)）。
+        # 安全要求：确认/纠圈完成后整臂保持锁定，由人再点一次「解除锁定」或双击 Start。
+        if passed:
+            print("[info] 核对通过：整臂保持锁定，请解除锁定（界面「解除锁定」/ 手柄双击 Start）后再操作",
+                  flush=True)
         else:
             print("[warn] 核对未通过：整臂保持锁定，摆正后可重新按住 Back+Start 确认", flush=True)
 
@@ -883,6 +1001,15 @@ class GamepadNode(Node):
         else:
             self._reload()
             self._read_ctl()
+        # 放在手柄探测之前：拔掉手柄时 _tick 会提前 return，掉电期间的确认就永远等不到执行。
+        self._poll_pending_confirm(time.monotonic())
+        if self._pending_registry:
+            if self.cli_get_reg.service_is_ready():
+                self._pending_registry = False
+                self._confirm_rest_gate()
+            elif time.monotonic() > self._pending_registry_at:
+                self._pending_registry = False
+                self._finish_rest_confirm("核对未执行：registry 服务未就绪")
         if self.js.fd is None:
             # 拔掉时先停掉当前速度，再尝试重新打开；controller 另有 350ms 看门狗兜底。
             # 只在「刚拔掉」这一下锁存（边沿触发）。若每帧都锁，没手柄时就永远解不开锁，
