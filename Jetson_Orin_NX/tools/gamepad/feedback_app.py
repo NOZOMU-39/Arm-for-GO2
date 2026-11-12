@@ -510,8 +510,15 @@ class Feedback:
         self.paint_pad(cr, m, top, left_w, h - top - m - gate_h)
         rx = m + left_w + 16
         rw = w - rx - m
-        self.paint_lock(cr, rx, top, rw, 54)
-        card_y = top + 54 + 12
+        # 掉电确认门开着时不再画「锁定中」条：底部的门横幅已经把「整臂被锁、
+        # 要先摆位再确认」说清楚了，两条同时挂在屏上是重复（用户 2026-11-12 明确
+        # 要求门开着只留门横幅，待办 #28）。去掉后右栏从 top 起画，不留空档；
+        # 门一关（restGate 变 false）立刻恢复「锁定中」条。
+        if self.rest_gate:
+            card_y = top
+        else:
+            self.paint_lock(cr, rx, top, rw, 54)
+            card_y = top + 54 + 12
         self.paint_card(cr, rx, card_y, rw, 112)
         self.paint_history(cr, rx, card_y + 112 + 14, rw, h - card_y - 126 - m)
         if self.rest_gate:
