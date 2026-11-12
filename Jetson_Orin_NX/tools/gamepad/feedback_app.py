@@ -178,6 +178,9 @@ class Feedback:
             self.win.set_visual(vis)
         self.area = Gtk.DrawingArea()
         self.area.connect("draw", self.paint)
+        self.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.area.connect("button-press-event", self.on_click)
+        self._gate_btn = (0, 0, 0, 0)
         self.win.add(self.area)
         self.win.connect("destroy", Gtk.main_quit)
         self.win.set_default_size(800, 450)
@@ -458,6 +461,27 @@ class Feedback:
             size -= 1
         return size
 
+    def on_click(self, widget, ev):
+        if not self.rest_gate or ev.button != 1:
+            return False
+        x, y, w, h = self._gate_btn
+        if not (x <= ev.x <= x + w and y <= ev.y <= y + h):
+            return False
+        try:
+            ctl = load_json(CTL_STORE, {})
+            if not isinstance(ctl, dict):
+                ctl = {}
+            ctl["restConfirm"] = str(time.time_ns())
+            ctl["restConfirmBy"] = "jetson-screen"
+            tmp = CTL_STORE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(ctl, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, CTL_STORE)
+            print("[info] 屏幕已确认上电位置，等待本地核对", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print("[warn] 写确认请求失败: %s" % exc, flush=True)
+        return True
+
     def paint(self, widget, cr):
         w = widget.get_allocated_width()
         h = widget.get_allocated_height()
@@ -500,8 +524,15 @@ class Feedback:
             cr.set_source_rgba(*WARN, 0.9)
             cr.set_line_width(1.2)
             cr.stroke()
-            self.text(cr, bx + bw / 2, by + 17,
-                      "掉电：摆到上电位置后按住 Back+Start 2 秒确认", 12, WARN, True, "center")
+            self.text(cr, bx + 10, by + 17,
+                      "掉电：摆到上电位置后按住 Back+Start 2 秒，或点右侧按钮", 12, WARN, False)
+            btw, bth = 128, 26
+            btx = bx + bw - btw - 4
+            self._gate_btn = (btx, by, btw, bth)
+            self.rr(cr, btx, by, btw, bth, 8)
+            cr.set_source_rgba(*WARN, 0.85)
+            cr.fill()
+            self.text(cr, btx + btw / 2, by + 17, "已摆好，确认核对", 12, (1, 1, 1), True, "center")
         return False
 
     # ---- 手柄 ----

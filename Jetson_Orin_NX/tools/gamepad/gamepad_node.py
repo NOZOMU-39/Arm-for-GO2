@@ -210,6 +210,7 @@ class GamepadNode(Node):
         self._fix_done = []
         self._fix_fail = []
         self._ok_count = 0
+        self._last_confirm_id = ""
         self.create_timer(0.02, self._tick)
         self._read_ctl(force=True)
         # 手柄每次连上都要求解锁：断开或服务重启后，哪怕上次是「已解锁」，
@@ -304,6 +305,14 @@ class GamepadNode(Node):
             print("[warn] 读控制状态失败: %s" % exc, flush=True)
             return
         rid = str(data.get("requestId") or "")
+        cid = str(data.get("restConfirm") or "")
+        if cid and cid != self._last_confirm_id:
+            self._last_confirm_id = cid
+            if self._rest_gate:
+                print("[info] 收到上电位置确认请求（控制文件）", flush=True)
+                self._confirm_rest_gate()
+            else:
+                print("[info] 收到确认请求，但不在掉电确认门内，忽略", flush=True)
         if rid and rid == self.ctl_request_id:
             return
         self.ctl_request_id = rid
