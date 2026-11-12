@@ -66,6 +66,7 @@ ACCENT = (0.25, 0.72, 0.96)
 CYAN = (0.45, 0.86, 1.0)
 GOOD = (0.20, 0.78, 0.52)
 WARN = (0.95, 0.42, 0.34)
+ORANGE = (1.00, 0.62, 0.20)
 BTN = {"Y": (0.95, 0.80, 0.28), "B": (0.93, 0.36, 0.31),
        "A": (0.35, 0.82, 0.45), "X": (0.38, 0.62, 0.97)}
 
@@ -308,8 +309,10 @@ class Feedback:
         self.paint_pad(cr, m, top, left_w, h - top - m)
         rx = m + left_w + 16
         rw = w - rx - m
-        self.paint_card(cr, rx, top, rw, 118)
-        self.paint_history(cr, rx, top + 118 + 14, rw, h - top - 132 - m)
+        self.paint_lock(cr, rx, top, rw, 54)
+        card_y = top + 54 + 12
+        self.paint_card(cr, rx, card_y, rw, 152)
+        self.paint_history(cr, rx, card_y + 152 + 12, rw, h - card_y - 164 - m)
         return False
 
     # ---- 手柄 ----
@@ -455,19 +458,31 @@ class Feedback:
         self.text(cr, x + 14, y + 22, "当前动作", 11, DIM)
         live = self.joy.fd is not None
         main = self.action or ("等待操作…" if live else "未连接")
-        size = self.fit(cr, main, w - 28, 28)
-        self.text(cr, x + 14, y + 26 + size + 10, main, size, CYAN, True)
+        size = self.fit(cr, main, w - 28, 30)
+        baseline = y + 26 + size + 10
+        self.text(cr, x + 14, baseline, main, size, CYAN, True)
+
         if self.hint:
             self.text(cr, x + 14, y + h - 14, "触发方式：" + self.hint, 11, DIM)
-
-        marks = []
-        if self.estop:
-            marks.append("急停 已锁存")
         if self.stop_disable:
-            marks.append("已停止（失能）")
-        cx = x + w - 14
-        for s in reversed(marks):
-            cx = self.chip(cr, cx, y + 15, s) - 8
+            self.chip(cr, x + w - 14, y + 15, "已停止（失能）")
+
+    def paint_lock(self, cr, x, y, w, h):
+        self.rr(cr, x, y, w, h, 12)
+        cr.set_source_rgb(*PANEL)
+        cr.fill_preserve()
+        if self.estop:
+            cr.set_source_rgba(*ORANGE, 0.9)
+            cr.set_line_width(2.0)
+        else:
+            cr.set_source_rgb(*LINE)
+            cr.set_line_width(1.2)
+        cr.stroke()
+        cr.set_font_size(30)
+        tw = cr.text_extents("锁定" if self.estop else "未锁定").width
+        self.text(cr, x + (w - tw) / 2, y + h * 0.50 + 11,
+                  "锁定" if self.estop else "未锁定", 30,
+                  ORANGE if self.estop else DIM, self.estop, "left")
 
     def chip(self, cr, x, y, s):
         cr.set_font_size(11)
