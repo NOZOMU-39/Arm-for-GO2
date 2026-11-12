@@ -17,7 +17,7 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 DEV = "/dev/input/js0"
 STORE = os.path.expanduser("~/.config/armgo2/input-map.json")
@@ -165,9 +165,36 @@ class Feedback:
         self.area.connect("draw", self.paint)
         self.win.add(self.area)
         self.win.connect("destroy", Gtk.main_quit)
+        self._mon = None
+        self._reload_pending = False
+        self._watch_map()
         GLib.timeout_add(33, self.tick)
 
     # ---- 映射 ----
+    def _watch_map(self):
+        try:
+            folder = Gio.File.new_for_path(os.path.dirname(STORE))
+            self._mon = folder.monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            self._mon.connect("changed", self._on_map_event)
+        except Exception as exc:
+            self._mon = None
+            print("[map] 目录监视不可用，退回 mtime 轮询：%s" % exc, flush=True)
+
+    def _on_map_event(self, mon, gfile, other, event):
+        if gfile is None or gfile.get_basename() != os.path.basename(STORE):
+            return
+        if self._reload_pending:
+            return
+        self._reload_pending = True
+        GLib.timeout_add(80, self._do_reload)
+
+    def _do_reload(self):
+        self._reload_pending = False
+        self.apply_map(load_json(STORE, DEFAULT_MAP))
+        print("[map] 映射已重新载入", flush=True)
+        self.area.queue_draw()
+        return False
+
     def apply_map(self, cfg):
         cfg = cfg or DEFAULT_MAP
         self.map = cfg.get("map", {}).get("gamepad", {}) or {}
@@ -261,7 +288,8 @@ class Feedback:
             self.win.show_all()
         elif not want and self.win.get_visible():
             self.win.hide()
-        self.refresh_map()
+        if self._mon is None:
+            self.refresh_map()
         self.refresh_ctl()
         self.area.queue_draw()
         return True
