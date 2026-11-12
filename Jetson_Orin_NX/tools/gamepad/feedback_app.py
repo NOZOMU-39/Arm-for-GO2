@@ -186,6 +186,9 @@ class Feedback:
         self._dev_present = os.path.exists(DEV)
         self._watch_map()
         self._watch_device()
+        # 启动先读一次控制状态：手柄刚连上时页面就是锁定的，就必须直接显示「锁定中」，
+        # 不能等下一次文件事件才对齐（此前这里是空白状态，要切两次才正常）。
+        self.refresh_ctl(force=True)
         self._attach_js()
 
     # ---- 映射 ----
@@ -361,8 +364,10 @@ class Feedback:
             self._io_id = GLib.io_add_watch(
                 self.joy.fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self._on_js)
         if not self.win.get_visible():
+            self.refresh_ctl(force=True)
             self.fit_workarea()
             self.win.show_all()
+            self.area.queue_draw()
 
     def _on_js(self, fd, cond):
         evs = self.joy.poll()
