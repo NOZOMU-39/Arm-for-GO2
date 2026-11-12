@@ -29,7 +29,8 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 from arm_interfaces.msg import JointCmd, MotorState
-from arm_interfaces.srv import SafetyReset
+from arm_interfaces.srv import SafetyReset, GetRegistry, SetRegistry
+from restcheck import rest_check
 
 from filewatch import DirWatch
 from rumble import connect_feedback
@@ -203,6 +204,12 @@ class GamepadNode(Node):
         self.create_subscription(MotorState, "/arm/motor_states", self._on_state, qos)
         self.create_subscription(String, "/arm/cmd_result", self._on_cmd_result, qos)
         self.cli_reset = self.create_client(SafetyReset, "/safety_reset")
+        self.cli_get_reg = self.create_client(GetRegistry, "/get_registry")
+        self.cli_set_reg = self.create_client(SetRegistry, "/set_registry")
+        self._fix_queue = []
+        self._fix_done = []
+        self._fix_fail = []
+        self._ok_count = 0
         self.create_timer(0.02, self._tick)
         self._read_ctl(force=True)
         # 手柄每次连上都要求解锁：断开或服务重启后，哪怕上次是「已解锁」，
@@ -743,11 +750,95 @@ class GamepadNode(Node):
         print("[warn] 上电位置确认门：%s（摆好电机后按住 Back+Start 2 秒确认）" % reason, flush=True)
 
     def _confirm_rest_gate(self):
+        """用户按 Back+Start 确认「已摆到上电位置」→ Jetson 本地核对并纠圈，不依赖界面。"""
+        self._gate_chord = 0.0
+        print("[info] 收到上电位置确认，开始本地核对圈数", flush=True)
+        self._event("已确认上电位置，正在核对圈数", action="rest_check")
+        self._fix_queue = []
+        self._fix_done = []
+        self._fix_fail = []
+        self._ok_count = 0
+        if not self.cli_get_reg.service_is_ready():
+            self._finish_rest_confirm("核对未执行：registry 服务未就绪")
+            return
+        fut = self.cli_get_reg.call_async(GetRegistry.Request())
+        fut.add_done_callback(self._on_rest_registry)
+
+    def _on_rest_registry(self, fut):
+        try:
+            res = fut.result()
+        except Exception as exc:  # noqa: BLE001
+            self._finish_rest_confirm("读取电机档案失败：%s" % exc)
+            return
+        entries = list(getattr(res, "entries", []) or [])
+        if not entries:
+            self._finish_rest_confirm("控制器没有电机档案，跳过自动纠圈")
+            return
+        results = []
+        for e in entries:
+            if str(getattr(e, "proto", "")) == "V3":
+                continue
+            mid = int(e.id)
+            disp = self.deg.get(mid)
+            if disp is None:
+                continue
+            try:
+                rc = rest_check(disp, e.e4_deg, e.rest_deg, e.turn_deg)
+            except Exception as exc:  # noqa: BLE001
+                print("[warn] #%d 核对异常: %s" % (mid, exc), flush=True)
+                continue
+            results.append((e, rc))
+        bad = [(e, rc) for e, rc in results if rc.get("status") in ("not_integer", "bad_turn")]
+        if bad:
+            detail = "；".join("#%d 差 %.2f°（非整圈）" % (int(e.id), float(rc.get("short") or 0.0))
+                              for e, rc in bad)
+            self._finish_rest_confirm("整臂不在上电参考位，未做任何修正：" + detail)
+            return
+        self._ok_count = len([1 for _, rc in results if rc.get("status") == "ok"])
+        fixes = [(e, rc) for e, rc in results if rc.get("status") == "fix"]
+        if not self._ok_count and fixes:
+            self._finish_rest_confirm("没有任何一台确认在参考位，拒绝自动纠圈")
+            return
+        if not fixes:
+            self._finish_rest_confirm("核对完成：%d 台正常，无需纠圈" % self._ok_count, unlock=True)
+            return
+        self._fix_queue = list(fixes)
+        print("[info] 需要纠圈 %d 台，开始写入" % len(fixes), flush=True)
+        self._apply_next_fix()
+
+    def _apply_next_fix(self):
+        if not self._fix_queue:
+            msg = "核对完成：%d 台正常、%d 台已纠圈" % (self._ok_count, len(self._fix_done))
+            if self._fix_fail:
+                msg += "；未成功：" + "、".join(self._fix_fail)
+            self._finish_rest_confirm(msg, unlock=not self._fix_fail)
+            return
+        e, rc = self._fix_queue.pop(0)
+        e.e4_deg = float(rc["new_e4"])
+        fut = self.cli_set_reg.call_async(SetRegistry.Request(entry=e))
+        fut.add_done_callback(lambda f, ent=e, r=rc: self._on_fix_applied(f, ent, r))
+
+    def _on_fix_applied(self, fut, entry, rc):
+        mid = int(entry.id)
+        try:
+            res = fut.result()
+            if getattr(res, "ok", False):
+                self._fix_done.append(mid)
+                print("[ok] #%d 已纠圈：E4 %.2f→%.2f（差 %.2f°，%d 圈）"
+                      % (mid, float(rc["e4"]), float(rc["new_e4"]),
+                         float(rc["short"]), abs(int(rc["turns"]))), flush=True)
+            else:
+                self._fix_fail.append("#%d %s" % (mid, getattr(res, "msg", "写入失败")))
+        except Exception as exc:  # noqa: BLE001
+            self._fix_fail.append("#%d %s" % (mid, exc))
+        self._apply_next_fix()
+
+    def _finish_rest_confirm(self, summary, unlock=False):
+        print("[info] " + summary, flush=True)
+        self._event(summary, action="rest_ok")
         self._rest_gate = False
         self._gate_chord = 0.0
         self._write_ctl(restGate=False, restGateReason="")
-        self._event("已确认电机在上电位置，可继续操作", action="rest_ok")
-        print("[ok] 上电位置确认完成（Back+Start 长按）", flush=True)
         try:
             if self.cli_reset.service_is_ready():
                 fut = self.cli_reset.call_async(SafetyReset.Request())
@@ -757,7 +848,11 @@ class GamepadNode(Node):
                 print("[warn] /safety_reset 未就绪，整臂锁定请在界面点「复位整臂锁定」", flush=True)
         except Exception as exc:  # noqa: BLE001
             print("[warn] 调用 SafetyReset 失败: %s" % exc, flush=True)
-        self._set_estop(False, source="确认上电位置（手柄）")
+        if unlock:
+            self._set_estop(False, source="确认上电位置（手柄）")
+        else:
+            print("[warn] 核对未通过：整臂保持锁定，摆正后可重新按住 Back+Start 确认", flush=True)
+
 
     def _tick(self):
         if self._watch is not None:
