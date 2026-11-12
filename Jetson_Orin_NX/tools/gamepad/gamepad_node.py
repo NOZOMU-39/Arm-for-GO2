@@ -28,7 +28,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
-from arm_interfaces.msg import JointCmd, MotorState
+from arm_interfaces.msg import JointCmd, MotorState, ArmStatus
 from arm_interfaces.srv import SafetyReset, GetRegistry, SetRegistry
 from restcheck import rest_check
 
@@ -203,6 +203,7 @@ class GamepadNode(Node):
         self.pub_raw = self.create_publisher(String, "/arm/gamepad_raw", qos)
         self.create_subscription(MotorState, "/arm/motor_states", self._on_state, qos)
         self.create_subscription(String, "/arm/cmd_result", self._on_cmd_result, qos)
+        self.create_subscription(ArmStatus, "/arm/status", self._on_arm_status, qos)
         self.cli_reset = self.create_client(SafetyReset, "/safety_reset")
         self.cli_get_reg = self.create_client(GetRegistry, "/get_registry")
         self.cli_set_reg = self.create_client(SetRegistry, "/set_registry")
@@ -421,6 +422,14 @@ class GamepadNode(Node):
                 print("[info] 手柄不支持振动，连接提示跳过：%s" % why, flush=True)
 
         threading.Thread(target=run, daemon=True).start()
+
+    def _on_arm_status(self, msg):
+        """整臂级：控制器进 LOCKED（总线全失联）也开确认门，与界面侧判据一致。"""
+        try:
+            if int(msg.mode) == 6:
+                self._enter_rest_gate("整臂全失联锁定")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_state(self, msg):
         mid = int(msg.motor_id)
