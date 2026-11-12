@@ -324,7 +324,7 @@ class Feedback:
                 GLib.source_remove(self._hide_timer)
                 self._hide_timer = None
             if not self.win.get_visible() and self._show_timer is None:
-                self._show_timer = GLib.timeout_add(500, self._delayed_attach)
+                self._show_timer = GLib.timeout_add(200, self._delayed_attach)
         else:
             self._dev_present = False
             if self._show_timer is not None:
@@ -334,11 +334,11 @@ class Feedback:
         return False
 
     def _schedule_hide(self):
-        """USB 接收器会自己复位重枚举（内核 disconnect + new device），间隔 1~10 s。
-        这里给它 8 s 宽限：宽限内重新出现就不关窗，真的拔掉才在 8 s 后关闭。"""
+        """拔掉后 1 s 内没有重新出现就关窗；这 1 s 用来吸收 udev 连发事件。
+        用户要求：断开 1 s 内关闭、插上 1 s 内打开。"""
         if self._hide_timer is None:
-            print("[dev] 8 s 后无设备则隐藏", flush=True)
-            self._hide_timer = GLib.timeout_add(8000, self._delayed_hide)
+            print("[dev] 1 s 后无设备则隐藏", flush=True)
+            self._hide_timer = GLib.timeout_add(1000, self._delayed_hide)
 
     def _delayed_hide(self):
         self._hide_timer = None
