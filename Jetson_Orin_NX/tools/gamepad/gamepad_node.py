@@ -30,6 +30,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 from arm_interfaces.msg import JointCmd, MotorState
 
+from filewatch import DirWatch
 from rumble import connect_feedback
 
 SCHEMA = "armgo2.input-map.v1"
@@ -185,6 +186,9 @@ class GamepadNode(Node):
         self.ctl_mtime = 0.0
         self.ctl_check_at = 0.0
         self.ctl_request_id = ""
+        self._map_dirty = False
+        self._ctl_dirty = False
+        self._watch = None
         self._announced = False     # 连接成功提示（振动）是否已给过；拔插后重来
         self.reload_at = time.monotonic()
         qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
@@ -196,6 +200,7 @@ class GamepadNode(Node):
         self.create_subscription(String, "/arm/cmd_result", self._on_cmd_result, qos)
         self.create_timer(0.02, self._tick)
         self._read_ctl(force=True)
+        self._start_watch()
         print("[ok] gamepad_node 已启动：topic=/arm/remote_cmd，映射=%s" % STORE, flush=True)
 
     def _mtime(self):
@@ -204,6 +209,22 @@ class GamepadNode(Node):
         except OSError:
             return 0
 
+    def _on_file(self, name):
+        if name == os.path.basename(STORE):
+            self._map_dirty = True
+        elif name == os.path.basename(CTL_STORE):
+            self._ctl_dirty = True
+
+    def _start_watch(self):
+        try:
+            self._watch = DirWatch(os.path.dirname(STORE),
+                                   {os.path.basename(STORE), os.path.basename(CTL_STORE)},
+                                   self._on_file).start()
+            print("[ok] 配置目录已监视（inotify）：%s" % os.path.dirname(STORE), flush=True)
+        except Exception as exc:  # noqa: BLE001
+            self._watch = None
+            print("[warn] inotify 不可用，退回低频轮询：%s" % exc, flush=True)
+
     def _reload(self):
         now = time.monotonic()
         if now - self.reload_at < 1.0:
@@ -211,13 +232,16 @@ class GamepadNode(Node):
         self.reload_at = now
         m = self._mtime()
         if m and m != self.map_mtime:
-            self.map_mtime = m
-            self.map_cfg = load_map()
-            self.jog_map_bad = self._jog_binding_error()
-            if self.jog_map_bad:
-                print("[error] 映射里的点动绑定不安全：%s；已禁止点动，请重设左摇杆" % self.jog_map_bad, flush=True)
-            print("[info] 映射已重载: deadzone=%.2f" % self._deadzone(), flush=True)
-            print("[ok] 映射文件已更新", flush=True)
+            self._reload_now()
+
+    def _reload_now(self):
+        self.map_mtime = self._mtime()
+        self.map_cfg = load_map()
+        self.jog_map_bad = self._jog_binding_error()
+        if self.jog_map_bad:
+            print("[error] 映射里的点动绑定不安全：%s；已禁止点动，请重设左摇杆" % self.jog_map_bad, flush=True)
+        print("[info] 映射已重载: deadzone=%.2f" % self._deadzone(), flush=True)
+        print("[ok] 映射文件已更新", flush=True)
 
     def _write_ctl(self, **patch):
         """把本地安全状态写回控制文件，界面读得到；失败只告警，不影响手柄。"""
@@ -689,8 +713,16 @@ class GamepadNode(Node):
             self._publish(self.selected, 6, spd=wanted * speed)
 
     def _tick(self):
-        self._reload()
-        self._read_ctl()
+        if self._watch is not None:
+            if self._map_dirty:
+                self._map_dirty = False
+                self._reload_now()
+            if self._ctl_dirty:
+                self._ctl_dirty = False
+                self._read_ctl(force=True)
+        else:
+            self._reload()
+            self._read_ctl()
         if self.js.fd is None:
             # 拔掉时先停掉当前速度，再尝试重新打开；controller 另有 350ms 看门狗兜底。
             self._announced = False     # 重新插上后再给一次连接提示

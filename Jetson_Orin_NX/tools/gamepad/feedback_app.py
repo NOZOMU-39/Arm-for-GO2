@@ -17,7 +17,9 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+from filewatch import DirWatch, UdevWatch
 
 DEV = "/dev/input/js0"
 STORE = os.path.expanduser("~/.config/armgo2/input-map.json")
@@ -99,6 +101,17 @@ class Joy:
         self.axes = {}
         self.buttons = {}
 
+    def open_now(self):
+        """不带节流地尝试打开（插拔事件后重试用；udev 事件可能早于 /dev 节点就绪）。"""
+        try:
+            self.fd = os.open(DEV, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            self.fd = None
+            return False
+        self.axes = {}
+        self.buttons = {}
+        return True
+
     def close(self):
         if self.fd is not None:
             try:
@@ -165,28 +178,37 @@ class Feedback:
         self.area.connect("draw", self.paint)
         self.win.add(self.area)
         self.win.connect("destroy", Gtk.main_quit)
+        self.win.set_default_size(800, 450)
         self._mon = None
         self._reload_pending = False
+        self._io_id = None
+        self._devwatch = None
+        self._dev_present = os.path.exists(DEV)
         self._watch_map()
-        GLib.timeout_add(33, self.tick)
+        self._watch_device()
+        self._attach_js()
 
     # ---- 映射 ----
     def _watch_map(self):
         try:
-            folder = Gio.File.new_for_path(os.path.dirname(STORE))
-            self._mon = folder.monitor_directory(Gio.FileMonitorFlags.NONE, None)
-            self._mon.connect("changed", self._on_map_event)
-        except Exception as exc:
+            self._mon = DirWatch(os.path.dirname(STORE),
+                                 {os.path.basename(STORE), os.path.basename(CTL_STORE)},
+                                 self._on_file).start()
+        except Exception as exc:  # noqa: BLE001
             self._mon = None
             print("[map] 目录监视不可用，退回 mtime 轮询：%s" % exc, flush=True)
 
-    def _on_map_event(self, mon, gfile, other, event):
-        if gfile is None or gfile.get_basename() != os.path.basename(STORE):
-            return
-        if self._reload_pending:
-            return
-        self._reload_pending = True
-        GLib.timeout_add(80, self._do_reload)
+    def _on_file(self, name):
+        GLib.idle_add(self._on_file_idle, name)
+
+    def _on_file_idle(self, name):
+        if name == os.path.basename(STORE):
+            if not self._reload_pending:
+                self._reload_pending = True
+                GLib.timeout_add(80, self._do_reload)
+        else:
+            self.refresh_ctl(force=True)
+        return False
 
     def _do_reload(self):
         self._reload_pending = False
@@ -261,37 +283,100 @@ class Feedback:
                     elif not on:
                         self.axis_on[key] = False
 
-    def refresh_ctl(self):
+    def refresh_ctl(self, force=False):
         try:
             m = os.path.getmtime(CTL_STORE)
         except OSError:
             return
-        if m == self._ctl_mtime:
+        if not force and m == self._ctl_mtime:
             return
         self._ctl_mtime = m
         ctl = load_json(CTL_STORE, {})
         self.estop = bool(ctl.get("estop"))
         self.stop_disable = bool(ctl.get("stopDisable"))
 
-    def tick(self):
+    # ---- 设备 ----
+    def _watch_device(self):
+        """手柄插拔用内核 uevent（netlink）听 js0，不再每帧猜测。"""
+        try:
+            self._devwatch = UdevWatch({"js0"}, self._on_dev_event).start()
+            print("[dev] uevent 监视已启动（js0 插拔）", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            self._devwatch = None
+            print("[dev] 设备目录监视不可用，退回 1 s 重试：%s" % exc, flush=True)
+            GLib.timeout_add(1000, self._retry_js)
+        if self._mon is None:
+            GLib.timeout_add(1000, self._retry_cfg)
+
+    def _on_dev_event(self, action, name):
+        GLib.idle_add(self._apply_dev, action)
+
+    def _apply_dev(self, action):
+        print("[dev] %s js0" % action, flush=True)
+        if action == "add":
+            self._dev_present = True
+            self._attach_js()
+        else:
+            self._dev_present = False
+            self._detach_js()
+        return False
+
+    def _detach_js(self):
+        self.joy.close()
+        if self._io_id is not None:
+            GLib.source_remove(self._io_id)
+            self._io_id = None
+        if self.win.get_visible():
+            self.win.hide()
+
+    def _retry_js(self):
+        self._attach_js()
+        return True
+
+    def _retry_attach(self, tries):
+        self._attach_js(tries)
+        return False
+
+    def _retry_cfg(self):
+        self.refresh_map()
+        self.refresh_ctl()
+        return True
+
+    def _attach_js(self, tries=0):
+        if not self._dev_present:
+            return
         if self.joy.fd is None:
-            self.joy.try_open()
-        if self.joy.fd is not None:
-            evs = self.joy.poll()
-            if evs is None:
-                self.joy.close()
-            elif evs:
-                self.on_events(evs)
-        want = self.joy.fd is not None
-        if want and not self.win.get_visible():
+            self.joy.open_now()
+        if self.joy.fd is None:
+            # udev 的 add 事件可能早于 /dev/input/js0 节点就绪：有界重试，不轮询
+            if tries < 10:
+                GLib.timeout_add(120, self._retry_attach, tries + 1)
+            else:
+                print("[dev] 打不开 %s，已停止重试" % DEV, flush=True)
+            if self.win.get_visible():
+                self.win.hide()
+            return
+        print("[dev] js0 已打开", flush=True)
+        if self._io_id is None:
+            self._io_id = GLib.io_add_watch(
+                self.joy.fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self._on_js)
+        if not self.win.get_visible():
             self.fit_workarea()
             self.win.show_all()
-        elif not want and self.win.get_visible():
-            self.win.hide()
-        if self._mon is None:
-            self.refresh_map()
-        self.refresh_ctl()
-        self.area.queue_draw()
+
+    def _on_js(self, fd, cond):
+        evs = self.joy.poll()
+        if evs is None:
+            self.joy.close()
+            if self._io_id is not None:
+                GLib.source_remove(self._io_id)
+                self._io_id = None
+            if self.win.get_visible():
+                self.win.hide()
+            return False
+        if evs:
+            self.on_events(evs)
+            self.area.queue_draw()
         return True
 
     def fit_workarea(self):
@@ -570,14 +655,7 @@ class Feedback:
 
 
 def main():
-    app = Feedback()
-    app.win.set_default_size(800, 450)
-    app.joy.try_open()
-    app.win.show_all()
-    if app.joy.fd is None:
-        app.win.hide()
-    else:
-        app.fit_workarea()
+    Feedback()
     Gtk.main()
 
 
