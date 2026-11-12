@@ -311,8 +311,8 @@ class Feedback:
         rw = w - rx - m
         self.paint_lock(cr, rx, top, rw, 54)
         card_y = top + 54 + 12
-        self.paint_card(cr, rx, card_y, rw, 152)
-        self.paint_history(cr, rx, card_y + 152 + 12, rw, h - card_y - 164 - m)
+        self.paint_card(cr, rx, card_y, rw, 112)
+        self.paint_history(cr, rx, card_y + 112 + 14, rw, h - card_y - 126 - m)
         return False
 
     # ---- 手柄 ----
@@ -463,7 +463,7 @@ class Feedback:
         self.text(cr, x + 14, baseline, main, size, CYAN, True)
 
         if self.hint:
-            self.text(cr, x + 14, y + h - 14, "触发方式：" + self.hint, 11, DIM)
+            self.text(cr, x + 14, baseline + 24, "触发方式：" + self.hint, 11, DIM)
         if self.stop_disable:
             self.chip(cr, x + w - 14, y + 15, "已停止（失能）")
 
@@ -479,9 +479,9 @@ class Feedback:
             cr.set_line_width(1.2)
         cr.stroke()
         cr.set_font_size(30)
-        tw = cr.text_extents("锁定" if self.estop else "未锁定").width
+        tw = cr.text_extents("锁定中" if self.estop else "未锁定").width
         self.text(cr, x + (w - tw) / 2, y + h * 0.50 + 11,
-                  "锁定" if self.estop else "未锁定", 30,
+                  "锁定中" if self.estop else "未锁定", 30,
                   ORANGE if self.estop else DIM, self.estop, "left")
 
     def chip(self, cr, x, y, s):
