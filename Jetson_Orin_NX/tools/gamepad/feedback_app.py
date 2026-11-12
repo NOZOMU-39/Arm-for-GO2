@@ -59,12 +59,15 @@ DEFAULT_MAP = {
 BG_TOP = (0.043, 0.071, 0.125)
 BG_BOT = (0.071, 0.102, 0.169)
 TEXT = (0.92, 0.94, 0.97)
-DIM = (0.52, 0.60, 0.70)
+DIM = (0.55, 0.63, 0.73)
 LINE = (0.19, 0.25, 0.35)
 PANEL = (0.075, 0.106, 0.165)
 ACCENT = (0.25, 0.72, 0.96)
+CYAN = (0.45, 0.86, 1.0)
 GOOD = (0.20, 0.78, 0.52)
 WARN = (0.95, 0.42, 0.34)
+BTN = {"Y": (0.95, 0.80, 0.28), "B": (0.93, 0.36, 0.31),
+       "A": (0.35, 0.82, 0.45), "X": (0.38, 0.62, 0.97)}
 
 
 def load_json(path, fallback):
@@ -289,9 +292,10 @@ class Feedback:
         cr.fill()
 
         m = 20
-        self.text(cr, m, m + 18, "手柄反馈", 20, TEXT, True)
+        ext = self.text(cr, m, m + 18, "手柄 · 离线反馈", 20, TEXT, True)
+        self.text(cr, m + ext.width + 16, m + 18, "独立提示程序：只读手柄与映射，不参与控制", 11, DIM)
         live = self.joy.fd is not None
-        word = "已连接" if live else "等待手柄"
+        word = "手柄已连接" if live else "等待手柄…"
         cr.set_font_size(13)
         tw = cr.text_extents(word).width
         self.text(cr, w - m, m + 18, word, 13, TEXT, False, "right")
@@ -304,8 +308,8 @@ class Feedback:
         self.paint_pad(cr, m, top, left_w, h - top - m)
         rx = m + left_w + 16
         rw = w - rx - m
-        self.paint_card(cr, rx, top, rw, 106)
-        self.paint_history(cr, rx, top + 106 + 14, rw, h - top - 120 - m)
+        self.paint_card(cr, rx, top, rw, 118)
+        self.paint_history(cr, rx, top + 118 + 14, rw, h - top - 132 - m)
         return False
 
     # ---- 手柄 ----
@@ -317,42 +321,36 @@ class Feedback:
         cr.set_line_width(1.4)
         cr.stroke()
 
-        ix, iy = x + 18, y + 16
-        iw, ih = w - 36, h - 32
+        ix, iy = x + 16, y + 14
+        iw, ih = w - 32, h - 28
 
-        chip_h = 15
-        # LT / RT：与其他按键同一套外观，按轴值做内填充
-        tw = iw * 0.22
-        self.trigger(cr, ix, iy, tw, chip_h,
-                     max(0.0, self.joy.axes.get(2, -1.0)), "LT")
-        self.trigger(cr, ix + iw - tw, iy, tw, chip_h,
-                     max(0.0, self.joy.axes.get(5, -1.0)), "RT")
-        # LB / RB
-        self.key_chip(cr, ix + iw * 0.04, iy + chip_h + 7, iw * 0.20, chip_h,
+        chip_h = 18
+        tw = iw * 0.235
+        self.trigger(cr, ix, iy, tw, chip_h, max(0.0, self.joy.axes.get(2, -1.0)), "LT")
+        self.trigger(cr, ix + iw - tw, iy, tw, chip_h, max(0.0, self.joy.axes.get(5, -1.0)), "RT")
+        self.key_chip(cr, ix + iw * 0.04, iy + chip_h + 8, iw * 0.205, chip_h,
                       "LB", self.joy.buttons.get(4))
-        self.key_chip(cr, ix + iw * 0.76, iy + chip_h + 7, iw * 0.20, chip_h,
+        self.key_chip(cr, ix + iw * 0.755, iy + chip_h + 8, iw * 0.205, chip_h,
                       "RB", self.joy.buttons.get(5))
 
-        r = min(iw * 0.105, ih * 0.165)
-        ls_y = iy + ih * 0.34
-        self.stick(cr, ix + iw * 0.24, ls_y, r,
+        r = min(iw * 0.125, ih * 0.185)
+        high_y = iy + ih * 0.375
+        self.stick(cr, ix + iw * 0.22, high_y, r,
                    self.joy.axes.get(0, 0.0), self.joy.axes.get(1, 0.0),
                    self.joy.buttons.get(9), "L3")
-        # ABXY：与左摇杆同一水平线，整体靠右
-        self.abxy(cr, ix + iw * 0.74, ls_y, r * 0.42)
-        # 右摇杆与十字键：左右对称，都往外缩小间距
-        low_y = iy + ih * 0.72
+        self.abxy(cr, ix + iw * 0.765, high_y, r * 0.44)
+        low_y = iy + ih * 0.745
         self.stick(cr, ix + iw * 0.66, low_y, r,
                    self.joy.axes.get(3, 0.0), self.joy.axes.get(4, 0.0),
                    self.joy.buttons.get(10), "R3")
         s = 2 * r / 3.1
-        self.dpad(cr, ix + iw * 0.34, low_y, s,
+        self.dpad(cr, ix + iw * 0.33, low_y, s,
                   self.joy.axes.get(6, 0.0), self.joy.axes.get(7, 0.0))
-        # Back / Start：居中并留间隔
-        bw, gap = iw * 0.082, 16
+
+        bw, gap = iw * 0.088, 14
         bx = ix + iw * 0.5 - bw - gap / 2
-        self.key_chip(cr, bx, iy + ih * 0.52, bw, chip_h, "Back", self.joy.buttons.get(6))
-        self.key_chip(cr, bx + bw + gap, iy + ih * 0.52, bw, chip_h,
+        self.key_chip(cr, bx, iy + ih * 0.485, bw, chip_h, "Back", self.joy.buttons.get(6))
+        self.key_chip(cr, bx + bw + gap, iy + ih * 0.485, bw, chip_h,
                       "Start", self.joy.buttons.get(7))
 
     def trigger(self, cr, x, y, w, h, value, label):
@@ -360,20 +358,19 @@ class Feedback:
         cr.set_source_rgb(0.12, 0.16, 0.23)
         cr.fill()
         if value > 0.02:
-            self.rr(cr, x + 1, y + 1, (w - 2) * min(1.0, value), h - 2, (h - 2) * 0.32)
-            cr.set_source_rgba(*ACCENT, 0.45)
+            self.rr(cr, x + 1.5, y + 1.5, (w - 3) * min(1.0, value), h - 3, (h - 3) * 0.32)
+            cr.set_source_rgb(*ACCENT)
             cr.fill()
         self.rr(cr, x, y, w, h, h * 0.32)
         cr.set_source_rgb(*LINE)
         cr.set_line_width(1.1)
         cr.stroke()
-        self.text(cr, x + w / 2, y + h * 0.76, label, h * 0.60,
-                  TEXT if value > 0.1 else DIM, value > 0.1, "center")
+        self.text(cr, x + w / 2, y + h * 0.74, label, h * 0.58, TEXT, True, "center")
 
     def key_chip(self, cr, x, y, w, h, label, active):
         self.rr(cr, x, y, w, h, h * 0.32)
         if active:
-            cr.set_source_rgba(*ACCENT, 0.55)
+            cr.set_source_rgb(*ACCENT)
         else:
             cr.set_source_rgb(0.12, 0.16, 0.23)
         cr.fill()
@@ -381,13 +378,13 @@ class Feedback:
         cr.set_source_rgb(*LINE)
         cr.set_line_width(1.1)
         cr.stroke()
-        self.text(cr, x + w / 2, y + h * 0.76, label, h * 0.58,
+        self.text(cr, x + w / 2, y + h * 0.74, label, h * 0.56,
                   TEXT if active else DIM, active, "center")
 
     def stick(self, cr, x, y, r, ax, ay, pressed, label):
         if pressed:
-            cr.set_source_rgba(*ACCENT, 0.18)
-            cr.arc(x, y, r * 1.2, 0, 2 * math.pi)
+            cr.set_source_rgba(*ACCENT, 0.20)
+            cr.arc(x, y, r * 1.16, 0, 2 * math.pi)
             cr.fill()
         cr.set_source_rgb(0.10, 0.14, 0.20)
         cr.arc(x, y, r, 0, 2 * math.pi)
@@ -404,19 +401,19 @@ class Feedback:
         cr.set_line_width(1.2)
         cr.arc(kx, ky, r * 0.44, 0, 2 * math.pi)
         cr.stroke()
-        self.text(cr, x, y + r * 1.45, label, 10, DIM, False, "center")
+        self.text(cr, x, y + r * 1.42, label, 10, DIM, False, "center")
 
     def dpad(self, cr, x, y, s, dx, dy):
         self.key(cr, x - s * 0.5, y - s * 1.5, s, dy < -0.5)
         self.key(cr, x - s * 0.5, y + s * 0.5, s, dy > 0.5)
         self.key(cr, x - s * 1.5, y - s * 0.5, s, dx < -0.5)
         self.key(cr, x + s * 0.5, y - s * 0.5, s, dx > 0.5)
-        self.text(cr, x, y + s * 2.4, "十字键", 10, DIM, False, "center")
+        self.text(cr, x, y + s * 2.35, "十字键", 10, DIM, False, "center")
 
     def key(self, cr, x, y, s, on):
         cr.rectangle(x, y, s, s)
         if on:
-            cr.set_source_rgba(*ACCENT, 0.75)
+            cr.set_source_rgb(*ACCENT)
         else:
             cr.set_source_rgb(0.12, 0.16, 0.23)
         cr.fill()
@@ -431,18 +428,19 @@ class Feedback:
         names = {"Y": 3, "B": 1, "A": 0, "X": 2}
         for name, (cx, cy) in spots.items():
             on = bool(self.joy.buttons.get(names[name]))
-            cr.set_source_rgb(0.11, 0.15, 0.22)
+            col = BTN[name]
+            cr.set_source_rgb(0.10, 0.14, 0.20)
             cr.arc(cx, cy, r, 0, 2 * math.pi)
             cr.fill()
             if on:
-                cr.set_source_rgba(*ACCENT, 0.7)
-                cr.arc(cx, cy, r * 0.86, 0, 2 * math.pi)
+                cr.set_source_rgba(*col, 0.55)
+                cr.arc(cx, cy, r, 0, 2 * math.pi)
                 cr.fill()
-            cr.set_source_rgb(*LINE)
-            cr.set_line_width(1.6)
+            cr.set_source_rgba(*col, 0.95)
+            cr.set_line_width(2.0)
             cr.arc(cx, cy, r, 0, 2 * math.pi)
             cr.stroke()
-            self.text(cr, cx, cy + r * 0.34, name, r * 0.9, TEXT, True, "center")
+            self.text(cr, cx, cy + r * 0.34, name, r * 0.95, col, True, "center")
 
     # ---- 右栏 ----
     def paint_card(self, cr, x, y, w, h):
@@ -453,27 +451,31 @@ class Feedback:
         cr.set_line_width(1.2)
         cr.stroke()
 
-        self.text(cr, x + 14, y + 20, "当前动作", 11, DIM)
+        self.text(cr, x + 14, y + 22, "当前动作", 11, DIM)
         live = self.joy.fd is not None
-        main = self.action or ("等待操作" if live else "未连接")
-        size = self.fit(cr, main, w - 28, 26)
-        self.text(cr, x + 14, y + 24 + size + 8, main, size, TEXT, True)
+        main = self.action or ("等待操作…" if live else "未连接")
+        size = self.fit(cr, main, w - 28, 28)
+        self.text(cr, x + 14, y + 26 + size + 10, main, size, CYAN, True)
         if self.hint:
-            self.text(cr, x + 14, y + h - 12, self.hint, 11, DIM)
+            self.text(cr, x + 14, y + h - 14, "触发方式：" + self.hint, 11, DIM)
 
-        sx = x + w - 14
-        self.state(cr, sx, y + 20, "急停" if self.estop else "未急停",
-                   WARN if self.estop else GOOD)
+        if self.estop:
+            self.chip(cr, x + w - 14, y + 52, "急停 已锁存")
         if self.stop_disable:
-            self.state(cr, sx, y + 38, "已失能", WARN)
+            self.chip(cr, x + w - 14, y + 78, "已停止（失能）")
 
-    def state(self, cr, x, y, s, color):
-        cr.set_font_size(11)
+    def chip(self, cr, x, y, s):
+        cr.set_font_size(12)
         tw = cr.text_extents(s).width
-        cr.set_source_rgb(*color)
-        cr.arc(x - tw - 10, y - 4, 3.5, 0, 2 * math.pi)
-        cr.fill()
-        self.text(cr, x, y, s, 11, TEXT, False, "right")
+        bw, bh = tw + 20, 22
+        bx = x - bw
+        self.rr(cr, bx, y - bh / 2, bw, bh, 6)
+        cr.set_source_rgba(*WARN, 0.16)
+        cr.fill_preserve()
+        cr.set_source_rgba(*WARN, 0.85)
+        cr.set_line_width(1.2)
+        cr.stroke()
+        self.text(cr, bx + bw / 2, y + 4.5, s, 12, WARN, True, "center")
 
     def paint_history(self, cr, x, y, w, h):
         self.text(cr, x, y + 10, "最近操作", 11, DIM)
