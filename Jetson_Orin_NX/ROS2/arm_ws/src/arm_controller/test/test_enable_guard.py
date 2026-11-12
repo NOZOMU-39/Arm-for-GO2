@@ -39,6 +39,18 @@ def test_tracker_retries_then_fails():
     assert t.tick(0.24) == [("retry", 4, 2, 102)]
     assert t.tick(0.36) == [("retry", 4, 3, 102)]
     assert t.tick(0.48) == [("fail", 4, 3, 102)]
+
+
+def test_tracker_default_window_is_wider():
+    # 真机 #3 会连续丢 4 帧 0x80，默认窗口必须比它宽(1.2 s > 0.55 s)。
+    t = DisableTracker()
+    assert t.interval * t.max_tries >= 1.9
+    t.start(3, 7, now=0.0)
+    acts = []
+    for now in (0.30, 0.55, 0.80, 1.05, 1.30, 1.55, 1.80, 2.05, 2.30):
+        acts += t.tick(now)
+    assert acts[:8] == [("retry", 3, i, 7) for i in range(1, 9)]
+    assert acts[8] == ("fail", 3, 8, 7)
     assert t.pending() == {}
 
 
