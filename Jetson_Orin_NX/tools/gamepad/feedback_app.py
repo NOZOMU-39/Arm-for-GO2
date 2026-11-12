@@ -142,6 +142,7 @@ class Feedback:
         self.hint = ""
         self.history = []
         self.last_press = {}
+        self.axis_on = {}
         self.estop = False
         self.stop_disable = False
         self._ctl_mtime = 0.0
@@ -193,13 +194,16 @@ class Feedback:
                         self.note(act, "按键")
             elif kind == "axis":
                 v = self.joy.axes.get(num, 0.0)
-                if abs(v) <= self.deadzone:
-                    continue
                 for act, d in self.axis_bind.get(num, ()):
-                    if v * d <= 0:
-                        continue
-                    if act.startswith("jog") or act in ("nextMotor", "prevMotor") or abs(v) > 0.5:
+                    key = (num, act)
+                    on = abs(v) > self.deadzone and v * d > 0
+                    if act not in ("jog:+", "jog:-", "nextMotor", "prevMotor"):
+                        on = on and abs(v) > 0.5
+                    if on and not self.axis_on.get(key):
+                        self.axis_on[key] = True
                         self.note(act, "扳机" if num in (2, 5) else "摇杆")
+                    elif not on:
+                        self.axis_on[key] = False
 
     def refresh_ctl(self):
         try:
@@ -304,64 +308,80 @@ class Feedback:
         self.paint_history(cr, rx, top + 106 + 14, rw, h - top - 120 - m)
         return False
 
+    # ---- 手柄 ----
     def paint_pad(self, cr, x, y, w, h):
-        self.rr(cr, x, y, w, h, 16)
+        self.rr(cr, x, y, w, h, 18)
         cr.set_source_rgb(*PANEL)
         cr.fill_preserve()
         cr.set_source_rgb(*LINE)
         cr.set_line_width(1.4)
         cr.stroke()
 
-        ix, iy = x + 16, y + 14
-        iw, ih = w - 32, h - 28
+        ix, iy = x + 18, y + 16
+        iw, ih = w - 36, h - 32
 
-        bar_w, bar_h = iw * 0.32, 16
-        self.bar(cr, ix, iy, bar_w, bar_h, max(0.0, self.joy.axes.get(2, -1.0)), "LT")
-        self.bar(cr, ix + iw - bar_w, iy, bar_w, bar_h, max(0.0, self.joy.axes.get(5, -1.0)), "RT")
-        self.key_chip(cr, ix, iy + 22, bar_w, 15, "LB", self.joy.buttons.get(4))
-        self.key_chip(cr, ix + iw - bar_w, iy + 22, bar_w, 15, "RB", self.joy.buttons.get(5))
+        chip_h = 15
+        # LT / RT：与其他按键同一套外观，按轴值做内填充
+        tw = iw * 0.22
+        self.trigger(cr, ix, iy, tw, chip_h,
+                     max(0.0, self.joy.axes.get(2, -1.0)), "LT")
+        self.trigger(cr, ix + iw - tw, iy, tw, chip_h,
+                     max(0.0, self.joy.axes.get(5, -1.0)), "RT")
+        # LB / RB
+        self.key_chip(cr, ix + iw * 0.04, iy + chip_h + 7, iw * 0.20, chip_h,
+                      "LB", self.joy.buttons.get(4))
+        self.key_chip(cr, ix + iw * 0.76, iy + chip_h + 7, iw * 0.20, chip_h,
+                      "RB", self.joy.buttons.get(5))
 
-        r = min(iw * 0.105, ih * 0.155)
-        self.stick(cr, ix + iw * 0.20, iy + ih * 0.38, r,
+        r = min(iw * 0.105, ih * 0.165)
+        ls_y = iy + ih * 0.34
+        self.stick(cr, ix + iw * 0.24, ls_y, r,
                    self.joy.axes.get(0, 0.0), self.joy.axes.get(1, 0.0),
                    self.joy.buttons.get(9), "L3")
-        self.stick(cr, ix + iw * 0.80, iy + ih * 0.70, r,
+        # ABXY：与左摇杆同一水平线，整体靠右
+        self.abxy(cr, ix + iw * 0.74, ls_y, r * 0.42)
+        # 右摇杆与十字键：左右对称，都往外缩小间距
+        low_y = iy + ih * 0.72
+        self.stick(cr, ix + iw * 0.66, low_y, r,
                    self.joy.axes.get(3, 0.0), self.joy.axes.get(4, 0.0),
                    self.joy.buttons.get(10), "R3")
-        self.dpad(cr, ix + iw * 0.28, iy + ih * 0.72, min(iw, ih) * 0.030,
+        s = 2 * r / 3.1
+        self.dpad(cr, ix + iw * 0.34, low_y, s,
                   self.joy.axes.get(6, 0.0), self.joy.axes.get(7, 0.0))
-        self.abxy(cr, ix + iw * 0.70, iy + ih * 0.30, min(iw, ih) * 0.046)
-        self.key_chip(cr, ix + iw * 0.31, iy + ih * 0.42, iw * 0.075, 15,
-                      "Back", self.joy.buttons.get(6))
-        self.key_chip(cr, ix + iw * 0.415, iy + ih * 0.42, iw * 0.075, 15,
+        # Back / Start：居中并留间隔
+        bw, gap = iw * 0.082, 16
+        bx = ix + iw * 0.5 - bw - gap / 2
+        self.key_chip(cr, bx, iy + ih * 0.52, bw, chip_h, "Back", self.joy.buttons.get(6))
+        self.key_chip(cr, bx + bw + gap, iy + ih * 0.52, bw, chip_h,
                       "Start", self.joy.buttons.get(7))
 
-    def bar(self, cr, x, y, w, h, value, label):
-        self.rr(cr, x, y, w, h, h * 0.3)
+    def trigger(self, cr, x, y, w, h, value, label):
+        self.rr(cr, x, y, w, h, h * 0.32)
         cr.set_source_rgb(0.12, 0.16, 0.23)
         cr.fill()
         if value > 0.02:
-            self.rr(cr, x, y, w * min(1.0, value), h, h * 0.3)
-            cr.set_source_rgba(*ACCENT, 0.85)
+            self.rr(cr, x + 1, y + 1, (w - 2) * min(1.0, value), h - 2, (h - 2) * 0.32)
+            cr.set_source_rgba(*ACCENT, 0.45)
             cr.fill()
-        self.rr(cr, x, y, w, h, h * 0.3)
+        self.rr(cr, x, y, w, h, h * 0.32)
         cr.set_source_rgb(*LINE)
         cr.set_line_width(1.1)
         cr.stroke()
-        self.text(cr, x + w / 2, y + h * 0.76, label, h * 0.6, TEXT, True, "center")
+        self.text(cr, x + w / 2, y + h * 0.76, label, h * 0.60,
+                  TEXT if value > 0.1 else DIM, value > 0.1, "center")
 
     def key_chip(self, cr, x, y, w, h, label, active):
-        self.rr(cr, x, y, w, h, h * 0.3)
+        self.rr(cr, x, y, w, h, h * 0.32)
         if active:
-            cr.set_source_rgba(*ACCENT, 0.6)
+            cr.set_source_rgba(*ACCENT, 0.55)
         else:
             cr.set_source_rgb(0.12, 0.16, 0.23)
         cr.fill()
-        self.rr(cr, x, y, w, h, h * 0.3)
+        self.rr(cr, x, y, w, h, h * 0.32)
         cr.set_source_rgb(*LINE)
         cr.set_line_width(1.1)
         cr.stroke()
-        self.text(cr, x + w / 2, y + h * 0.76, label, h * 0.56,
+        self.text(cr, x + w / 2, y + h * 0.76, label, h * 0.58,
                   TEXT if active else DIM, active, "center")
 
     def stick(self, cr, x, y, r, ax, ay, pressed, label):
@@ -384,14 +404,14 @@ class Feedback:
         cr.set_line_width(1.2)
         cr.arc(kx, ky, r * 0.44, 0, 2 * math.pi)
         cr.stroke()
-        self.text(cr, x, y + r * 1.5, label, 10, DIM, False, "center")
+        self.text(cr, x, y + r * 1.45, label, 10, DIM, False, "center")
 
     def dpad(self, cr, x, y, s, dx, dy):
-        self.key(cr, x - s * 0.5, y - s * 1.55, s, dy < -0.5)
-        self.key(cr, x - s * 0.5, y + s * 0.55, s, dy > 0.5)
-        self.key(cr, x - s * 1.55, y - s * 0.5, s, dx < -0.5)
-        self.key(cr, x + s * 0.55, y - s * 0.5, s, dx > 0.5)
-        self.text(cr, x, y + s * 2.5, "十字键", 10, DIM, False, "center")
+        self.key(cr, x - s * 0.5, y - s * 1.5, s, dy < -0.5)
+        self.key(cr, x - s * 0.5, y + s * 0.5, s, dy > 0.5)
+        self.key(cr, x - s * 1.5, y - s * 0.5, s, dx < -0.5)
+        self.key(cr, x + s * 0.5, y - s * 0.5, s, dx > 0.5)
+        self.text(cr, x, y + s * 2.4, "十字键", 10, DIM, False, "center")
 
     def key(self, cr, x, y, s, on):
         cr.rectangle(x, y, s, s)
@@ -406,8 +426,8 @@ class Feedback:
         cr.stroke()
 
     def abxy(self, cr, x, y, r):
-        spots = {"Y": (x, y - r * 1.45), "B": (x + r * 1.45, y),
-                 "A": (x, y + r * 1.45), "X": (x - r * 1.45, y)}
+        spots = {"Y": (x, y - r * 1.5), "B": (x + r * 1.5, y),
+                 "A": (x, y + r * 1.5), "X": (x - r * 1.5, y)}
         names = {"Y": 3, "B": 1, "A": 0, "X": 2}
         for name, (cx, cy) in spots.items():
             on = bool(self.joy.buttons.get(names[name]))
@@ -424,6 +444,7 @@ class Feedback:
             cr.stroke()
             self.text(cr, cx, cy + r * 0.34, name, r * 0.9, TEXT, True, "center")
 
+    # ---- 右栏 ----
     def paint_card(self, cr, x, y, w, h):
         self.rr(cr, x, y, w, h, 12)
         cr.set_source_rgb(*PANEL)
