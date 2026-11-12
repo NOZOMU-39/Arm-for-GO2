@@ -2148,6 +2148,71 @@
     });
   };
 
+  /* ---------- 断电丢圈：连上以后先问姿势，再自动修正整数圈 ---------- */
+  UI._restPromptBusy = false;
+
+  UI.onBusLost = function (st) {
+    if (UI._restPromptBusy) return;
+    if (!APP.real || !APP.real.active) return;
+    UI._restPromptBusy = true;
+    var why = (st && st.alarm) ? String(st.alarm) : "整臂锁定（总线断开过）";
+    var msg = "检测到整臂曾经断电或总线断开：" + why + "\n\n" +
+      "断电后电机可能自由下落而丢圈（界面显示的角度会与真实姿态差整数圈）。\n" +
+      "请先把整臂摆到上电参考位——就是上次「记录上电位置」时的那个姿态，各轴对好——\n" +
+      "再点下面的「已摆好，自动核对」。\n\n" +
+      "核对只改控制器里的显示偏移：不改限位、不写电机、不发任何运动。";
+    setTimeout(function () {
+      UI.confirm("上电位置核对（断电丢圈）", msg, "已摆好，自动核对").then(function (ok) {
+        UI._restPromptBusy = false;
+        if (!ok) {
+          log.warn("已跳过上电位置核对；需要时可到「安全」页点「核对上电位置」手动处理");
+          return;
+        }
+        UI.autoRestCheck();
+      });
+    }, 300);
+  };
+
+  /* 用户已确认「整臂在上电参考位」，所以这里不再用近默认位置防呆：
+     物理姿态由人确认，数值上「差一整圈」就该按丢圈处理。 */
+  UI.autoRestCheck = function () {
+    var list = mock.motors.filter(function (m) { return m.proto !== "V3"; });
+    var chain = Promise.resolve(), fixed = 0, normal = 0, manual = [];
+    list.forEach(function (m) {
+      chain = chain.then(function () {
+        return APP.real.restFix(m.id, false).then(function (r) {
+          if (!r || !r.ok) { manual.push("#" + m.id + " " + (r && r.error || "无法核对")); return; }
+          if (r.status === "ok") {
+            normal++;
+            log.info("#" + m.id + " " + m.name + "：正常（差 " + U.fmt(r.short, 2) + "°，上电位置 " +
+              U.fmt(r.rest, 2) + "°）");
+            return;
+          }
+          if (r.status === "fix") {
+            return APP.real.restFix(m.id, true).then(function (res) {
+              if (!res || !res.ok) { manual.push("#" + m.id + " 修正未被确认"); return; }
+              fixed++;
+              log.ok("#" + m.id + " " + m.name + "：检测到差 " + U.fmt(r.short, 2) + "°（" +
+                Math.abs(r.turns) + " 圈），已自动修正显示偏移 " + U.fmt(res.e4, 2) + " → " +
+                U.fmt(res.new_e4, 2) + "°，显示回到 " + U.fmt(r.rest, 2) + "°");
+            });
+          }
+          if (r.status === "no_archive") { manual.push("#" + m.id + " 没有上电位置档案"); return; }
+          if (r.status === "not_integer") {
+            manual.push("#" + m.id + " 差 " + U.fmt(r.short, 2) + "°（非整圈，残差 " +
+              U.fmt(r.residual, 2) + "°）");
+            return;
+          }
+          manual.push("#" + m.id + " 状态 " + (r.status || "未知"));
+        }).catch(function (e) { manual.push("#" + m.id + " " + e.message); });
+      });
+    });
+    return chain.then(function () {
+      var tail = manual.length ? "；需人工处理：" + manual.join("；") : "";
+      log.info("断电丢圈核对完成：" + normal + " 台正常、" + fixed + " 台已自动修正" + tail);
+    });
+  };
+
   UI.init = function () {
     updateCollapseGlyphs();
     initSplitters();
@@ -2166,6 +2231,7 @@
     refreshDataAge();
     window.addEventListener("resize", function () { UI.chart.resize(); });
     bus.on("real-link", updateTopMode);
+    bus.on("bus-lost", UI.onBusLost);
     bus.on("rec-changed", function () {
       if (UI.renderSidebar) UI.renderSidebar();
     });
