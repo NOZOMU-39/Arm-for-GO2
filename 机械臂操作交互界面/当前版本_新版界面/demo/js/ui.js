@@ -2253,18 +2253,6 @@
         APP.real.clearRestGate();
         log.ok("已确认上电位置：Jetson 本地正在核对圈数（屏幕按钮/手柄 Back+Start 同样可以确认）");
         return;
-        UI.autoRestCheck().then(function (res) {
-          if (!res || !res.ok) { log.warn("核对未通过：运动指令继续被拦截，摆好后再点一次确认"); return; }
-          APP.real.clearRestGate();
-          var st = APP.real.status || {};
-          if (st.mode === 6 && APP.real.resetSafety) {
-            APP.real.resetSafety().then(function (r) {
-              if (r && r.ok) log.ok("整臂锁定已解除：" + (r.msg || ""));
-            }).catch(function () {});
-          }
-          APP.real.pushRestPose && APP.real.pushRestPose(mock.motors.filter(function (m) { return m.proto !== "V3"; }));
-          log.ok("已确认上电位置，可以继续操作");
-        });
       });
     }, 300);
   };

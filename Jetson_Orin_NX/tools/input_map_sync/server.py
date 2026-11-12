@@ -8,8 +8,10 @@
   GET  /api/health       健康检查，返回文件路径与是否已有一份配置
   GET  /api/input-map    取回当前保存的映射
   POST /api/input-map    写入映射（校验 schema=armgo2.input-map.v1，原子替换）
-  GET  /api/gamepad-ctl  读取界面→手柄控制状态（急停/失能请求）
+  GET  /api/gamepad-ctl  读取界面→手柄控制状态（急停/失能/掉电确认门）
   POST /api/gamepad-ctl  写入界面→手柄控制状态（只由 Windows 界面调用）
+                         白名单：estop、stopDisable、restConfirm、restConfirmBy、
+                         restGate、restGateReason；读-合并-写，不覆盖其它字段
 
 默认监听 0.0.0.0:8899，默认落盘 ~/.config/armgo2/input-map.json；
 可用环境变量覆盖：PORT、ARMG02_INPUT_MAP、ARMG02_GAMEPAD_CTL。
@@ -20,6 +22,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -31,6 +34,15 @@ STORE = os.environ.get("ARMG02_INPUT_MAP") or os.path.expanduser("~/.config/armg
 CTL = os.environ.get("ARMG02_GAMEPAD_CTL") or os.path.expanduser("~/.config/armgo2/gamepad-ctl.json")
 IMU_ROOT = os.environ.get("ARMG02_IMU_DATA") or os.path.expanduser("~/imu_data")
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+# 控制状态文件（gamepad-ctl.json）里允许界面写、也允许界面读的字段。
+# 2026-11-12 教训：旧实现只认 estop/stopDisable，restConfirm 被静默丢弃——界面点了
+# 「已摆好，确认并核对」，Jetson 手柄节点永远收不到，屏幕一直要求确认、两页面锁定
+# 状态也不同步（待办 #27，19:27:53 实测）。新增字段必须同时进这两个白名单，
+# 否则又是一次静默丢弃。
+CTL_BOOL_FIELDS = ("estop", "stopDisable", "restGate")
+CTL_TEXT_FIELDS = ("restConfirm", "restConfirmBy", "restGateReason")
+CTL_LOCK = threading.Lock()
 
 
 def imu_session_dir(name):
@@ -92,6 +104,57 @@ def save_ctl(obj):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, indent=2)
     os.replace(tmp, CTL)
+
+
+def _ctl_stamp():
+    """控制状态文件的身份指纹（inode + mtime 纳秒）。
+
+    手柄节点和屏幕程序都在写同一个文件（原子 replace，每次换 inode），
+    合并写期间指纹一变就说明别人改过，必须重读重合并，否则会把对方刚写的
+    restGate/estop 覆盖回旧值。
+    """
+    st = os.stat(CTL)
+    return (st.st_ino, st.st_mtime_ns)
+
+
+def merge_ctl(patch):
+    """读-合并-写控制状态：只覆盖 patch 里的字段，其余字段原样保留。
+
+    三条纪律：
+    1. 合并写，不是整份覆盖——文件里还有手柄节点写的 estop/restGate、
+       屏幕程序写的 restConfirmBy，界面这次只改一两个字段。
+    2. 写前重核指纹，被改过就重来（最多 5 轮）；同一进程内的并发 POST
+       由 CTL_LOCK 串行化。
+    3. 文件存在但读不出来时拒绝覆盖——当成空字典保存会把急停/失能状态
+       一次抹掉（fail-closed）。
+    """
+    with CTL_LOCK:
+        for _ in range(5):
+            try:
+                before = _ctl_stamp()
+            except FileNotFoundError:
+                before = None
+            state = load_ctl()
+            if state is None:
+                if before is not None:
+                    raise ValueError("控制状态文件读不出来，拒绝覆盖")
+                state = {}
+            if not isinstance(state, dict):
+                raise ValueError("控制状态不是 JSON 对象，拒绝覆盖")
+            state.update(patch)
+            # 统一盖新的 requestId：手柄节点靠它判断「这是新请求」，
+            # 只改 restConfirm 的请求也必须带着新 requestId 落盘。
+            state["requestId"] = str(time.time_ns())
+            state["savedAt"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds")
+            try:
+                after = _ctl_stamp()
+            except FileNotFoundError:
+                after = None
+            if after != before:
+                continue
+            save_ctl(state)
+            return state
+    raise RuntimeError("控制状态文件连续被改写，请稍后重试")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -220,29 +283,52 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 self._json(400, {"ok": False, "error": "需要 JSON 对象"})
                 return
-            estop = data.get("estop")
-            if estop is not None and not isinstance(estop, bool):
-                self._json(400, {"ok": False, "error": "estop 必须是 bool"})
+            patch = {}
+            bad = None
+            for key in CTL_BOOL_FIELDS:
+                val = data.get(key)
+                if val is None:
+                    continue
+                if not isinstance(val, bool):
+                    bad = "%s 必须是 bool" % key
+                    break
+                # stopDisable 只允许置真：手柄节点靠 0.5 s 一次的巡检来消费它，
+                # 界面若在同一窗口里又写一次 false，这次失能请求就被吞了（安全倒退）。
+                # 复位成 false 由手柄节点自己做完失能后写。
+                if key == "stopDisable" and not val:
+                    continue
+                patch[key] = val
+            if bad is None:
+                for key in CTL_TEXT_FIELDS:
+                    val = data.get(key)
+                    if val is None:
+                        continue
+                    if isinstance(val, (bool, dict, list)):
+                        bad = "%s 必须是字符串" % key
+                        break
+                    patch[key] = str(val)
+            if bad is not None:
+                self._json(400, {"ok": False, "error": bad})
                 return
-            stop = data.get("stopDisable")
-            if stop is not None and not isinstance(stop, bool):
-                self._json(400, {"ok": False, "error": "stopDisable 必须是 bool"})
+            # 不认识/不让界面写的字段单独报出来：静默忽略正是 #27 的病根，
+            # 以后多一个字段忘了加白名单，这里会立刻在界面日志里现形。
+            ignored = sorted(k for k in data if k not in CTL_BOOL_FIELDS and k not in CTL_TEXT_FIELDS)
+            if ignored:
+                print("[warn] 控制状态里有不允许界面写的字段，已忽略：%s" % ", ".join(ignored), flush=True)
+            if not patch:
+                self._json(400, {"ok": False, "ignored": ignored,
+                                 "error": "没有可写的字段（允许：%s）" %
+                                          "/".join(CTL_BOOL_FIELDS + CTL_TEXT_FIELDS)})
                 return
-            state = load_ctl() or {}
-            if estop is not None:
-                state["estop"] = estop
-            if stop:
-                state["stopDisable"] = True
-            state["requestId"] = str(time.time_ns())
-            state["savedAt"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds")
             try:
-                save_ctl(state)
+                state = merge_ctl(patch)
             except Exception as e:
                 self._json(500, {"ok": False, "error": "写盘失败：%s" % e})
                 return
-            print("[ctl] %s  estop=%s stopDisable=%s → %s" %
-                  (state["savedAt"], state.get("estop"), stop, CTL), flush=True)
-            self._json(200, {"ok": True, "state": state, "store": CTL})
+            print("[ctl] %s  %s → %s" %
+                  (state["savedAt"],
+                   " ".join("%s=%s" % (k, patch[k]) for k in sorted(patch)), CTL), flush=True)
+            self._json(200, {"ok": True, "state": state, "store": CTL, "ignored": ignored})
             return
         if not isinstance(data, dict) or data.get("schema") != SCHEMA:
             self._json(400, {"ok": False, "error": "schema 不对，期望 %s" % SCHEMA})
