@@ -1709,6 +1709,16 @@ window.APP = window.APP || {};
         REAL.status = obj;
         /* 控制器档位（整臂锁定等）必须让 UI 立刻知道：这里只转发，显示归 ui.js。 */
         bus.emit("lock-state", obj);
+        /* 断电/总线全失联后电机可能丢圈：记一次事件，交给界面向用户确认姿势后自动核对。
+           复位回 MANUAL 且四台重新在线后清标志，下一次断电还能再提示。 */
+        var _busLost = obj.mode === 6 || /全失联|掉线/.test(String(obj.alarm || ""));
+        if (_busLost && !REAL.busLost) {
+          REAL.busLost = true;
+          bus.emit("bus-lost", obj);
+        } else if (!_busLost && REAL.busLost && obj.mode === 1 &&
+                   (obj.online_ids || []).length === mock.motors.length) {
+          REAL.busLost = false;
+        }
       } else if (obj.type === "link") {
         REAL.link = !!obj.up;
       } else if (obj.type === "hello") {
