@@ -525,7 +525,7 @@ class Feedback:
             cr.set_line_width(1.2)
             cr.stroke()
             self.text(cr, bx + 10, by + 17,
-                      "掉电：摆到上电位置后按住 Back+Start 2 秒，或点右侧按钮", 12, WARN, False)
+                      "掉电：摆好各轴后确认", 12, WARN, False)
             btw, bth = 128, 26
             btx = bx + bw - btw - 4
             self._gate_btn = (btx, by, btw, bth)
