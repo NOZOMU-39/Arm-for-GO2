@@ -2176,41 +2176,93 @@
   /* 用户已确认「整臂在上电参考位」，所以这里不再用近默认位置防呆：
      物理姿态由人确认，数值上「差一整圈」就该按丢圈处理。 */
   UI.autoRestCheck = function () {
+    /* 两段式：先全部只读核对，再决定要不要写。
+       只要有一台「非整圈」（说明整臂根本不在参考位），就一台都不改；
+       没有任何一台能「ok」确认姿态时，也拒绝自动修正——否则会把工作姿态当参考位。 */
     var list = mock.motors.filter(function (m) { return m.proto !== "V3"; });
-    var chain = Promise.resolve(), fixed = 0, normal = 0, manual = [];
+    var results = [];
+    var chain = Promise.resolve();
     list.forEach(function (m) {
       chain = chain.then(function () {
         return APP.real.restFix(m.id, false).then(function (r) {
-          if (!r || !r.ok) { manual.push("#" + m.id + " " + (r && r.error || "无法核对")); return; }
-          if (r.status === "ok") {
-            normal++;
-            log.info("#" + m.id + " " + m.name + "：正常（差 " + U.fmt(r.short, 2) + "°，上电位置 " +
-              U.fmt(r.rest, 2) + "°）");
-            return;
-          }
-          if (r.status === "fix") {
-            return APP.real.restFix(m.id, true).then(function (res) {
-              if (!res || !res.ok) { manual.push("#" + m.id + " 修正未被确认"); return; }
-              fixed++;
-              log.ok("#" + m.id + " " + m.name + "：检测到差 " + U.fmt(r.short, 2) + "°（" +
-                Math.abs(r.turns) + " 圈），已自动修正显示偏移 " + U.fmt(res.e4, 2) + " → " +
-                U.fmt(res.new_e4, 2) + "°，显示回到 " + U.fmt(r.rest, 2) + "°");
-            });
-          }
-          if (r.status === "no_archive") { manual.push("#" + m.id + " 没有上电位置档案"); return; }
-          if (r.status === "not_integer") {
-            manual.push("#" + m.id + " 差 " + U.fmt(r.short, 2) + "°（非整圈，残差 " +
-              U.fmt(r.residual, 2) + "°）");
-            return;
-          }
-          manual.push("#" + m.id + " 状态 " + (r.status || "未知"));
-        }).catch(function (e) { manual.push("#" + m.id + " " + e.message); });
+          results.push({ m: m, r: r || { ok: false, error: "无法核对" } });
+        }).catch(function (e) {
+          results.push({ m: m, r: { ok: false, error: e.message } });
+        });
       });
     });
     return chain.then(function () {
-      var tail = manual.length ? "；需人工处理：" + manual.join("；") : "";
-      log.info("断电丢圈核对完成：" + normal + " 台正常、" + fixed + " 台已自动修正" + tail);
+      var bad = results.filter(function (x) {
+        var s = x.r && x.r.status;
+        return s === "not_integer" || s === "bad_turn";
+      });
+      var normal = results.filter(function (x) { return x.r && x.r.status === "ok"; }).length;
+      var fixes = results.filter(function (x) { return x.r && x.r.status === "fix"; });
+      if (bad.length) {
+        log.error("整臂不在上电参考位，未做任何修正：" + bad.map(function (x) {
+          return "#" + x.m.id + " 差 " + U.fmt(x.r.short, 2) + "°（非整圈）";
+        }).join("；") + "——请把各轴摆到参考位后重新核对");
+        return { ok: false };
+      }
+      if (!normal && fixes.length) {
+        log.error("没有任何一台能确认已在参考位（全部差整圈），拒绝自动修正——请先摆好再核对");
+        return { ok: false };
+      }
+      var seq = Promise.resolve(), fixed = 0;
+      fixes.forEach(function (x) {
+        seq = seq.then(function () {
+          var r = x.r;
+          return APP.real.restFix(r.motor_id, true).then(function (res) {
+            if (!res || !res.ok) {
+              log.warn("#" + x.m.id + " 修正未被确认：" + (res && res.error || ""));
+              return;
+            }
+            fixed++;
+            log.ok("#" + x.m.id + " " + x.m.name + "：检测到差 " + U.fmt(r.short, 2) + "°（" +
+              Math.abs(r.turns) + " 圈），已自动修正显示偏移 " + U.fmt(res.e4, 2) + " → " +
+              U.fmt(res.new_e4, 2) + "°，显示回到 " + U.fmt(r.rest, 2) + "°");
+          });
+        });
+      });
+      return seq.then(function () {
+        log.info("断电丢圈核对完成：" + normal + " 台正常、" + fixed + " 台已自动修正" +
+          (fixes.length > fixed ? "；" + (fixes.length - fixed) + " 台修正未确认" : ""));
+        return { ok: true };
+      });
     });
+  };
+
+  /* ---------- 掉电强制绑定：单台/部分电机异常掉线 ---------- */
+  UI._restGateBusy = false;
+
+  UI.onRestGate = function (d) {
+    if (UI._restGateBusy) return;
+    if (!APP.real || !APP.real.active) return;
+    UI._restGateBusy = true;
+    var lost = (d && d.lost) || [];
+    var msg = "检测到电机异常掉线：" + lost.map(function (i) { return "#" + i; }).join("、") + "\n\n" +
+      "掉电后电机会自由下落，可能已经丢圈（界面显示的角度会与真实姿态差整数圈）。\n" +
+      "请先把整臂摆到上电位置——就是上次「记录上电位置」时的姿态，各轴对好——\n" +
+      "再点下面的「已摆好，确认并核对」。\n\n" +
+      "确认前所有运动指令都会被拦下；核对只改控制器里的显示偏移，不改限位、不写电机、不发运动。";
+    setTimeout(function () {
+      UI.confirm("掉电强制确认（上电位置）", msg, "已摆好，确认并核对").then(function (ok) {
+        UI._restGateBusy = false;
+        if (!ok) { log.warn("未确认上电位置：运动指令继续被拦截"); return; }
+        UI.autoRestCheck().then(function (res) {
+          if (!res || !res.ok) { log.warn("核对未通过：运动指令继续被拦截，摆好后再点一次确认"); return; }
+          APP.real.clearRestGate();
+          var st = APP.real.status || {};
+          if (st.mode === 6 && APP.real.resetSafety) {
+            APP.real.resetSafety().then(function (r) {
+              if (r && r.ok) log.ok("整臂锁定已解除：" + (r.msg || ""));
+            }).catch(function () {});
+          }
+          APP.real.pushRestPose && APP.real.pushRestPose(mock.motors.filter(function (m) { return m.proto !== "V3"; }));
+          log.ok("已确认上电位置，可以继续操作");
+        });
+      });
+    }, 300);
   };
 
   UI.init = function () {
@@ -2232,6 +2284,7 @@
     window.addEventListener("resize", function () { UI.chart.resize(); });
     bus.on("real-link", updateTopMode);
     bus.on("bus-lost", UI.onBusLost);
+    bus.on("rest-gate", UI.onRestGate);
     bus.on("rec-changed", function () {
       if (UI.renderSidebar) UI.renderSidebar();
     });

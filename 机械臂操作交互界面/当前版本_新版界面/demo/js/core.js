@@ -404,6 +404,11 @@ window.APP = window.APP || {};
   /* 真机语义指令：real_bridge 未以 --allow-commands 启动时会被 403 拒绝，这里只负责发。 */
   function sendRealCmd(id, kind, deg, spd) {
     if (!(APP.real && APP.real.active)) return false;
+    /* 上电位置确认门：确认前只放行停止保持（3）与失能（4），其余一律拦下 */
+    if (REAL.restGate && [1, 2, 5, 6, 7].indexOf(Number(kind)) >= 0) {
+      log.error("需先确认上电位置：已拦截运动指令（摆好电机后在提示框里确认）");
+      return false;
+    }
     var k = Number(kind);
     /* 记下每台最近一条运动类指令：控制器回「已失能」时据此自动补停止保持再重发。
        安全类（3 停止保持 / 4 失能 / 7 使能）不记，避免把停止或失能再发一遍。 */
@@ -1455,6 +1460,7 @@ window.APP = window.APP || {};
         body: JSON.stringify({ motor_id: Number(id), calib_deg: Number(calibDeg) })
       }).then(function (r) { return r.json(); });
     },
+    clearRestGate: function () { REAL.restGate = false; },
     restFix: function (id, apply) {
       /* 上电参考位核对/修正 → bridge /rest/fix → 网关 0x0F → controller 档案。
          apply=false 只核对；apply=true 只写显示偏移 E4，不发运动。 */
@@ -1707,6 +1713,15 @@ window.APP = window.APP || {};
         }
       } else if (obj.type === "status") {
         REAL.status = obj;
+        /* 掉电强制绑定：任意一台从在线变离线（且不是整臂断）都要人确认上电位置。
+           整臂全失联由下面的 bus-lost 处理，这里只抓单台/部分掉线。 */
+        var _on = (obj.online_ids || []).map(Number);
+        var _lost = (REAL.onlineIds || []).filter(function (id) { return _on.indexOf(id) < 0; });
+        REAL.onlineIds = _on;
+        if (_lost.length && _on.length > 0 && obj.mode !== 6 && !REAL.restGate) {
+          REAL.restGate = true;
+          bus.emit("rest-gate", { lost: _lost, status: obj });
+        }
         /* 控制器档位（整臂锁定等）必须让 UI 立刻知道：这里只转发，显示归 ui.js。 */
         bus.emit("lock-state", obj);
         /* 断电/总线全失联后电机可能丢圈：记一次事件，交给界面向用户确认姿势后自动核对。
