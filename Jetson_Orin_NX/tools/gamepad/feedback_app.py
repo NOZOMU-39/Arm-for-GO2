@@ -137,10 +137,12 @@ class Joy:
 
 class Feedback:
     def __init__(self):
-        cfg = load_json(STORE, DEFAULT_MAP)
-        self.map = cfg.get("map", {}).get("gamepad", {}) or {}
-        self.triggers = cfg.get("triggers", {}) or {}
-        self.deadzone = float(cfg.get("gamepad", {}).get("deadzone", 0.35))
+        self._map_mtime = 0.0
+        self.apply_map(load_json(STORE, DEFAULT_MAP))
+        try:
+            self._map_mtime = os.path.getmtime(STORE)
+        except OSError:
+            pass
         self.joy = Joy()
         self.action = ""
         self.hint = ""
@@ -150,18 +152,6 @@ class Feedback:
         self.estop = False
         self.stop_disable = False
         self._ctl_mtime = 0.0
-
-        self.axis_bind = {}
-        self.button_bind = {}
-        for act, b in self.map.items():
-            try:
-                idx, d = int(b.get("index", -1)), int(b.get("dir", 1))
-            except (TypeError, ValueError):
-                continue
-            if b.get("type") == "axis" and idx in B2L_AXIS:
-                self.axis_bind.setdefault(B2L_AXIS[idx], []).append((act, d))
-            elif b.get("type") == "button" and idx in B2L_BUTTON:
-                self.button_bind.setdefault(B2L_BUTTON[idx], []).append((act, d))
 
         self.win = Gtk.Window()
         self.win.set_title("手柄反馈")
@@ -176,6 +166,41 @@ class Feedback:
         self.win.add(self.area)
         self.win.connect("destroy", Gtk.main_quit)
         GLib.timeout_add(33, self.tick)
+
+    # ---- 映射 ----
+    def apply_map(self, cfg):
+        cfg = cfg or DEFAULT_MAP
+        self.map = cfg.get("map", {}).get("gamepad", {}) or {}
+        self.triggers = cfg.get("triggers", {}) or {}
+        try:
+            self.deadzone = float(cfg.get("gamepad", {}).get("deadzone", 0.35))
+        except (TypeError, ValueError):
+            self.deadzone = 0.35
+        self.axis_bind = {}
+        self.button_bind = {}
+        for act, b in self.map.items():
+            if not isinstance(b, dict):
+                continue
+            try:
+                idx, d = int(b.get("index", -1)), int(b.get("dir", 1))
+            except (TypeError, ValueError):
+                continue
+            if b.get("type") == "axis" and idx in B2L_AXIS:
+                self.axis_bind.setdefault(B2L_AXIS[idx], []).append((act, d))
+            elif b.get("type") == "button" and idx in B2L_BUTTON:
+                self.button_bind.setdefault(B2L_BUTTON[idx], []).append((act, d))
+        self.axis_on = {}
+
+    def refresh_map(self):
+        try:
+            m = os.path.getmtime(STORE)
+        except OSError:
+            return
+        if m == self._map_mtime:
+            return
+        self._map_mtime = m
+        self.apply_map(load_json(STORE, DEFAULT_MAP))
+        print("[map] 映射已重新载入", flush=True)
 
     # ---- 状态 ----
     def note(self, act, hint):
@@ -236,6 +261,7 @@ class Feedback:
             self.win.show_all()
         elif not want and self.win.get_visible():
             self.win.hide()
+        self.refresh_map()
         self.refresh_ctl()
         self.area.queue_draw()
         return True
