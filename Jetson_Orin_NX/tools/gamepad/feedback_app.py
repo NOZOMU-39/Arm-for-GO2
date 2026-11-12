@@ -184,6 +184,7 @@ class Feedback:
         self._io_id = None
         self._devwatch = None
         self._show_timer = None
+        self._hide_timer = None
         self._dev_present = os.path.exists(DEV)
         self._watch_map()
         self._watch_device()
@@ -319,17 +320,29 @@ class Feedback:
         print("[dev] %s js0" % action, flush=True)
         if action == "add":
             self._dev_present = True
-            # 接收器插上后常出现「先枚举一次、1~2 s 后 USB 复位再枚举」的现象
-            # （内核日志里是 disconnect + new device number）。这里要求设备
-            # 连续稳定 2 s 才显示窗口；期间任何 remove 都会取消，避免关→开→关。
-            if self._show_timer is not None:
-                GLib.source_remove(self._show_timer)
-            self._show_timer = GLib.timeout_add(2000, self._delayed_attach)
+            if self._hide_timer is not None:
+                GLib.source_remove(self._hide_timer)
+                self._hide_timer = None
+            if not self.win.get_visible() and self._show_timer is None:
+                self._show_timer = GLib.timeout_add(500, self._delayed_attach)
         else:
             self._dev_present = False
             if self._show_timer is not None:
                 GLib.source_remove(self._show_timer)
                 self._show_timer = None
+            self._schedule_hide()
+        return False
+
+    def _schedule_hide(self):
+        """USB 接收器会自己复位重枚举（内核 disconnect + new device），间隔 1~10 s。
+        这里给它 8 s 宽限：宽限内重新出现就不关窗，真的拔掉才在 8 s 后关闭。"""
+        if self._hide_timer is None:
+            print("[dev] 8 s 后无设备则隐藏", flush=True)
+            self._hide_timer = GLib.timeout_add(8000, self._delayed_hide)
+
+    def _delayed_hide(self):
+        self._hide_timer = None
+        if not self._dev_present:
             self._detach_js()
         return False
 
@@ -392,9 +405,7 @@ class Feedback:
             if self._io_id is not None:
                 GLib.source_remove(self._io_id)
                 self._io_id = None
-            if self.win.get_visible():
-                print("[dev] hide %s (read HUP)" % time.strftime("%H:%M:%S"), flush=True)
-                self.win.hide()
+            self._schedule_hide()
             return False
         if evs:
             self.on_events(evs)
