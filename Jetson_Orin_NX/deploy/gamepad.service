@@ -1,6 +1,6 @@
 [Unit]
 Description=Jetson gamepad -> /arm/remote_cmd (js0)
-After=network.target arm-telemetry.service
+After=network.target arm-motion.service arm-telemetry.service
 StartLimitIntervalSec=0
 
 [Service]

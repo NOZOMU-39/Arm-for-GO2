@@ -21,6 +21,7 @@ import re
 import select
 import struct
 import sys
+import threading
 import time
 
 import rclpy
@@ -28,6 +29,8 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 from arm_interfaces.msg import JointCmd, MotorState
+
+from rumble import connect_feedback
 
 SCHEMA = "armgo2.input-map.v1"
 STORE = os.path.expanduser("~/.config/armgo2/input-map.json")
@@ -182,6 +185,7 @@ class GamepadNode(Node):
         self.ctl_mtime = 0.0
         self.ctl_check_at = 0.0
         self.ctl_request_id = ""
+        self._announced = False     # 连接成功提示（振动）是否已给过；拔插后重来
         self.reload_at = time.monotonic()
         qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
         # 外部映射设备只走低频遥控通道；controller 负责排队/限幅/急停安全链。
@@ -348,6 +352,24 @@ class GamepadNode(Node):
         else:
             self._event("命令 #%s 控制器报已失能：已补停止保持" % mid, action="rearm", motor_id=mid)
         print("[warn] #%s 控制器报已失能：已补 stop-hold（kind=%s 重发）" % (mid, kind), flush=True)
+
+    def _announce(self):
+        """连接成功提示：手柄振三下（不同于上电时固件自己那一长下）。
+
+        条件 = js0 已打开 + 已收到电机状态（说明 Jetson 侧 controller 在跑）。
+        手柄不支持力反馈时只打一行日志，不影响控制。
+        """
+        self._announced = True
+
+        def run():
+            ok, why = connect_feedback()
+            if ok:
+                print("[ok] 手柄已连上 Jetson（%d 台电机在线），已振动提示" % len(self.motor_ids), flush=True)
+                self._event("手柄已连接 Jetson", action="connected")
+            else:
+                print("[info] 手柄不支持振动，连接提示跳过：%s" % why, flush=True)
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _on_state(self, msg):
         mid = int(msg.motor_id)
@@ -671,6 +693,7 @@ class GamepadNode(Node):
         self._read_ctl()
         if self.js.fd is None:
             # 拔掉时先停掉当前速度，再尝试重新打开；controller 另有 350ms 看门狗兜底。
+            self._announced = False     # 重新插上后再给一次连接提示
             if self.jog_dir and self.jog_id is not None:
                 self._publish(self.jog_id, 3)
             self.jog_dir = 0
@@ -682,6 +705,8 @@ class GamepadNode(Node):
             self.js.open()
             if self.js.fd is None:
                 return
+        if not self._announced and self.motor_ids:
+            self._announce()
         evs = self.js.read(0.0)
         for kind, num, value in evs:
             self._raw(kind, num, value)
