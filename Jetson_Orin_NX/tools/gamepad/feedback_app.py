@@ -319,11 +319,12 @@ class Feedback:
         print("[dev] %s js0" % action, flush=True)
         if action == "add":
             self._dev_present = True
-            # 起停/插拔瞬间 udev 会连着发事件，节点也可能晚几十毫秒才可用；
-            # 延迟 250 ms 再显示，期间若来了 remove 就取消，避免窗口闪一下又关。
+            # 接收器插上后常出现「先枚举一次、1~2 s 后 USB 复位再枚举」的现象
+            # （内核日志里是 disconnect + new device number）。这里要求设备
+            # 连续稳定 2 s 才显示窗口；期间任何 remove 都会取消，避免关→开→关。
             if self._show_timer is not None:
                 GLib.source_remove(self._show_timer)
-            self._show_timer = GLib.timeout_add(250, self._delayed_attach)
+            self._show_timer = GLib.timeout_add(2000, self._delayed_attach)
         else:
             self._dev_present = False
             if self._show_timer is not None:
