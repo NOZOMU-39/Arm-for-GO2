@@ -164,6 +164,8 @@ class Feedback:
         self.axis_on = {}
         self.estop = False
         self.stop_disable = False
+        self.rest_gate = False
+        self.gate_reason = ""
         self._ctl_mtime = 0.0
 
         self.win = Gtk.Window()
@@ -299,6 +301,8 @@ class Feedback:
         ctl = load_json(CTL_STORE, {})
         self.estop = bool(ctl.get("estop"))
         self.stop_disable = bool(ctl.get("stopDisable"))
+        self.rest_gate = bool(ctl.get("restGate"))
+        self.gate_reason = str(ctl.get("restGateReason") or "")
 
     # ---- 设备 ----
     def _watch_device(self):
@@ -478,13 +482,26 @@ class Feedback:
 
         top = m + 34
         left_w = (w - 2 * m) * 0.58
-        self.paint_pad(cr, m, top, left_w, h - top - m)
+        gate_h = 34 if self.rest_gate else 0
+        self.paint_pad(cr, m, top, left_w, h - top - m - gate_h)
         rx = m + left_w + 16
         rw = w - rx - m
         self.paint_lock(cr, rx, top, rw, 54)
         card_y = top + 54 + 12
         self.paint_card(cr, rx, card_y, rw, 112)
         self.paint_history(cr, rx, card_y + 112 + 14, rw, h - card_y - 126 - m)
+        if self.rest_gate:
+            # 掉电强制绑定：提示必须摆到上电位置并手动确认（Back+Start 长按）
+            bx, by = m + 10, h - m - 30
+            bw = left_w - 20
+            self.rr(cr, bx, by, bw, 26, 8)
+            cr.set_source_rgba(*WARN, 0.22)
+            cr.fill_preserve()
+            cr.set_source_rgba(*WARN, 0.9)
+            cr.set_line_width(1.2)
+            cr.stroke()
+            self.text(cr, bx + bw / 2, by + 17,
+                      "掉电：摆到上电位置后按住 Back+Start 2 秒确认", 12, WARN, True, "center")
         return False
 
     # ---- 手柄 ----

@@ -29,6 +29,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 from arm_interfaces.msg import JointCmd, MotorState
+from arm_interfaces.srv import SafetyReset
 
 from filewatch import DirWatch
 from rumble import connect_feedback
@@ -190,6 +191,9 @@ class GamepadNode(Node):
         self._ctl_dirty = False
         self._watch = None
         self._announced = False     # 连接成功提示（振动）是否已给过；拔插后重来
+        self._rest_gate = False     # 掉电强制绑定：电机异常掉线后，须摆到上电位置并手动确认
+        self._gate_chord = 0.0      # Back+Start 长按起点
+        self._online = {}           # 上一次各台在线状态，用来抓 online -> offline 的跳变
         self.reload_at = time.monotonic()
         qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
         # 外部映射设备只走低频遥控通道；controller 负责排队/限幅/急停安全链。
@@ -198,6 +202,7 @@ class GamepadNode(Node):
         self.pub_raw = self.create_publisher(String, "/arm/gamepad_raw", qos)
         self.create_subscription(MotorState, "/arm/motor_states", self._on_state, qos)
         self.create_subscription(String, "/arm/cmd_result", self._on_cmd_result, qos)
+        self.cli_reset = self.create_client(SafetyReset, "/safety_reset")
         self.create_timer(0.02, self._tick)
         self._read_ctl(force=True)
         # 手柄每次连上都要求解锁：断开或服务重启后，哪怕上次是「已解锁」，
@@ -403,6 +408,12 @@ class GamepadNode(Node):
 
     def _on_state(self, msg):
         mid = int(msg.motor_id)
+        was_on = self._online.get(mid)
+        now_on = bool(msg.online)
+        self._online[mid] = now_on
+        if was_on is True and not now_on:
+            # 掉电强制绑定：任何一台从在线变离线都要求重新确认上电位置
+            self._enter_rest_gate("电机 #%d 突然掉线" % mid)
         if mid not in self.motor_ids:
             self.motor_ids.append(mid)
             self.motor_ids.sort()
@@ -534,6 +545,9 @@ class GamepadNode(Node):
         return False
 
     def _publish(self, mid, kind, deg=0.0, spd=0.0):
+        # 上电位置确认门：确认前只允许停止保持（kind=3），其余运动/失能/使能一律不发
+        if self._rest_gate and int(kind) in (1, 2, 4, 5, 6, 7):
+            return None
         msg = JointCmd()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.seq = self.seq
@@ -718,6 +732,33 @@ class GamepadNode(Node):
             speed = base * (float((self.map_cfg.get("jog") or {}).get("fastMul", 5)) if self._fast_pressed() else 1.0)
             self._publish(self.selected, 6, spd=wanted * speed)
 
+    def _enter_rest_gate(self, reason):
+        if self._rest_gate:
+            return
+        self._rest_gate = True
+        self._gate_chord = 0.0
+        self._set_estop(True, source=reason)
+        self._write_ctl(restGate=True, restGateReason=reason)
+        self._event("需确认上电位置：" + reason, action="rest_gate")
+        print("[warn] 上电位置确认门：%s（摆好电机后按住 Back+Start 2 秒确认）" % reason, flush=True)
+
+    def _confirm_rest_gate(self):
+        self._rest_gate = False
+        self._gate_chord = 0.0
+        self._write_ctl(restGate=False, restGateReason="")
+        self._event("已确认电机在上电位置，可继续操作", action="rest_ok")
+        print("[ok] 上电位置确认完成（Back+Start 长按）", flush=True)
+        try:
+            if self.cli_reset.service_is_ready():
+                fut = self.cli_reset.call_async(SafetyReset.Request())
+                fut.add_done_callback(lambda f: print(
+                    "[info] SafetyReset：%s" % (getattr(f.result(), "msg", "") or "ok"), flush=True))
+            else:
+                print("[warn] /safety_reset 未就绪，整臂锁定请在界面点「复位整臂锁定」", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print("[warn] 调用 SafetyReset 失败: %s" % exc, flush=True)
+        self._set_estop(False, source="确认上电位置（手柄）")
+
     def _tick(self):
         if self._watch is not None:
             if self._map_dirty:
@@ -750,6 +791,15 @@ class GamepadNode(Node):
                 return
             self._pad_was = True
             self._set_estop(True, source="手柄连接")
+        if self._rest_gate:
+            now_g = time.monotonic()
+            if self.js.buttons.get(6) and self.js.buttons.get(7):
+                if not self._gate_chord:
+                    self._gate_chord = now_g
+                elif now_g - self._gate_chord >= 2.0:
+                    self._confirm_rest_gate()
+            else:
+                self._gate_chord = 0.0
         if not self._announced and self.motor_ids:
             self._announce()
         evs = self.js.read(0.0)
