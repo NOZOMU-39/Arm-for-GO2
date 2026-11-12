@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""情报站自检：目录页 ↔ 分册、每册唯一「最后更新」、Markdown 内链可解析。
+"""情报站自检：目录页 ↔ 分册、每册唯一「最后更新」、Markdown 内链、01 快照形态、99 大小。
 
 用法：
     python AI间交流/check_intel.py
@@ -21,6 +21,12 @@ DATE_LINE = re.compile(r"^最后更新：(\d{4}-\d{2}-\d{2})\s*$")
 MD_LINK = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 BOOK_NAME = re.compile(r"^\d{2}_.+\.md$")
 SKIP_PREFIX = ("http://", "https://", "mailto:", "#")
+DATED_BLOCK = re.compile(r"^>\s*(?:\*\*)?2026-\d{2}-\d{2}")
+SNAPSHOT_SECTIONS = ("## 当前状态", "## 待办总表", "## 安全边界", "## 历史与细节")
+MAX_01_LINES = 80
+MAX_01_CHARS = 8000
+MAX_99_LINES = 120
+MAX_99_CHARS = 12000
 
 
 def read_utf8(path: Path) -> str:
@@ -54,6 +60,32 @@ def check_links(path: Path, text: str, errors: list[str]) -> None:
         resolved = (path.parent / target).resolve()
         if not resolved.exists():
             errors.append(f"{path}: 内链不存在: {raw}")
+
+
+def check_01_snapshot(path: Path, text: str, errors: list[str]) -> None:
+    """01 必须是状态快照，不是按时间追加的事件日志。"""
+    lines = text.splitlines()
+    if len(lines) > MAX_01_LINES:
+        errors.append(f"{path}: {len(lines)} 行，超过 01 上限 {MAX_01_LINES} 行；过程写模块 AGENTS/99")
+    if len(text) > MAX_01_CHARS:
+        errors.append(f"{path}: {len(text)} 字符，超过 01 上限 {MAX_01_CHARS}；过程写模块 AGENTS/99")
+    for section in SNAPSHOT_SECTIONS:
+        if section not in text:
+            errors.append(f"{path}: 缺少必需章节 {section!r}")
+    dated = [ln for ln in lines if DATED_BLOCK.match(ln)]
+    if dated:
+        errors.append(
+            f"{path}: 仍有 {len(dated)} 个按日期追加的块；01 只能是状态快照，过程写到模块 AGENTS/99"
+        )
+
+
+def check_99_size(path: Path, text: str, errors: list[str]) -> None:
+    """99 是一行式摘要日志，不是过程档案。"""
+    lines = text.splitlines()
+    if len(lines) > MAX_99_LINES:
+        errors.append(f"{path}: {len(lines)} 行，超过 99 上限 {MAX_99_LINES} 行；详细过程归模块 AGENTS/git")
+    if len(text) > MAX_99_CHARS:
+        errors.append(f"{path}: {len(text)} 字符，超过 99 上限 {MAX_99_CHARS}；详细过程归模块 AGENTS/git")
 
 
 def main() -> int:
@@ -120,6 +152,10 @@ def main() -> int:
         text = read_utf8(book)
         check_date_line(book, text, errors)
         check_links(book, text, errors)
+        if book.name == "01_当前状态.md":
+            check_01_snapshot(book, text, errors)
+        elif book.name == "99_变更记录.md":
+            check_99_size(book, text, errors)
 
     # 99 的原文口径：git 取回，不搬原文
     n99 = books_dir / "99_变更记录.md"
@@ -136,7 +172,7 @@ def main() -> int:
             print(" - " + e)
         return 1
 
-    print(f"OK: 目录页 1 个、分册 {len(books)} 个、目录表 {table_rows} 行；日期与内链均通过。")
+    print(f"OK: 目录页 1 个、分册 {len(books)} 个、目录表 {table_rows} 行；日期/内链/01 快照/99 大小均通过。")
     return 0
 
 
