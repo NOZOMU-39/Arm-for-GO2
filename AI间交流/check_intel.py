@@ -23,6 +23,8 @@ BOOK_NAME = re.compile(r"^\d{2}_.+\.md$")
 SKIP_PREFIX = ("http://", "https://", "mailto:", "#")
 DATED_BLOCK = re.compile(r"^>\s*(?:\*\*)?2026-\d{2}-\d{2}")
 SNAPSHOT_SECTIONS = ("## 当前状态", "## 待办总表", "## 安全边界", "## 历史与细节")
+SNAPSHOT_H2 = ("## 项目口径", "## 当前状态", "## 待办总表", "## 安全边界", "## 历史与细节")
+DATED_HEADING = re.compile(r"^#{2,3}\s*2026-\d{2}-\d{2}")
 MAX_01_LINES = 80
 MAX_01_CHARS = 8000
 MAX_99_LINES = 120
@@ -72,6 +74,14 @@ def check_01_snapshot(path: Path, text: str, errors: list[str]) -> None:
     for section in SNAPSHOT_SECTIONS:
         if section not in text:
             errors.append(f"{path}: 缺少必需章节 {section!r}")
+    h2 = [ln.strip() for ln in lines if ln.startswith("## ")]
+    if len(h2) != len(SNAPSHOT_H2) or set(h2) != set(SNAPSHOT_H2):
+        errors.append(
+            f"{path}: 01 的二级标题必须恰好是 {SNAPSHOT_H2}（新增/改名章节须用户同意）"
+        )
+    dated_headings = [ln for ln in lines if DATED_HEADING.match(ln)]
+    if dated_headings:
+        errors.append(f"{path}: 出现按日期命名的章节；01 禁止按时间追加")
     dated = [ln for ln in lines if DATED_BLOCK.match(ln)]
     if dated:
         errors.append(
