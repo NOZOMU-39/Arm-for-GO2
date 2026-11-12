@@ -460,23 +460,28 @@ class Feedback:
         if self.hint:
             self.text(cr, x + 14, y + h - 14, "触发方式：" + self.hint, 11, DIM)
 
+        marks = []
         if self.estop:
-            self.chip(cr, x + w - 14, y + 52, "急停 已锁存")
+            marks.append("急停 已锁存")
         if self.stop_disable:
-            self.chip(cr, x + w - 14, y + 78, "已停止（失能）")
+            marks.append("已停止（失能）")
+        cx = x + w - 14
+        for s in reversed(marks):
+            cx = self.chip(cr, cx, y + 15, s) - 8
 
     def chip(self, cr, x, y, s):
-        cr.set_font_size(12)
+        cr.set_font_size(11)
         tw = cr.text_extents(s).width
-        bw, bh = tw + 20, 22
+        bw, bh = tw + 18, 20
         bx = x - bw
         self.rr(cr, bx, y - bh / 2, bw, bh, 6)
         cr.set_source_rgba(*WARN, 0.16)
         cr.fill_preserve()
         cr.set_source_rgba(*WARN, 0.85)
-        cr.set_line_width(1.2)
+        cr.set_line_width(1.1)
         cr.stroke()
-        self.text(cr, bx + bw / 2, y + 4.5, s, 12, WARN, True, "center")
+        self.text(cr, bx + bw / 2, y + 4, s, 11, WARN, True, "center")
+        return bx
 
     def paint_history(self, cr, x, y, w, h):
         self.text(cr, x, y + 10, "最近操作", 11, DIM)
