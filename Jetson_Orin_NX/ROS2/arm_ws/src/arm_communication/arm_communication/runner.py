@@ -74,6 +74,8 @@ class ReadOnlyRunner:
         self.motor_scales = {m.motor_id: AdaptiveScale() for m in book.motors}
         self._gap_s = {m.motor_id: m.min_self_gap_ms / 1000.0 for m in book.motors}
         self._window_s = {m.motor_id: m.reply_window_ms / 1000.0 for m in book.motors}
+        self._timeout_s = {m.motor_id: m.reply_timeout_ms / 1000.0 for m in book.motors}
+        self._wait_ms: dict[int, list[float]] = {}
         self._quiet_until = 0.0
         self._last_tx_pc: dict[int, float] = {}
         self.cache = StateCache([m.motor_id for m in book.motors])
@@ -124,6 +126,28 @@ class ReadOnlyRunner:
             n += 1
         return n
 
+    # ---- 保留回复槽 -----------------------------------------------------
+    def _wait_reply(self, mid: int, cmd: int, timeout_s: float) -> float:
+        """发完查询后静止等这台回话，应答一到立刻返回。
+
+        为什么不是固定窗口：2026-11-14 实测 #3 的应答中位 3.27 ms、最慢约 6 ms，
+        固定 2 ms 窗口会在应答到达前就被别的帧占走（丢 70%）。等应答能把
+        「慢回话的台」和「快回话的台」放进同一个时间表，快台只在真慢时才付代价。
+        返回实际等待秒数；超时也返回（那一帧计入丢包）。
+        """
+        key = (mid, cmd)
+        before = self._recv.get(key, 0)
+        t0 = time.perf_counter()
+        deadline = t0 + timeout_s
+        while time.perf_counter() < deadline:
+            self._pump()
+            if self._recv.get(key, 0) > before:
+                break
+            time.sleep(0.0002)
+        wait = time.perf_counter() - t0
+        self._wait_ms.setdefault(mid, []).append(wait * 1000.0)
+        return wait
+
     # ---- 主循环 ---------------------------------------------------------
     def run(self, minutes: float, window_s: float) -> dict:
         self.dev.open()
@@ -151,6 +175,11 @@ class ReadOnlyRunner:
                     t_tx = self.dev.send(QUERY_PREFIX + mid, bytes([slot.command, 0, 0, 0, 0, 0, 0, 0]))
                     self._last_tx_pc[mid] = time.perf_counter()
                     self._quiet_until = self._last_tx_pc[mid] + self._window_s[mid]
+                    wait_s = self._timeout_s.get(mid, 0.0)
+                    if wait_s > 0.0:
+                        # 保留回复槽：等应答（或超时）期间不发任何别的帧，应答到手就放开
+                        self._wait_reply(mid, slot.command, wait_s)
+                        self._quiet_until = time.perf_counter()
                     if self.recorder:
                         self.recorder.record(t_tx, QUERY_PREFIX + mid,
                                              bytes([slot.command, 0, 0, 0, 0, 0, 0, 0]), tx=True)
@@ -234,6 +263,7 @@ class ReadOnlyRunner:
                                               if s else None}
                             for (m, c), s in sorted(self._sent.items())},
             "reply_gap_ms": {str(mid): _stats(gaps[-20000:]) for mid, gaps in self._reply_gaps.items()},
+            "reply_wait_ms": {str(mid): _stats(v[-20000:]) for mid, v in self._wait_ms.items()},
             "windows": reports[-3:],
         }
         if self.recorder:
