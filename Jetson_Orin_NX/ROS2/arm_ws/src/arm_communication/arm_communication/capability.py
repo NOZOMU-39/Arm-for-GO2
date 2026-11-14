@@ -54,6 +54,10 @@ class MotorCapability:
     # 2026-11-14 实测：#3 在别的台持续发帧时，应答只有在总线静默 ≥1.5 ms 时才回来
     # （静默 0 ms → 66%，1.5 ms → 95%，3 ms → 99.8%）。默认 0 = 不需要保护。
     reply_window_ms: float = 0.0
+    # 回复超时：执行侧发完这一帧后，静止等应答最多等这么久；应答一到就立刻放开总线。
+    # 与 reply_window_ms 的分工：window 是「排计划时按多少毫秒占总线」的期望值，
+    # timeout 是「最长允许占多久」的硬上限（要覆盖慢回话的台，如 #3 实测 3.3–6 ms）。
+    reply_timeout_ms: float = 0.0
     model: str = ""
     round_trip_ms: dict[int, float] = field(default_factory=dict)
 
@@ -126,6 +130,7 @@ def from_registry(registry: list[dict], profile: dict | None = None,
         prof = per_motor.get(str(mid)) or {}
         gap = float(prof.get("min_self_gap_ms", PROTOCOL_DEFAULT_GAP_MS.get(proto, 2.0)))
         window = float(prof.get("reply_window_ms", 0.0))
+        timeout = float(prof.get("reply_timeout_ms", 0.0))
         rt = {int(k): float(v) for k, v in (prof.get("round_trip_ms") or {}).items()}
         motors.append(MotorCapability(
             motor_id=mid,
@@ -134,6 +139,7 @@ def from_registry(registry: list[dict], profile: dict | None = None,
             commands=default_commands(proto, dyn, slow_factor, slow_min),
             min_self_gap_ms=gap,
             reply_window_ms=window,
+            reply_timeout_ms=timeout,
             model=str(prof.get("model", entry.get("note", ""))),
             round_trip_ms=rt,
         ))
@@ -166,6 +172,7 @@ def save_profile(path: str | Path, book: CapabilityBook, measured_at: str = "") 
                 "proto": m.proto,
                 "min_self_gap_ms": m.min_self_gap_ms,
                 "reply_window_ms": m.reply_window_ms,
+                "reply_timeout_ms": m.reply_timeout_ms,
                 "round_trip_ms": {str(k): v for k, v in sorted(m.round_trip_ms.items())},
             }
             for m in book.motors
