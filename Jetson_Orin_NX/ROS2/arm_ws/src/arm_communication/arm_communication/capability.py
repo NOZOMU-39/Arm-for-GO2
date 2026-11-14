@@ -1,0 +1,167 @@
+# -*- coding: utf-8 -*-
+"""每台电机的「能力档案」——调度器唯一认识的输入。
+
+设计纪律（2026-11-14 用户定）：
+  - 调度器不认识 0x9A/0x9C/0x92 这些具体命令，只认识 (命令字, 目标频率, 最小间隔)；
+  - 换型号、增删电机只换档案，不改调度代码；
+  - 每台的自身帧间隔下限（X6-40 实测 ≥2 ms，X8-PRO/X2-7 ≥1.5 ms）是硬约束，
+    来自 2026-11-14 单台零丢实测，不得凭手册覆盖。
+
+档案来源：
+  1) 注册表（registry.json，部署权威副本）给出 id / 名称 / 协议 / 减速比 / 方向；
+  2) 标定档案（profile.json）给出每台 min_self_gap_ms、每命令往返时延、型号；
+  3) 两者都没有时用协议默认值（默认值只是起点，运行期由自标定覆盖）。
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+# 三类查询（与 arm_protocol 的命令字一致），仅作为「默认档案」的种子；
+# 调度器本身不引用这些常量。
+COMMAND_STATUS = 0x9A   # 电压/温度/抱闸/错误字（慢变量）
+COMMAND_MOTION = 0x9C   # 电流/速度/编码器
+COMMAND_POSITION = 0x92  # 多圈角度
+
+DEFAULT_DYNAMIC_HZ = 150.0   # 动态量目标速率（预算由调度器按实测裁决）
+DEFAULT_SLOW_FACTOR = 0.25   # 慢变量相对动态量的比例
+DEFAULT_SLOW_MIN_HZ = 5.0    # 慢变量下限（安全联锁要求 ≥5 Hz）
+
+# 协议默认自身帧间隔（ms）：无实测档案时的保守起点
+PROTOCOL_DEFAULT_GAP_MS = {"V3": 1.5, "V43": 2.0, "V44": 1.5}
+
+
+@dataclass(frozen=True)
+class CommandSpec:
+    """一条查询命令的目标。"""
+
+    command: int
+    target_hz: float
+    min_gap_ms: float = 0.0   # 该命令自身的最小间隔；0 表示只受电机级约束
+
+
+@dataclass
+class MotorCapability:
+    """一台电机的能力档案。"""
+
+    motor_id: int
+    name: str
+    proto: str
+    commands: list[CommandSpec] = field(default_factory=list)
+    min_self_gap_ms: float = 2.0
+    model: str = ""
+    round_trip_ms: dict[int, float] = field(default_factory=dict)
+
+    def with_commands(self, commands: list[CommandSpec]) -> "MotorCapability":
+        return replace(self, commands=list(commands))
+
+    def effective_gap_ms(self) -> float:
+        """该台实际可用的帧间隔下限：电机级与命令级取最大。"""
+        per_cmd = max((c.min_gap_ms for c in self.commands), default=0.0)
+        return max(self.min_self_gap_ms, per_cmd)
+
+    def requested_hz(self) -> float:
+        return sum(c.target_hz for c in self.commands)
+
+
+@dataclass
+class CapabilityBook:
+    """全部电机的能力档案 + 默认速率口径。"""
+
+    motors: list[MotorCapability]
+    dynamic_hz: float = DEFAULT_DYNAMIC_HZ
+    slow_factor: float = DEFAULT_SLOW_FACTOR
+    slow_min_hz: float = DEFAULT_SLOW_MIN_HZ
+
+    def by_id(self, motor_id: int) -> MotorCapability:
+        for m in self.motors:
+            if m.motor_id == motor_id:
+                return m
+        raise KeyError(motor_id)
+
+    def total_requested_hz(self) -> float:
+        return sum(m.requested_hz() for m in self.motors)
+
+
+def default_commands(proto: str, dynamic_hz: float = DEFAULT_DYNAMIC_HZ,
+                    slow_factor: float = DEFAULT_SLOW_FACTOR,
+                    slow_min_hz: float = DEFAULT_SLOW_MIN_HZ) -> list[CommandSpec]:
+    """协议默认命令集：动态量（位置/电流速度）拉满，慢变量按比例降频。"""
+    slow_hz = max(slow_min_hz, dynamic_hz * slow_factor)
+    # 顺序 = 交错顺序的初值：慢变量先排，动态量均匀铺开
+    return [
+        CommandSpec(COMMAND_STATUS, slow_hz),
+        CommandSpec(COMMAND_MOTION, dynamic_hz),
+        CommandSpec(COMMAND_POSITION, dynamic_hz),
+    ]
+
+
+def from_registry(registry: list[dict], profile: dict | None = None,
+                  dynamic_hz: float = DEFAULT_DYNAMIC_HZ) -> CapabilityBook:
+    """注册表 + 标定档案 → 能力档案。
+
+    profile 结构（profile.json）::
+
+        {"version": 1,
+         "defaults": {"dynamic_hz": 150.0, "slow_factor": 0.25, "slow_min_hz": 5.0},
+         "motors": {"2": {"model": "X6-40", "min_self_gap_ms": 2.0,
+                          "round_trip_ms": {"154": 1.43}}}}
+    """
+    profile = profile or {}
+    defaults = dict(profile.get("defaults") or {})
+    dyn = float(defaults.get("dynamic_hz", dynamic_hz))
+    slow_factor = float(defaults.get("slow_factor", DEFAULT_SLOW_FACTOR))
+    slow_min = float(defaults.get("slow_min_hz", DEFAULT_SLOW_MIN_HZ))
+    per_motor = profile.get("motors") or {}
+
+    motors: list[MotorCapability] = []
+    for entry in registry:
+        mid = int(entry["id"])
+        proto = str(entry.get("proto", "V44"))
+        prof = per_motor.get(str(mid)) or {}
+        gap = float(prof.get("min_self_gap_ms", PROTOCOL_DEFAULT_GAP_MS.get(proto, 2.0)))
+        rt = {int(k): float(v) for k, v in (prof.get("round_trip_ms") or {}).items()}
+        motors.append(MotorCapability(
+            motor_id=mid,
+            name=str(entry.get("name", f"#{mid}")),
+            proto=proto,
+            commands=default_commands(proto, dyn, slow_factor, slow_min),
+            min_self_gap_ms=gap,
+            model=str(prof.get("model", entry.get("note", ""))),
+            round_trip_ms=rt,
+        ))
+    return CapabilityBook(motors=motors, dynamic_hz=dyn,
+                          slow_factor=slow_factor, slow_min_hz=slow_min)
+
+
+def load_profile(path: str | Path) -> dict:
+    p = Path(path).expanduser()
+    if not p.exists():
+        return {}
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def save_profile(path: str | Path, book: CapabilityBook, measured_at: str = "") -> None:
+    """把当前档案写成 profile.json（自标定结果落盘，供下次启动直接复用）。"""
+    p = Path(path).expanduser()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data = {
+        "version": 1,
+        "measured_at": measured_at,
+        "defaults": {
+            "dynamic_hz": book.dynamic_hz,
+            "slow_factor": book.slow_factor,
+            "slow_min_hz": book.slow_min_hz,
+        },
+        "motors": {
+            str(m.motor_id): {
+                "model": m.model,
+                "proto": m.proto,
+                "min_self_gap_ms": m.min_self_gap_ms,
+                "round_trip_ms": {str(k): v for k, v in sorted(m.round_trip_ms.items())},
+            }
+            for m in book.motors
+        },
+    }
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
