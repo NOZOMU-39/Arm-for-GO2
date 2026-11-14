@@ -63,3 +63,53 @@ python3 imu_rate_trace.py 120 5 /tmp/claude/imu_trace.txt
 | ROS /imu/*/data_raw | 1006.5 / 1000.7 Hz | status 4.99 Hz |
 
 即现行"50 Hz 档"实际是 ~39 Hz；IMU 停摆时同一配置能到 41.7 Hz，速率随整机负载浮动。
+
+# 单台电机应答上限：motor_single_probe.py
+
+> 与上面两个"只旁听"的探针不同，**这个要独占总线**：先把运动栈停干净。
+
+```bash
+# 一键：停栈 → 逐台测 → 起栈（内部就是下面的顺序）
+bash /home/nvidia/.../tools/diag/run_single_probe.sh
+
+# 或者手动
+echo 1 | sudo -S systemctl stop arm-motion     # 必须 systemctl stop（见下）
+python3 motor_single_probe.py --motors 1,2,3,4 --dur 2 --out /tmp/claude/single.json
+echo 1 | sudo -S systemctl start arm-motion
+```
+
+**必须先 `systemctl stop arm-motion`，不能 `kill`**：该 unit 是 `Restart=always` /
+`RestartSec=5`，kill 之后 5 s 就被 systemd 拉回来，变成两个主抢总线，测到的全是
+"两家互相踩"的垃圾（2026-11-14 第一轮就是这么废掉的）。
+
+它做什么：逐台单独轮询（其余三台不发言），每台扫两组：
+`single`＝只问 0x92，帧间隔 10→2 ms；`triple`＝9A→9C→92（与生产同构），帧间隔 3→1.5 ms。
+每个点输出发送率、回复率、丢失率、往返时延（均值/p95/max）。**判读：找零丢失的最快档**，
+那就是"这台电机单独在总线上时我们问得动的上限"；把它和生产的 39 Hz 一对比，就知道
+39 Hz 里多少是程序选的、多少是硬件不行。
+
+结果依赖 `pcan_chardev.py`（仓库真源 `ROS2/arm_ws/src/can_bridge/can_bridge/pcan_chardev.py`）；
+脚本会先找同目录副本，找不到就扫 `~/ROS2/arm_ws/install/can_bridge/lib/python*/site-packages`。
+板上跑时若报找不到，`scp` 一份到脚本同目录即可。
+
+## 2026-11-14 单台实测基线
+
+单命令 0x92：四台都能到 **488 次/s（2.0 ms 间隔）零丢**，往返时延 ≈1.25–1.43 ms。
+
+三命令一轮（自身帧间隔）：
+
+| 电机 | 零丢上限 | 压到 1.5 ms 时 |
+|---|---|---|
+| #1 X8-PRO | 216.6 Hz @1.5 ms | 0% 丢 |
+| #2 X6-40 | 162.9 Hz @2.0 ms | ~50% 丢 |
+| #3 X6-40 | 162.4 Hz @2.0 ms | ~50% 丢 |
+| #4 X2-7 | 216.6 Hz @1.5 ms | 0% 丢 |
+
+结论：
+1. **39 Hz 是程序选的工作点，不是硬件上限**——单台有 4–5 倍余量。
+   算式：12 帧（4 台 × 3 命令）×（1.5 ms 刻意间隔 + ~0.62 ms ROS/Python 开销）＝25.5 ms。
+2. **X6-40（#2/#3）需要 ≥2 ms 的自身帧间隔**，X8-PRO/X2-7 只要 1.5 ms。
+3. `serial` 调度是按台成组发的（`controller_node.py:265-275`），同一台三帧只隔 1.5 ms，
+   正好踩在 X6-40 的 2 ms 门槛下面——这是 #3 的 0x9A 丢 62% 的直接解释，不是 #3 坏了。
+   现成的 `schedule:=interleaved`（`controller_node.py:247-264`，同台间隔＝全局×电机数，
+   20 ms 周期下约 6.7 ms）理论上能解，但**尚未真机验证**。
