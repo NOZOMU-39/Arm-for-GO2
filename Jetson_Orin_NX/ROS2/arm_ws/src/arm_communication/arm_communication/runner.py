@@ -71,6 +71,11 @@ class ReadOnlyRunner:
         self.book = book
         self.scheduler = Scheduler(max_bus_frames_per_s=budget)
         self.aimd = AdaptiveScale()
+        self.motor_scales = {m.motor_id: AdaptiveScale() for m in book.motors}
+        self._gap_s = {m.motor_id: m.min_self_gap_ms / 1000.0 for m in book.motors}
+        self._window_s = {m.motor_id: m.reply_window_ms / 1000.0 for m in book.motors}
+        self._quiet_until = 0.0
+        self._last_tx_pc: dict[int, float] = {}
         self.cache = StateCache([m.motor_id for m in book.motors])
         self.dev = CanDevice(device)
         self.device_path = device
@@ -130,31 +135,48 @@ class ReadOnlyRunner:
         reports = []
         try:
             while time.perf_counter() < t_end:
-                plan = self.scheduler.plan(self.book, scale=self.aimd.factor)
+                plan = self.scheduler.plan(self.book, scale=self.aimd.factor,
+                                           motor_scale={m: s.factor for m, s in self.motor_scales.items()})
                 base = time.perf_counter()
                 recv_start = dict(self._recv)
                 win_sent: dict[tuple[int, int], int] = {}
                 for slot in plan.slots:
                     if time.perf_counter() >= t_end:
                         break
-                    _sleep_until(base + slot.at_s)
                     mid = slot.motor_id
+                    # 调度表是“建议”，两条硬约束由执行侧兜底：
+                    #   1) 同台最小帧间隔；2) 上一帧若来自需要回复窗口的台，窗口内不许发任何帧。
+                    floor_at = self._last_tx_pc.get(mid, 0.0) + self._gap_s[mid]
+                    _sleep_until(max(base + slot.at_s, floor_at, self._quiet_until))
                     t_tx = self.dev.send(QUERY_PREFIX + mid, bytes([slot.command, 0, 0, 0, 0, 0, 0, 0]))
+                    self._last_tx_pc[mid] = time.perf_counter()
+                    self._quiet_until = self._last_tx_pc[mid] + self._window_s[mid]
                     if self.recorder:
                         self.recorder.record(t_tx, QUERY_PREFIX + mid,
                                              bytes([slot.command, 0, 0, 0, 0, 0, 0, 0]), tx=True)
                     self.cache.note_tx(mid, slot.command)
                     self._sent[(mid, slot.command)] = self._sent.get((mid, slot.command), 0) + 1
                     win_sent[(mid, slot.command)] = win_sent.get((mid, slot.command), 0) + 1
-                    n = self._pump()
-                    # 回复不需要逐帧等；有就收，没有就继续发下一帧
+                    # 收包不必每帧都查：驱动队列能缓冲，每 3 帧抽一次降低系统调用开销
+                    self._slot_i = getattr(self, "_slot_i", 0) + 1
+                    if self._slot_i % 3 == 0:
+                        self._pump()
                     if len(self._drift) < 200_000:
-                        self._drift.append(time.perf_counter() - (base + slot.at_s))
+                        self._drift.append(self._last_tx_pc[mid] - (base + slot.at_s))
                 # 窗口收尾：把运输中的回复收完
                 time.sleep(0.002)
                 self._pump()
                 cycle += 1
+                # 逐台自适应：该台丢帧就退让，干净就慢速试探；全局 AIMD 只看总线级异常
+                for motor in self.book.motors:
+                    mid = motor.motor_id
+                    exp = sum(win_sent.get((mid, c.command), 0) for c in motor.commands)
+                    got = sum(self._recv.get((mid, c.command), 0) - recv_start.get((mid, c.command), 0)
+                              for c in motor.commands)
+                    if exp >= 20:
+                        self.motor_scales[mid].on_window(exp - got, exp)
                 rep = self._window_report(cycle, win_sent, plan, recv_start)
+                rep["motor_scale"] = {str(m): round(s.factor, 3) for m, s in self.motor_scales.items()}
                 reports.append(rep)
                 print(json.dumps(rep, ensure_ascii=False), flush=True)
                 time.sleep(max(0.0, window_s - (time.perf_counter() - base)))

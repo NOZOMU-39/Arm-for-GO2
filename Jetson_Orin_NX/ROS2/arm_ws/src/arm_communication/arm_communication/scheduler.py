@@ -19,6 +19,8 @@ from .capability import CapabilityBook, MotorCapability
 # 相邻两帧的全局最小间隔（秒）。chardev 单帧写约 0.04 ms，取 0.2 ms 留余量，
 # 真正的工作点由各台的 min_self_gap_ms 与目标频率决定。
 DEFAULT_GLOBAL_GAP_S = 0.0002
+# 单帧在 1 Mbps CAN 上占用的总线时间（8 字节标准帧约 111 bit ≈ 0.11 ms，留余量）
+FRAME_AIR_TIME_S = 0.00013
 # 单窗口默认时长：1 s 足够让 5~200 Hz 的节奏稳定复现。
 DEFAULT_WINDOW_S = 1.0
 
@@ -76,13 +78,25 @@ class Scheduler:
         return self.max_bus_frames_per_s / requested
 
     # ---- 主入口 ---------------------------------------------------------
-    def plan(self, book: CapabilityBook, scale: float = 1.0) -> Plan:
+    def plan(self, book: CapabilityBook, scale: float = 1.0,
+             motor_scale: dict[int, float] | None = None) -> Plan:
         scale = max(0.05, min(1.0, float(scale) * self._budget_scale(book)))
+        motor_scale = motor_scale or {}
+        # 回复窗口也吃总线时间：一帧的真实成本 = 自身间隔 + 该台回复窗口。
+        # 成本超 100% 就再统一降一档，否则窗口会把别的台的速率挤没。
+        cost = 0.0
+        for motor in book.motors:
+            mscale = max(0.05, min(1.0, float(motor_scale.get(motor.motor_id, 1.0))))
+            per_frame = motor.reply_window_ms / 1000.0 + FRAME_AIR_TIME_S
+            cost += sum(s.target_hz for s in motor.commands) * scale * mscale * per_frame
+        if cost > 1.0:
+            scale = max(0.05, scale / cost)
         items = []  # (motor_id, command, period_s, gap_s, due_s)
         for motor in book.motors:
             gap_s = max(motor.min_self_gap_ms / 1000.0, self.global_gap_s)
+            mscale = max(0.05, min(1.0, float(motor_scale.get(motor.motor_id, 1.0))))
             for spec in motor.commands:
-                hz = max(0.01, spec.target_hz * scale)
+                hz = max(0.01, spec.target_hz * scale * mscale)
                 period = 1.0 / hz
                 # 该命令自身的最小间隔也不能破
                 period = max(period, spec.min_gap_ms / 1000.0)
@@ -91,7 +105,9 @@ class Scheduler:
         slots: list[Slot] = []
         last_sent: dict[int, float] = {}
         t = 0.0
+        busy_until = 0.0   # 保护窗口：某些台的应答必须独占总线，窗口内不发任何帧
         horizon = self.window_s
+        window_s = {m.motor_id: m.reply_window_ms / 1000.0 for m in book.motors}
         # 安全阀：按请求率上限估算迭代数，防止极端参数下死循环
         max_slots = int(sum(1.0 / it[2] for it in items) * horizon * 2 + 16)
         while t < horizon and len(slots) < max_slots:
@@ -100,7 +116,7 @@ class Scheduler:
             for it in items:
                 motor_id, _cmd, _period, gap_s, due = it
                 floor = last_sent.get(motor_id, -math.inf) + gap_s
-                at = max(due, floor, t)
+                at = max(due, floor, t, busy_until)
                 if at < best_at - 1e-12:
                     best_at = at
                     best = it
@@ -109,6 +125,7 @@ class Scheduler:
             motor_id, cmd, period, _gap, _due = best
             best[4] = max(best[4] + period, best_at + period)
             last_sent[motor_id] = best_at
+            busy_until = best_at + window_s.get(motor_id, 0.0)
             t = best_at
             slots.append(Slot(best_at, motor_id, cmd))
 
@@ -146,6 +163,13 @@ class Scheduler:
             want = motor.requested_hz() * plan.scale
             if want > 0 and got < want * 0.9:
                 problems.append(f"#{motor.motor_id} 达成 {got:.1f} Hz < 目标 {want:.1f} Hz")
+        # 回复窗口：上一帧之后、该台窗口结束之前，不允许出现别的帧
+        for prev, cur in zip(plan.slots, plan.slots[1:]):
+            win = book.by_id(prev.motor_id).reply_window_ms / 1000.0
+            if win > 0 and cur.at_s < prev.at_s + win - 1e-9:
+                problems.append(
+                    f"#{cur.motor_id} 的帧落在 #{prev.motor_id} 的回复窗口内"
+                    f"（{cur.at_s * 1000:.3f} < {prev.at_s * 1000:.3f}+{win * 1000:.3f} ms）")
         return problems
 
 
