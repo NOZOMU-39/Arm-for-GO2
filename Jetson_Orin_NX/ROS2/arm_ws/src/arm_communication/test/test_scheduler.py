@@ -120,6 +120,24 @@ def test_ten_motor_generic():
     assert Scheduler.check(plan, book) == [] or len(Scheduler.check(plan, book)) <= 12
 
 
+def test_reply_window_protects_slot():
+    """回复窗口：某台发完查询后，窗口内不许出现别的帧（#3 实测 1.5 ms 才回得来）。"""
+    prof = {"version": 1, "defaults": {"dynamic_hz": 150.0},
+            "motors": {"1": {"min_self_gap_ms": 1.5},
+                       "2": {"min_self_gap_ms": 2.0},
+                       "3": {"min_self_gap_ms": 2.0, "reply_window_ms": 2.0},
+                       "4": {"min_self_gap_ms": 1.5}}}
+    book = from_registry(REGISTRY, prof)
+    plan = Scheduler().plan(book)
+    problems = Scheduler.check(plan, book)
+    # 保护 #3 的窗口必然挤占别的台的速率，只允许「达成率」类提示，不允许间隔/窗口类违规
+    hard = [p for p in problems if "窗口" in p or "间隔" in p]
+    assert hard == [], hard
+    for prev, cur in zip(plan.slots, plan.slots[1:]):
+        win = book.by_id(prev.motor_id).reply_window_ms / 1000.0
+        assert cur.at_s >= prev.at_s + win - 1e-9, (prev, cur, win)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

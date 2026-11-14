@@ -50,6 +50,10 @@ class MotorCapability:
     proto: str
     commands: list[CommandSpec] = field(default_factory=list)
     min_self_gap_ms: float = 2.0
+    # 回复窗口：发完查询后，总线上必须保持安静这么久，等它把应答发出来。
+    # 2026-11-14 实测：#3 在别的台持续发帧时，应答只有在总线静默 ≥1.5 ms 时才回来
+    # （静默 0 ms → 66%，1.5 ms → 95%，3 ms → 99.8%）。默认 0 = 不需要保护。
+    reply_window_ms: float = 0.0
     model: str = ""
     round_trip_ms: dict[int, float] = field(default_factory=dict)
 
@@ -121,6 +125,7 @@ def from_registry(registry: list[dict], profile: dict | None = None,
         proto = str(entry.get("proto", "V44"))
         prof = per_motor.get(str(mid)) or {}
         gap = float(prof.get("min_self_gap_ms", PROTOCOL_DEFAULT_GAP_MS.get(proto, 2.0)))
+        window = float(prof.get("reply_window_ms", 0.0))
         rt = {int(k): float(v) for k, v in (prof.get("round_trip_ms") or {}).items()}
         motors.append(MotorCapability(
             motor_id=mid,
@@ -128,6 +133,7 @@ def from_registry(registry: list[dict], profile: dict | None = None,
             proto=proto,
             commands=default_commands(proto, dyn, slow_factor, slow_min),
             min_self_gap_ms=gap,
+            reply_window_ms=window,
             model=str(prof.get("model", entry.get("note", ""))),
             round_trip_ms=rt,
         ))
@@ -159,6 +165,7 @@ def save_profile(path: str | Path, book: CapabilityBook, measured_at: str = "") 
                 "model": m.model,
                 "proto": m.proto,
                 "min_self_gap_ms": m.min_self_gap_ms,
+                "reply_window_ms": m.reply_window_ms,
                 "round_trip_ms": {str(k): v for k, v in sorted(m.round_trip_ms.items())},
             }
             for m in book.motors
