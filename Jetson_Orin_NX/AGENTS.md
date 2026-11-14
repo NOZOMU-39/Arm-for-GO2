@@ -39,6 +39,7 @@
 
 - **掉电确认门（gamepad_node，2026-11-12 20:3x–21:3x 全部已部署+重启）**：`_rest_gate` 只是本地内存门，ctl 里的 `restGate/restGateReason` 是跨进程真相源；三路确认（Windows 界面 / Jetson 屏幕按钮 / 手柄 Back+Start 2 s）都等价，统一走 ctl 的 `restConfirm`。要点：①**延迟确认**——`_pending_confirm/_pending_ids/_pending_ready_at` + `_poll_pending_confirm(now)`（放在 `_tick` 顶部、手柄探测之前，拔柄也能跑）：确认到达时参与电机（`proto!=V3`）没全在线就只记下，保持门与锁定；等全部在线且 `self.deg` 都有值、再稳定 1 s，才执行一次 `_confirm_rest_gate()`。用户实际流程是「断电 → 点确认 → 上电」，没有这段就会在电机离线时判失败。②启动首读 `_ctl_first_read` 只把 `_last_confirm_id` 对齐到当前值，**不消费旧的 restConfirm**（否则重启会拿过期确认去核对）。③registry 服务未就绪不再直接失败：记 `_pending_registry`，最多重试 5 s。④`_finish_rest_confirm(summary, passed=False)`：只有 `passed` 才发 `rest_ok`，否则 `rest_fail`；**核对通过也不再 `_set_estop(False)`**——关完门 + `/safety_reset` 后整臂仍锁定，要人再点一次解锁（用户要求，防自动放行）。⑤假锁定修复：门开着时故意不施加保持力矩（要人掰臂）；`_on_state` 发现电机上线且 `self.estop and not self._rest_gate` → 补发 stop-hold；门关闭后（含 ctl 被外部关闭）补 `_stop_all()`。⑥ctl 里 `restGate=true` 而内存门为 false → 恢复门，且 `if not self.estop: _set_estop(True, source="确认门恢复（补锁）")`（fail-closed，服务重启不会静默丢门）。⑦外部关门广播 `action=rest_gate_closed`，让浏览器收框。⑧`_apply_next_fix` 修掉 `rc["e4"]` 的 KeyError 假失败（restcheck 只回 status/short/n/residual/new_e4，写前自存 `old_e4` 再回显）。
 - **CH340 楔死导致 IMU 双路断流（2026-11-12 实测，恢复手法）**：现象＝`imu_ctl status` 两路 frames 冻结、reconnects 持续增长（每 4 s 一次），`journalctl -u imu-daemon` 报 `打不开 /dev/ttyUSBx：[Errno 5] Input/output error`，daemon 自己恢复不了（它在 18:41 开机后约 34 s 就断了，早于任何代码改动）。恢复：`Jetson_Orin_NX/tools/imu/baseline/ch340_recover.py` 和同目录 `hi12_link.py` 一起放到 `/tmp/claude/`，`cd /tmp/claude; echo 1 | sudo -S python3 ch340_recover.py`（应打印 `1-3.2: reset ok`、`RESULT: OK，可用口 2 个`），再 `echo 1 | sudo -S systemctl restart imu-daemon`（重启约 10 s，期间 Ctrl-C 只杀客户端不影响服务）。验收：`/home/nvidia/ROS2/arm_ws/install/imu_hi12s2/lib/imu_hi12s2/imu_ctl status` 两路 streaming、reconnects=0、frames 持续增长（约 1000/s）。**先判 CH340 再怀疑软件**；反复楔死要查线与供电（已记 01 待办）。
+  - **2026-11-14 21:0x 再次复现**（开机约 34 s 后断流）：`imu_ctl status` 两路 frames 冻结在 34347/33737、reconnects 已到 2049 且每 ~4 s +1、idle_s≈3–4；journal 这次刷的是「3.4 s 无新帧：开始自动重连（按 UUID 找回）」+「设备已重连（第 N 次）」，**没有 Errno 5**，所以别拿日志里有没有 I/O error 当判据。直接跑 `~/imu_probe/baseline/ch340_recover.py`（脚本已在该目录，不必再拷）：打印 `1-3.2: reset ok`、`RESULT: OK，可用口 2 个 ['/dev/ttyUSB2','/dev/ttyUSB3']`；重启 imu-daemon 后两路 →1000.0 fps、reconnects=0、crc=0，界面随即恢复。**service active ≠ 有数，判死活只看 frames 是否在涨**（`imu_ctl status`）。
 
 ## 快速接入
 
@@ -102,10 +103,12 @@
 
 ## 通信冻结（2026-11-11）
 
-- 当前生产：**chardev + serial + poll_ms=20 + gap_ms=1.5，poll_order 不写死（默认档案顺序）**；/arm/status 实测 553 帧/s ≈ **45.5 样本/s/台**，按“50Hz 档”使用，不追精确 50。
+- 当前生产：**chardev + serial + poll_ms=20 + gap_ms=1.5，poll_order 不写死（默认档案顺序）**；/arm/status 实测 553 帧/s ≈ **45.5 样本/s/台**，按“50Hz 档”使用，不追精确 50（该值是空载口径；2026-11-14 复测界面在线 + IMU 双路 1 kHz 时为 465–471 帧/s ≈ 39 Hz，见本节省略号后两条——**速率随整机负载浮动，报数必须带负载条件**）。
 - `arm_controller` 有参数 **poll_order**（逗号分隔电机 ID，空=档案顺序；未列出的 ID 自动追加，不丢电机），`arm_bringup.launch.py` 透传；**当前部署不传该参数**。历史 `poll_order:=3,2,1,4` 是把 #3 提到最前、用轮询顺序掩盖 #3 并发丢包的样机特例，用户 2026-11-11 明确指为地雷，已从 service/文档撤下。以后若做顺序优化，必须由通用自动搜索生成并只作实验参数，不得按电机 ID 把特例写进部署。
 - **100Hz + 每台 1 控制帧未通过**（最差单台约 31.6% 丢包）；暂停通信优化，回 demo 实装。恢复时先做“每候选 5~10s、重复 3 次取中位数”，并接真实控制槽位，不再用哑帧结论定案。
 - 50Hz + 哑控制帧 30s 实测：四台 1467 轮，单台最差 4399/4401（0.05%），可作当前保底。
+- **2026-11-14 21:1x 逐台实测（工具 `tools/diag/motor_rate_probe.py`，只读旁听 /arm/can/tx 与 /arm/can/rx；界面在线、IMU 双路 1 kHz 同时跑；120 s×2 轮）**：总线 tx≈465–471 帧/s、rx≈433 帧/s（每轮 12 帧 ÷ 25.5 ms）；**每台完整采样周期 = 25.5 ms → 39.1–39.2 Hz，不是 50 Hz 档**；#3 周期 27.3 ms → 36.7–38.0 Hz。逐命令（9A=电压/温度/错误字、9C=电流/速度、92=多圈角）：#1/#4 三项均 39.2 Hz、丢 0%；#2 9A 37.2（丢 3.9%）、9C 36.4（丢 6.0%）、92 39.1（丢 0%）；**#3 9A 仅 14.1–14.8 Hz（丢 62–64%）、9C 31.5–33.9 Hz（丢 13–20%）、92 36.7–38.0 Hz（丢 3–5%）**；#3 帧间 dt 均 27.25 ms、σ 6.91、p95 48.8、**max 99 ms**（其余三台 σ 1.3–1.6、max 34–55 ms）。交叉校验：控制器 /arm/status rx_frames 与旁听计数一致（差 2.6% 由 1 Hz 状态快照窗口造成，旁听没有漏收）；/arm/motor_states 全程 online=True、angle_src=1、error 无；/proc/pcan errors=0x76e(1902) 在 45 s 内不变（历史累计，无新增）；原始帧直方图（10 s）复核 #3 9A 仅 103 帧/10.3 Hz，不是统计假象。**IMU 停摆时同一配置曾测到 41.7 Hz（23.97 ms/轮）→ 该速率随整机负载浮动（IMU 1 kHz + 界面在线约 −6%）。结论：现行「50 Hz 档」实际 ~39 Hz；需要 #3 的电压/温度/电流时不能按 39 Hz 可信计。**
+- IMU 同窗口实测（2026-11-14 21:12–21:15，工具 `tools/diag/imu_rate_trace.py`）：base/muzzle 各 **1000.0 fps**（900 s 稳定窗口 992.0/1000.0/1008.9，重连 0、crc 0），ROS 侧 /imu/*/data_raw 1006.5 / 1000.7 Hz、status 4.99 Hz。
 
 ## 工程约束（本领域）
 
