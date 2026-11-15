@@ -187,3 +187,28 @@ sudo systemctl start arm-motion
 （实测约 −3.721×10¹⁵ ns，驱动时间基比 monotonic 大 43 天），要跨会话对齐必须重测，
 配置文件 `~/ROS2/arm_ws/config/dwtime.json` 里带 `uptime_s` 供核对。
 
+## 现场演练：runbook_drills.md + send_one_frame.py
+
+剩下两项必须用户在场的演练（物理拔 CAN、一键失能 0x80）的完整操作单在
+[runbook_drills.md](runbook_drills.md)：前提检查、命令、期望值、通过判据、失败处置。
+
+写帧工具是 [send_one_frame.py](send_one_frame.py)——**只给演练用**，不是控制通路：
+只允许 `0x80/0x81/0x88` 三个命令字、必须 `--yes-write`、只发一帧不重发、发完抓 200 ms 回显。
+
+```bash
+sudo systemctl stop arm-motion
+PYTHONPATH=src/can_bridge python3 send_one_frame.py --id 4 --cmd 0x80 --yes-write
+sudo systemctl start arm-motion
+```
+
+## 第 1 段 10 分钟验收：acceptance_10min.sh
+
+```bash
+bash acceptance_10min.sh 10
+```
+
+停旧栈 → 只读内核 `--record` → 自动判定表（逐命令 Hz/丢包、台间差距、整机 CPU、
+`/proc/pcan` 新增错误）→ 无论成败 `trap` 起回 `arm-motion`。
+2026-11-15 15:18–15:28 实跑：919.4 帧/s、录制零丢、#1/#4 零丢、#2 0.1–0.2%、#3 仅 30 Hz 且 `0x9C` 丢 21.8%
+→ **第 1 段未通过**，卡点仍是 #3（等第二块 USB-CAN）。
+
