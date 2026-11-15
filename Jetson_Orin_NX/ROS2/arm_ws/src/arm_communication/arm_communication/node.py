@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Header
 
@@ -42,7 +44,7 @@ class CommNode(Node):
         self.declare_parameter("status_hz", 1.0)
         self.declare_parameter("blackbox", False)
 
-        self.registry = _load_registry(_expand(self.get_parameter("registry").value))
+        self.registry = _load_registry(Path(_expand(self.get_parameter("registry").value)))
         self._motor_cfg = {int(e["id"]): e for e in self.registry}
         book = from_registry(self.registry, load_profile(self.get_parameter("profile").value),
                              dynamic_hz=float(self.get_parameter("dynamic_hz").value))
@@ -59,8 +61,10 @@ class CommNode(Node):
 
         self.pub_state = self.create_publisher(MotorState, "/arm/motor_states", 20)
         self.pub_status = self.create_publisher(ArmStatus, "/arm/status", 10)
-        self.create_timer(1.0 / float(self.get_parameter("state_hz").value), self._publish_states)
-        self.create_timer(1.0 / float(self.get_parameter("status_hz").value), self._publish_status)
+        self.state_timer = self.create_timer(
+            1.0 / float(self.get_parameter("state_hz").value), self._publish_states)
+        self.status_timer = self.create_timer(
+            1.0 / float(self.get_parameter("status_hz").value), self._publish_status)
 
         self.thread = threading.Thread(target=self._run, name="bus", daemon=True)
         self.thread.start()
@@ -84,6 +88,8 @@ class CommNode(Node):
 
     # ---- 发布 -----------------------------------------------------------
     def _publish_states(self) -> None:
+        if self.stop_event.is_set() or not rclpy.ok():
+            return
         now = time.time()
         stamp = self.get_clock().now().to_msg()
         for mid, view in self.views.items():
@@ -101,6 +107,8 @@ class CommNode(Node):
             self.pub_state.publish(st)
 
     def _publish_status(self) -> None:
+        if self.stop_event.is_set() or not rclpy.ok():
+            return
         now = time.time()
         msg = ArmStatus()
         msg.header = Header(stamp=self.get_clock().now().to_msg(), frame_id="")
@@ -117,6 +125,11 @@ class CommNode(Node):
     def shutdown(self) -> None:
         self.stop_event.set()
         self.thread.join(timeout=3.0)
+        for t in (self.state_timer, self.status_timer):
+            try:
+                self.destroy_timer(t)
+            except Exception:
+                pass
 
 
 def _expand(p: str) -> str:
@@ -129,7 +142,7 @@ def main(argv=None) -> int:
     node = CommNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.shutdown()
