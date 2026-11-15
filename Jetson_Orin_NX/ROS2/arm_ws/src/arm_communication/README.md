@@ -163,6 +163,23 @@ bash acceptance_10min.sh 10
 脚本落盘 `~/arm_sessions/last_report.json` 与一个带 `accept_10min` 标签的 session。
 被 #3 卡住时它照样跑完并出报告，但结论只能是「第 1 段未通过」——别拿它去凑第 2 段。
 
+## 界面看得见、数据同时录（靶场用法）
+
+设备只能被一个进程占用，所以「界面刷新 + 原始数据落盘」要放在**同一个 node 进程**里：
+
+```
+PYTHONPATH=src/arm_communication:src/arm_controller:src/arm_protocol:src/can_bridge \
+  python3 -m arm_communication.node --ros-args \
+    -p record:=true -p imu:=true -p tag:=range_01 -p keep:=true
+```
+
+参数：`record`（默认 false，不擅自占盘）、`imu`、`session_root`（默认 `~/arm_sessions`）、
+`tag`、`keep`。录出来就是普通 session（`motors.bin` + `report.json` + `imu/`），
+用 `arm_export` / `pull_session.ps1` 导出。2026-11-15 真机 60 s 验证：
+`/arm/motor_states` 108.97 Hz、session 9.9 MB、SIGTERM 后 `report.json` 正常写出。
+
+完整现场步骤见 [`Jetson_Orin_NX/tools/diag/runbook_field.md`](../../../../tools/diag/runbook_field.md)。
+
 ## 管理已录的会话（`arm_session`）
 
 录制时带 `--keep` 当然可以，但**录完才决定哪一段要留**更常见。会话目录都在
