@@ -75,7 +75,7 @@
 - [ ] **第 1 段正式验收**（10 分钟、`0x92`/`0x9C` 每台零丢 ≥100 Hz）：被 #3 卡住，等第二路 CAN 或突发模式。
 - [ ] `can_bridge` 库化（现在 `device.py` 只是 import 它的 chardev 实现，尚未拆成「库 + 薄节点」）。
 - [x] ROS 节点壳（`node.py`，2026-11-15）：只读，发布 `/arm/motor_states`（每台 30 Hz）与 `/arm/status`（实测 1.000 Hz），字段/类型与旧 `arm_controller` 完全一致，角度换算复用 `arm_controller.state.update_from_parse`（不在本包复制第二份）。真机验证：#1 deg 0.3467、#4 21.32、online_ids [1,2,3,4]；退出显式销毁定时器、无 RCLError。**尚未与网关/Windows 界面做端到端联调**（留到 C 段接管前）。
-- [ ] 安全层 `safety.py`：陈旧数据、全局 `0x81`、看门狗、限幅执行侧、事件落记录。
+- [x] 安全层 `safety.py`（2026-11-15，**离线测试通过、尚未接入总线**）：`SafetySupervisor` 只判通信健康与指令时限——单台静默 250 ms 降级不全局停、静默 1 s 或连续 3 轮无回复才闩锁并产出 0x81 停止帧（守该台自身帧间隔）、复位要求所有台心跳恢复、事件全落 `events`。`test/test_safety.py` 六项 PASS。**下一步：接进 runner 的发送路径并做四项演练（断流/杀进程/拔线/一键失能），在此之前不得真机发 0x81。**
 - [ ] 指令口：优先级队列 + 时限 + 执行侧闩锁（第 2 段）。
 - [x] 录制接真机（2026-11-15 14:36–14:38，`--record`）：120.2 s、tx 109,797 / rx 106,730 / dropped 0，`motors.bin` 4,763,606 B = 12 + 22×216,527，格式与 `ARMREC01/1` 吻合；5 GB 配额与 `.keep` 逻辑已随 `recorder.py` 就位（未真机触发淘汰）。
 - [x] IMU 录制并入同一 session（2026-11-15 14:42）：`runner --imu` 调 `imu_link`，在 `<session>/imu/<ts>_imu/` 写 base/muzzle；30 s 实录两路各 30,596 条（≈1000 Hz）、同 CLOCK_MONOTONIC；`imu_ctl record start --parent <dir>` 已向后兼容。
