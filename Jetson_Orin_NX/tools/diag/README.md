@@ -160,3 +160,30 @@ bash /tmp/claude/acceptance_10min.sh 10
 判据见 `ROS2/arm_ws/src/arm_communication/AGENTS.md` §五；报告落 `~/arm_sessions/last_report.json`。
 被 #3 卡住时脚本照样出报告，但结论只能是「第 1 段未通过」。
 
+## 驱动时间戳：dwtime_probe.py
+
+`pcan_chardev.recv_ts()` 能拿到驱动打的到达时刻（`dwTime` ms + `wUsec` µs）。本脚本量它和
+`time.monotonic_ns()` 的关系——也就是「我们用用户态时间戳记数据，最多会错多少」。
+
+```
+sudo systemctl stop arm-motion
+PYTHONPATH=src/can_bridge python3 dwtime_probe.py --seconds 60 --ids 1,2,3,4 \
+    --out /tmp/claude/dwtime.json --write-config ~/ROS2/arm_ws/config/dwtime.json
+sudo systemctl start arm-motion
+```
+
+2026-11-15 实测（60 s + 30 s 两次）：
+
+| 量 | 值 | 含义 |
+|---|---|---|
+| 匹配率 | 9,691 / 9,692 | 只认「本次查询对应的回复帧」 |
+| `stamp_delay_sd_ns` | 65–108 µs | 用户态落盘时刻的抖动 |
+| `stamp_delay` p05–p95 | ≈ 0.33 ms | 最坏偏差量级 |
+| `wusec_distinct` | 1000（0–999） | 驱动确实是 µs 分辨率，不是只给毫秒 |
+| `drift_ppm` | −1.0 … +1.7 | 30–60 s 窗口噪声约 ±2–7 ppm，判不出真实漂移 |
+
+结论：录制的 `monotonic_ns()` 时间戳误差约 ±0.1–0.2 ms，10 ms 采样周期下约 1–2%；
+电机帧与 IMU 直接共用 `monotonic_ns()` 即可。**常数偏置每次驱动加载/重插都会变**
+（实测约 −3.721×10¹⁵ ns，驱动时间基比 monotonic 大 43 天），要跨会话对齐必须重测，
+配置文件 `~/ROS2/arm_ws/config/dwtime.json` 里带 `uptime_s` 供核对。
+

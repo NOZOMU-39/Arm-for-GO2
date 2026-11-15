@@ -79,6 +79,18 @@ class PcanChardev:
         fcntl.ioctl(self.fd, PCAN_WRITE_MSG, m)
 
     def recv(self, timeout=0.05):
+        got = self.recv_ts(timeout)
+        if got is None:
+            return None
+        return got[0], got[1]
+
+    def recv_ts(self, timeout=0.05):
+        """收一帧 → (can_id, data, t_driver_ns)。
+
+        `t_driver_ns` 来自驱动 `TPCANRdMsg.dwTime`(ms) + `wUsec`(µs)，是**驱动侧**
+        的时间基（不是 CLOCK_MONOTONIC）。要跟 IMU/系统时钟对齐，需先测两者偏置与抖动，
+        见 `Jetson_Orin_NX/tools/diag/dwtime_probe.py`。
+        """
         r, _, _ = select.select([self.fd], [], [], timeout)
         if not r:
             return None
@@ -91,4 +103,5 @@ class PcanChardev:
             if rd.Msg.MSGTYPE & MSGTYPE_STATUS:
                 continue
             n = rd.Msg.LEN
-            return int(rd.Msg.ID), bytes(rd.Msg.DATA[:n])
+            t_ns = int(rd.dwTime) * 1_000_000 + int(rd.wUsec) * 1_000
+            return int(rd.Msg.ID), bytes(rd.Msg.DATA[:n]), t_ns, int(rd.dwTime), int(rd.wUsec)

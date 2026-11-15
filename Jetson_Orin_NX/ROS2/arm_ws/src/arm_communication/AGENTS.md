@@ -90,7 +90,7 @@
 - [x] IMU 录制并入同一 session（2026-11-15 14:42）：`runner --imu` 调 `imu_link`，在 `<session>/imu/<ts>_imu/` 写 base/muzzle；30 s 实录两路各 30,596 条（≈1000 Hz）、同 CLOCK_MONOTONIC；`imu_ctl record start --parent <dir>` 已向后兼容。
 - [x] 自标定模块（`self_calibration.py`，2026-11-15）：逐台二分逼近自身帧间隔、量往返时延与回复窗口，写 `profile.json`；离线假设备验证通过（`test/test_self_calibration.py`），**尚未真机跑**（需先 `systemctl stop arm-motion`）。CLI：`arm_calibrate --registry ... --profile ...`，`--dry-run` 只看不写。
 - [x] 自标定**真机跑通**（2026-11-15 14:35，`--dry-run` 未写盘）：同一命令重复间隔 #1 **1.66**、#2 **2.64**、#3 **2.64**、#4 **1.42** ms；往返中位 1.44 / 2.86 / 2.87 / 1.29 ms。口径注意：这是**同一条命令反复问**的间隔，比 2026-11-14「三条命令交替、同台 2.05 ms」更严（交替时同一条命令 6 ms 才重复一次）；调度器按更严值排表，安全但牺牲吞吐。落盘前建议再用带过滤的版本复测一次（已修「上一拍应答被误当本次应答」的漏洞）。
-- [ ] 驱动 `dwTime` 与 CLOCK_MONOTONIC 偏移标定。
+- [x] 驱动 `dwTime` 与 CLOCK_MONOTONIC 偏移标定（2026-11-15，`tools/diag/dwtime_probe.py`）：µs 分辨率确认（`wUsec` 0–999 全用到）；用户态时间戳抖动 σ=65–108 µs、p05–p95≈0.33 ms；30–60 s 内漂移落在噪声内（±2–7 ppm）；偏置每次驱动加载/重插都变，已落 `~/ROS2/arm_ws/config/dwtime.json`（带 `uptime_s`），换机/重启驱动必须重测。结论：录制时间戳误差 ±0.1–0.2 ms，电机与 IMU 直接用 `monotonic_ns()` 对齐即可，不引入驱动时钟。
 - [x] 常开 5 分钟「黑匣子」滚动环（`blackbox.py`，2026-11-15）：`runner --blackbox` 写入 `~/arm_sessions/_blackbox/`，每段 300 s、总配额 40 MB（约 16 分钟）；真机 18 s 实测 `motors.bin` 684,080 B = 12 + 22×31,094。换段先开新段再关旧段，开新段失败时旧段继续写（不会静默死掉）；`SessionRecorder` 同一秒撞名自动加 `-2/-3`。离线自测 `test/test_blackbox.py` 覆盖换段不丢数据与配额淘汰。
 
 ## 七、口径纪律：采样率 ≠ 闭环频率，单台 ≠ 多台共总线（用户 2026-11-15 定）
