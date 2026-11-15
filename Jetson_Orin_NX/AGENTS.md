@@ -192,6 +192,7 @@ daemon 自己会发现设备掉线并把它找回来，**不用再重启进程**
 | 目的 | 命令 |
 |---|---|
 | 开始录制 | `imu_ctl record start --tag 实验名` |
+| 并进电机 session（2026-11-15） | `imu_ctl record start --tag imu --parent ~/arm_sessions/<会话目录>` → 写 `<parent>/imu/<UTC时间戳>_imu/`，与电机原始帧同目录、同 CLOCK_MONOTONIC；不传 `--parent` 仍是旧的 `~/imu_data` |
 | 停止录制 | `imu_ctl record stop` |
 | 列出录制 | `imu_ctl sessions` |
 | 保护某次不被配额删 | `imu_ctl keep <目录名>` |

@@ -27,6 +27,7 @@ from arm_protocol.parse import parse_reply
 
 from .capability import CapabilityBook, from_registry, load_profile, save_profile
 from .device import CanDevice
+from .imu_link import ImuSession
 from .recorder import SessionRecorder
 from .scheduler import AdaptiveScale, Scheduler
 from .state_cache import StateCache
@@ -67,7 +68,8 @@ def _stats(values: list[float]) -> dict:
 
 class ReadOnlyRunner:
     def __init__(self, book: CapabilityBook, device: str, budget: float | None,
-                 record: bool, session_root: str, tag: str, keep: bool):
+                 record: bool, session_root: str, tag: str, keep: bool,
+                 imu: bool = False, imu_socket: str | None = None):
         self.book = book
         self.scheduler = Scheduler(max_bus_frames_per_s=budget)
         self.aimd = AdaptiveScale()
@@ -91,6 +93,7 @@ class ReadOnlyRunner:
                              for c in m.commands],
             } for m in book.motors],
         }, tag=tag, keep=keep) if record else None
+        self.imu = ImuSession(socket_path=imu_socket) if (record and imu) else None
         self._motor_cfg = {}
         self._sent: dict[tuple[int, int], int] = {}
         self._recv: dict[tuple[int, int], int] = {}
@@ -153,6 +156,9 @@ class ReadOnlyRunner:
         self.dev.open()
         if self.recorder:
             self.recorder.start()
+            if self.imu:
+                # IMU 两路写进同一个 session 目录（<session>/imu/<ts>_imu/）
+                self.imu.start(str(self.recorder.dir), tag="imu")
         t_start = time.perf_counter()
         t_end = t_start + minutes * 60.0
         cycle = 0
@@ -213,6 +219,8 @@ class ReadOnlyRunner:
             self._elapsed = time.perf_counter() - t_start
             self.dev.close()
             summary = self._summary(reports, minutes)
+            if self.imu:
+                summary["imu"] = self.imu.stop()
             if self.recorder:
                 rec = self.recorder.stop()
                 summary["recording"] = {"dir": str(self.recorder.dir), **rec}
@@ -289,6 +297,9 @@ def main(argv=None) -> int:
     ap.add_argument("--session-root", default="~/arm_sessions")
     ap.add_argument("--tag", default="readonly")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--imu", action="store_true",
+                    help="把 IMU 两路录制并进同一个 session（需 imu-daemon 在跑）")
+    ap.add_argument("--imu-socket", default=None, help="imu-daemon 控制 socket 路径")
     args = ap.parse_args(argv)
 
     registry = _load_registry(Path(args.registry).expanduser())
@@ -296,7 +307,8 @@ def main(argv=None) -> int:
     book = from_registry(registry, profile,
                          dynamic_hz=args.dynamic_hz if args.dynamic_hz else 150.0)
     runner = ReadOnlyRunner(book, args.device, args.budget, args.record,
-                            args.session_root, args.tag, args.keep)
+                            args.session_root, args.tag, args.keep,
+                            imu=args.imu, imu_socket=args.imu_socket)
     runner._motor_cfg = {int(e["id"]): e for e in registry}
     print(f"# 只读内核启动: {len(book.motors)} 台, device={args.device}, "
           f"计划 {book.total_requested_hz():.1f} 帧/s, 时长 {args.minutes} min", flush=True)

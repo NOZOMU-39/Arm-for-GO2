@@ -37,6 +37,18 @@ sudo systemctl start arm-motion
 每秒打印一行报表（每台每命令的发送/回收数），结束时打印 JSON 摘要，同时写
 `~/arm_sessions/<时间>_readonly10/{motors.bin, session.json, report.json}`。
 
+加 `--imu` 会把 IMU 两路也录进**同一个 session 目录**的 `imu/<时间戳>_imu/` 下
+（base.bin / muzzle.bin / meta.json，64 B/条，与电机同 CLOCK_MONOTONIC）；imu-daemon
+没起也不影响电机录制，只在日志里告警：
+
+```
+PYTHONPATH=src python3 -m arm_communication.runner \
+    --registry ~/ROS2/arm_ws/config/registry.json \
+    --minutes 5 --record --imu --tag 靶场试验1
+```
+
+一次实验导出的就是一个 session 目录，电机与 IMU 都在里面。
+
 ## 怎么做自标定（换电机、换线、换位置后跑一次）
 
 同样先停旧栈（它会独占设备），标定全程只发查询帧，不改变电机状态：

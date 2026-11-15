@@ -92,6 +92,8 @@ def main(argv=None):
     p_rec = sub.add_parser("record")
     p_rec.add_argument("action", choices=["start", "stop"])
     p_rec.add_argument("--tag", default="")
+    p_rec.add_argument("--parent", default="",
+                       help="把本次录制放进这个会话目录下的 imu/（电机与 IMU 同一 session）")
 
     p_dump = sub.add_parser("dump")
     p_dump.add_argument("--last", type=float, default=30.0)
@@ -107,7 +109,10 @@ def main(argv=None):
         return 2
 
     if args.cmd == "record":
-        resp = call("record." + args.action, socket_path=args.socket, tag=args.tag)
+        kwargs = {"tag": args.tag}
+        if args.action == "start":
+            kwargs["parent"] = args.parent
+        resp = call("record." + args.action, socket_path=args.socket, **kwargs)
     elif args.cmd == "dump":
         resp = call("dump", socket_path=args.socket, seconds=args.last, tag=args.tag)
     elif args.cmd == "keep":
