@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -88,6 +89,11 @@ class CommNode(Node):
         except Exception as exc:  # 设备占用/驱动错误：报出来，别静默
             self.get_logger().error(f"只读内核退出：{type(exc).__name__}: {exc}")
             self.stop_event.set()
+            # 2026-11-15 实测教训：USB-CAN 被拔掉后这里如果只是"记录 + 继续 spin"，
+            # systemd 会认为进程还活着，**永远不重启**；插回去也没人重新打开设备，
+            # 表现就是「服务 active、话题一条不出」。正确做法是立刻以非零码退出，
+            # 让 Restart=on-failure 去重开设备（runner 的 finally 已把录制收尾、report 写完）。
+            os._exit(1)
 
     def _on_reply(self, mid: int, parsed: dict, t_ns: int) -> None:
         m = self._motor_cfg.get(mid)

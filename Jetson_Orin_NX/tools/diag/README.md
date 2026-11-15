@@ -189,6 +189,10 @@ sudo systemctl start arm-motion
 
 ## 现场演练：runbook_drills.md + send_one_frame.py
 
+另外两个写命令工具：`drill_disable.py`（一键失能演练：默认只允许 #4 手腕、必须 `--yes-write`，
+量回显延迟后自动发 0x81 恢复保持）与 `send_one_frame.py`（单帧，0x80/0x81/0x88）。
+两者都留在核外、一次一帧、参数硬校验，不属于控制通路。
+
 靶场当天怎么起停、怎么录、怎么收工、怎么应急，看 [runbook_field.md](runbook_field.md)——
 那里是操作顺序，这里只是工具清单。
 
