@@ -49,6 +49,38 @@ PYTHONPATH=src python3 -m arm_communication.runner \
 
 一次实验导出的就是一个 session 目录，电机与 IMU 都在里面。
 
+## 导出到电脑（论文 / 画图 / 程序后处理）
+
+Jetson 上一条命令把原始帧解成 CSV 与 NPZ：
+
+```
+cd ~/ROS2/arm_ws
+PYTHONPATH=src/arm_communication:src/arm_protocol:src/arm_controller:src/imu_core \
+  python3 -m arm_communication.export_session ~/arm_sessions/<会话名> \
+  --registry config/registry.json
+```
+
+Windows 上直接拉（脚本会先在 Jetson 导出，再下载到 `D:\CodexCache\arm_sessions\<会话名>\export`）：
+
+```
+powershell -ExecutionPolicy Bypass -File Jetson_Orin_NX\tools\pull_session.ps1 -Session <会话名>
+# 不给 -Session 就拉 Jetson 上最新的一条
+```
+
+产物都在 `<会话名>/export/`：
+
+| 文件 | 内容 | 给谁用 |
+|---|---|---|
+| `motors_states.csv` | 长表：`t_rel_s,t_ns,motor_id,deg,vel_dps,current_a,angle_src,cmd` | pandas / Excel / 论文曲线 |
+| `motors_frames.csv` | 总线原始帧：`t_rel_s,can_id,motor_id,cmd,dir,data_hex` | 审计、回放、复算 |
+| `imu_base.csv` / `imu_muzzle.csv` | 1000 Hz 原始量：acc(g)、gyr(deg/s)、quat(WXYZ)、status、temp | 与电机同一时基做对齐 |
+| `manifest.json` | 计数、时长、逐台逐命令帧间隔（median/p95/max） | 写论文的方法节 |
+| `motors_states.npz` | `t_s/motor_id/deg/vel_dps/current_a` 数组 | `np.load` 一行画图 |
+
+两条口径：**不重采样、不插值**，每行就是一次真实到达；`deg` 是显示语义角（输出轴、含零点/方向）。
+V3 每台**第一帧**的 `angle_src=2` 是 0x9C 相位兜底（lastEnc 未开张），可能偏差较大；
+画曲线时按 `angle_src==1`（0x92 多圈）过滤即可。
+
 另有一条常开的「黑匣子」滚动环，不写进实验 session，专门用来事后复盘总线：
 
 ```

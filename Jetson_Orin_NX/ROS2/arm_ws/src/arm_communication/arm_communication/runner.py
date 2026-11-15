@@ -71,7 +71,11 @@ class ReadOnlyRunner:
     def __init__(self, book: CapabilityBook, device: str, budget: float | None,
                  record: bool, session_root: str, tag: str, keep: bool,
                  imu: bool = False, imu_socket: str | None = None,
-                 blackbox: bool = False, blackbox_root: str = "~/arm_sessions/_blackbox"):
+                 blackbox: bool = False, blackbox_root: str = "~/arm_sessions/_blackbox",
+                 on_reply=None, stop_event=None, quiet: bool = False):
+        self.on_reply = on_reply
+        self.stop_event = stop_event
+        self.quiet = quiet
         self.book = book
         self.scheduler = Scheduler(max_bus_frames_per_s=budget)
         self.aimd = AdaptiveScale()
@@ -127,6 +131,12 @@ class ReadOnlyRunner:
             key = (mid, cmd)
             self._recv[key] = self._recv.get(key, 0) + 1
             self.cache.update(mid, parsed, t_ns, cmd)
+            if self.on_reply is not None:
+                try:
+                    self.on_reply(mid, parsed, t_ns)
+                except Exception as exc:  # 发布侧出错不能拖垮总线
+                    if not self.quiet:
+                        print(f"[runner] on_reply 异常：{type(exc).__name__}: {exc}", flush=True)
             prev = self._last_reply_ns.get(mid)
             if prev:
                 self._reply_gaps.setdefault(mid, []).append((t_ns - prev) / 1e6)
@@ -171,7 +181,8 @@ class ReadOnlyRunner:
         cycle = 0
         reports = []
         try:
-            while time.perf_counter() < t_end:
+            while time.perf_counter() < t_end and not (
+                    self.stop_event is not None and self.stop_event.is_set()):
                 plan = self.scheduler.plan(self.book, scale=self.aimd.factor,
                                            motor_scale={m: s.factor for m, s in self.motor_scales.items()})
                 base = time.perf_counter()
@@ -223,7 +234,8 @@ class ReadOnlyRunner:
                 rep = self._window_report(cycle, win_sent, plan, recv_start)
                 rep["motor_scale"] = {str(m): round(s.factor, 3) for m, s in self.motor_scales.items()}
                 reports.append(rep)
-                print(json.dumps(rep, ensure_ascii=False), flush=True)
+                if not self.quiet:
+                    print(json.dumps(rep, ensure_ascii=False), flush=True)
                 time.sleep(max(0.0, window_s - (time.perf_counter() - base)))
         finally:
             self._elapsed = time.perf_counter() - t_start
