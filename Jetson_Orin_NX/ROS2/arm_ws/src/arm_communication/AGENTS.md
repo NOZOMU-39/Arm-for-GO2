@@ -78,7 +78,8 @@
 - [ ] 指令口：优先级队列 + 时限 + 执行侧闩锁（第 2 段）。
 - [ ] 录制接真机（`recorder.py` 已写但未真机跑过）+ 5 GB 配额 + `.keep`。
 - [ ] IMU 录制并入同一 session 目录（改 imu_daemon 写盘路径）。
-- [ ] 自标定（10 ms 往下压、丢包回退 ×1.3）写 `profile.json`；驱动 `dwTime` 与 MONOTONIC 偏移标定。
+- [x] 自标定模块（`self_calibration.py`，2026-11-15）：逐台二分逼近自身帧间隔、量往返时延与回复窗口，写 `profile.json`；离线假设备验证通过（`test/test_self_calibration.py`），**尚未真机跑**（需先 `systemctl stop arm-motion`）。CLI：`arm_calibrate --registry ... --profile ...`，`--dry-run` 只看不写。
+- [ ] 驱动 `dwTime` 与 CLOCK_MONOTONIC 偏移标定。
 - [ ] 常开 5 分钟「黑匣子」滚动环。
 - [ ] `arm_controller` 改成纯算法框架（`step()` + 透传实现 + 回放节点）。
 - [ ] 新栈 systemd 部署单元 + 一条命令回滚说明。
