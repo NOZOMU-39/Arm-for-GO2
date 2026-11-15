@@ -25,6 +25,7 @@ from pathlib import Path
 
 from arm_protocol.parse import parse_reply
 
+from .blackbox import BlackBox
 from .capability import CapabilityBook, from_registry, load_profile, save_profile
 from .device import CanDevice
 from .imu_link import ImuSession
@@ -69,7 +70,8 @@ def _stats(values: list[float]) -> dict:
 class ReadOnlyRunner:
     def __init__(self, book: CapabilityBook, device: str, budget: float | None,
                  record: bool, session_root: str, tag: str, keep: bool,
-                 imu: bool = False, imu_socket: str | None = None):
+                 imu: bool = False, imu_socket: str | None = None,
+                 blackbox: bool = False, blackbox_root: str = "~/arm_sessions/_blackbox"):
         self.book = book
         self.scheduler = Scheduler(max_bus_frames_per_s=budget)
         self.aimd = AdaptiveScale()
@@ -94,6 +96,7 @@ class ReadOnlyRunner:
             } for m in book.motors],
         }, tag=tag, keep=keep) if record else None
         self.imu = ImuSession(socket_path=imu_socket) if (record and imu) else None
+        self.blackbox = BlackBox(root=blackbox_root, meta={"source": "blackbox"}) if blackbox else None
         self._motor_cfg = {}
         self._sent: dict[tuple[int, int], int] = {}
         self._recv: dict[tuple[int, int], int] = {}
@@ -108,6 +111,8 @@ class ReadOnlyRunner:
         for can_id, data, t_ns in self.dev.drain():
             if self.recorder:
                 self.recorder.record(t_ns, can_id, data, tx=False)
+            if self.blackbox:
+                self.blackbox.record(t_ns, can_id, data, tx=False)
             if 0x140 <= can_id <= 0x15F:
                 mid = can_id - 0x140
             elif 0x240 <= can_id <= 0x25F:
@@ -154,6 +159,8 @@ class ReadOnlyRunner:
     # ---- 主循环 ---------------------------------------------------------
     def run(self, minutes: float, window_s: float) -> dict:
         self.dev.open()
+        if self.blackbox:
+            self.blackbox.start()
         if self.recorder:
             self.recorder.start()
             if self.imu:
@@ -189,6 +196,9 @@ class ReadOnlyRunner:
                     if self.recorder:
                         self.recorder.record(t_tx, QUERY_PREFIX + mid,
                                              bytes([slot.command, 0, 0, 0, 0, 0, 0, 0]), tx=True)
+                    if self.blackbox:
+                        self.blackbox.record(t_tx, QUERY_PREFIX + mid,
+                                             bytes([slot.command, 0, 0, 0, 0, 0, 0, 0]), tx=True)
                     self.cache.note_tx(mid, slot.command)
                     self._sent[(mid, slot.command)] = self._sent.get((mid, slot.command), 0) + 1
                     win_sent[(mid, slot.command)] = win_sent.get((mid, slot.command), 0) + 1
@@ -219,6 +229,8 @@ class ReadOnlyRunner:
             self._elapsed = time.perf_counter() - t_start
             self.dev.close()
             summary = self._summary(reports, minutes)
+            if self.blackbox:
+                summary["blackbox"] = self.blackbox.stop()
             if self.imu:
                 summary["imu"] = self.imu.stop()
             if self.recorder:
@@ -300,6 +312,9 @@ def main(argv=None) -> int:
     ap.add_argument("--imu", action="store_true",
                     help="把 IMU 两路录制并进同一个 session（需 imu-daemon 在跑）")
     ap.add_argument("--imu-socket", default=None, help="imu-daemon 控制 socket 路径")
+    ap.add_argument("--blackbox", action="store_true",
+                    help="常开黑匣子滚动环（~/arm_sessions/_blackbox，5 分钟一段、40 MB 封顶）")
+    ap.add_argument("--blackbox-root", default="~/arm_sessions/_blackbox")
     args = ap.parse_args(argv)
 
     registry = _load_registry(Path(args.registry).expanduser())
@@ -308,7 +323,8 @@ def main(argv=None) -> int:
                          dynamic_hz=args.dynamic_hz if args.dynamic_hz else 150.0)
     runner = ReadOnlyRunner(book, args.device, args.budget, args.record,
                             args.session_root, args.tag, args.keep,
-                            imu=args.imu, imu_socket=args.imu_socket)
+                            imu=args.imu, imu_socket=args.imu_socket,
+                            blackbox=args.blackbox, blackbox_root=args.blackbox_root)
     runner._motor_cfg = {int(e["id"]): e for e in registry}
     print(f"# 只读内核启动: {len(book.motors)} 台, device={args.device}, "
           f"计划 {book.total_requested_hz():.1f} 帧/s, 时长 {args.minutes} min", flush=True)
