@@ -27,11 +27,17 @@ DEFAULT_WINDOW_S = 1.0
 
 @dataclass(frozen=True)
 class Slot:
-    """一条待发帧：窗口内相对时刻 + 目标。"""
+    """一条待发帧：窗口内相对时刻 + 目标 + 所属轮次。
+
+    `round` 是「覆盖轮」编号：从 0 开始，每当所有电机都至少被服务过一次就 +1。
+    第 2 段的读→算→写要用它当屏障（一轮收齐快照再算、再下发），
+    而第 1 段只读内核不看它，行为不变。
+    """
 
     at_s: float
     motor_id: int
     command: int
+    round: int = 0
 
 
 @dataclass
@@ -44,12 +50,15 @@ class Plan:
     per_command_hz: dict[tuple[int, int], float] = field(default_factory=dict)
     bus_frames_per_s: float = 0.0
     scale: float = 1.0
+    rounds: int = 0
 
     def to_dict(self) -> dict:
         return {
             "window_s": round(self.window_s, 6),
             "scale": round(self.scale, 4),
             "bus_frames_per_s": round(self.bus_frames_per_s, 3),
+            "rounds": self.rounds,
+            "round_period_ms": round(1000.0 * self.window_s / self.rounds, 3) if self.rounds else None,
             "per_motor_hz": {str(k): round(v, 3) for k, v in sorted(self.per_motor_hz.items())},
             "per_command_hz": {f"{m}:{c:#04x}": round(v, 3)
                                for (m, c), v in sorted(self.per_command_hz.items())},
@@ -108,6 +117,9 @@ class Scheduler:
         busy_until = 0.0   # 保护窗口：某些台的应答必须独占总线，窗口内不发任何帧
         horizon = self.window_s
         window_s = {m.motor_id: m.reply_window_ms / 1000.0 for m in book.motors}
+        all_motors = {(m.motor_id, spec.command) for m in book.motors for spec in m.commands}
+        served: set[tuple[int, int]] = set()
+        round_no = 0
         # 安全阀：按请求率上限估算迭代数，防止极端参数下死循环
         max_slots = int(sum(1.0 / it[2] for it in items) * horizon * 2 + 16)
         while t < horizon and len(slots) < max_slots:
@@ -127,7 +139,11 @@ class Scheduler:
             last_sent[motor_id] = best_at
             busy_until = best_at + window_s.get(motor_id, 0.0)
             t = best_at
-            slots.append(Slot(best_at, motor_id, cmd))
+            slots.append(Slot(best_at, motor_id, cmd, round_no))
+            served.add((motor_id, cmd))
+            if all_motors and served >= all_motors:
+                round_no += 1
+                served.clear()
 
         # 统计达成率
         per_motor: dict[int, float] = {}
@@ -144,6 +160,7 @@ class Scheduler:
             per_command_hz={k: v * inv for k, v in per_cmd.items()},
             bus_frames_per_s=len(slots) * inv,
             scale=scale,
+            rounds=round_no,
         )
 
     # ---- 可行性检查 -----------------------------------------------------

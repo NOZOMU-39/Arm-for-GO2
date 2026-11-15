@@ -42,7 +42,7 @@
 | 模块 | 职责 | 关键约束 |
 |---|---|---|
 | `capability.py` | 能力档案：`(命令字, 目标频率, 最小间隔, 往返时延)` | 调度器只认这份档案，不认具体命令字 |
-| `scheduler.py` | 交错时间表；预算超了同比例降频；`AdaptiveScale` 做 AIMD | 同台间隔 ≥ 该台 `min_self_gap_ms`；帧必须均匀铺开 |
+| `scheduler.py` | 交错时间表；预算超了同比例降频；`AdaptiveScale` 做 AIMD；`Slot.round` 给覆盖轮 | 同台间隔 ≥ 该台 `min_self_gap_ms`；帧必须均匀铺开；一轮 = 每台的每条命令各发过一次 |
 | `state_cache.py` | 值 + 接收时刻 + 来源命令；`snapshot()` 返回冻结快照 | 时钟一律 `time.monotonic_ns()` |
 | `command.py` | 指令口：优先级（安全<算法<遥控）+ 时限 + 一台一条 + 执行侧闩锁 + 同台最小间隔 | 不含任何命令字（`frame` 由调用方拼好）；闩锁期拒绝一切非停止帧 |
 | `device.py` | chardev 收发 + 时间戳 | 只做 I/O；Linux-only 导入延迟到 `open()` |
@@ -84,6 +84,7 @@
 - [x] ROS 节点壳（`node.py`，2026-11-15）：只读，发布 `/arm/motor_states`（每台 30 Hz）与 `/arm/status`（实测 1.000 Hz），字段/类型与旧 `arm_controller` 完全一致，角度换算复用 `arm_controller.state.update_from_parse`（不在本包复制第二份）。真机验证：#1 deg 0.3467、#4 21.32、online_ids [1,2,3,4]；退出显式销毁定时器、无 RCLError。**尚未与网关/Windows 界面做端到端联调**（留到 C 段接管前）。
 - [x] 安全层 `safety.py`（2026-11-15，**已接入发送路径并完成真机演练**）：单台静默 100 ms 降级、250 ms 闩锁并产出 0x81（`--stale-ms/--lock-ms` 可调），`runner --safety --allow-write` 才真发帧，`--drop-motor N` 是注入口（照常问、把回复当没到）。**真机演练 2026-11-15 15:0x：从启动到四台 0x81 发出 0.293 s**（日志 `stop_frames:4, reason "# 4 静默 253 ms 超过 250 ms"`），满足 ≤350 ms；演练后 `arm-motion` 恢复、四台在线、角度未变。复位语义：人工复位无条件清闩锁，若仍无回复 250 ms 内再闩锁。**未做**：拔 CAN 线、杀进程、一键失能（0x80 会让 #3 掉电，需现场安全姿势再演练）。
 - [x] 指令口 `command.py`（2026-11-15，**仅离线**）：优先级（安全 `0x81` < 算法 < 遥控）、时限过期即丢、一台一条（同级后来者替换、低优先级不许顶掉高优先级）、执行侧闩锁期一律拒绝、`due()` 守同台最小间隔；`test/test_command.py` 7 项通过。**未接进 runner**——写帧要等第 2 段四项演练齐了才允许。
+- [x] 覆盖轮语义（`scheduler.py`，2026-11-15）：`Slot.round` 从 0 起，每台的每条命令各发过一次才算一轮，`Plan.rounds`/`round_period_ms` 进 `to_dict()` 供遥测与记录；`test_round_coverage` 覆盖「每轮命令齐全 + 轮数 ≈ 最慢命令帧数/电机数」。第 1 段只读内核不看它，行为不变；第 2 段读→算→写用它当屏障。
 - [x] 离线测试一键跑（2026-11-15）：`test/run_all.sh`（pytest 14 项 + `test_blackbox`/`test_export`/`test_safety`/`test_safety_run` 四个脚本），Jetson 上全 PASS；顺带修了 `test_self_calibration.py` 在 py3.10 下不接受的嵌套引号 f-string。
 - [x] 10 分钟验收脚本（`Jetson_Orin_NX/tools/diag/acceptance_10min.sh`，2026-11-15）：停旧栈 → 只读内核 `--record` → `trap` 起回 `arm-motion`，报告落 `~/arm_sessions/last_report.json`。**脚本就绪，未跑 10 分钟正式验收**（等 #3 / USB-CAN）。
 - [x] 录制接真机（2026-11-15 14:36–14:38，`--record`）：120.2 s、tx 109,797 / rx 106,730 / dropped 0，`motors.bin` 4,763,606 B = 12 + 22×216,527，格式与 `ARMREC01/1` 吻合；5 GB 配额与 `.keep` 逻辑已随 `recorder.py` 就位（未真机触发淘汰）。
@@ -107,7 +108,7 @@
 
 1. "295 Hz" 是每台**三种查询合计**（0x92 124.6 + 0x9C 133.6 + 0x9A 37.3），不是每条命令 295。
 2. 四台同总线那组里 #3 被限流到 71 帧/s 且丢 18–39%；其余三台的零丢是在此前提下取得的。
-3. 闭环频率是**推算**（按 2026-11-14 单台零丢实测的帧间隔：X6-40 2.05 ms/帧、X8-PRO/X2-7 1.54 ms/帧；3 帧/轮）。早前写的 143–177 Hz 把往返与间隔**重复计入**，已更正；写帧（0xA1/0xA2/0xA9/0xA6）一条都没上过总线，算法为空、调度器也还没有"轮"语义（round 屏障）。
+3. 闭环频率是**推算**（按 2026-11-14 单台零丢实测的帧间隔：X6-40 2.05 ms/帧、X8-PRO/X2-7 1.54 ms/帧；3 帧/轮）。早前写的 143–177 Hz 把往返与间隔**重复计入**，已更正；写帧（0xA1/0xA2/0xA9/0xA6）一条都没上过总线，算法为空，**闭环（读→算→写）仍未实测**。调度器 2026-11-15 已有覆盖轮语义（`Slot.round`：每台的每条命令各发一次算一轮）；实测 1352 帧/s 的规划下 **38 轮/s**，即轮周期约 26 ms——这是写帧与 `step()` 可用的时间粒度。
 4. 只跑过 3 分钟，未做 10 分钟验收。
 
 上述判定与复算方法见 `Jetson_Orin_NX/tools/diag/README.md` 的「口径纪律」节。
