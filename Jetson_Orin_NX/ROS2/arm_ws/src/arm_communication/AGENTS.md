@@ -73,7 +73,7 @@
 
 - [x] 第 0 段 离线自测（`test/test_scheduler.py` 8 项通过）。
 - [x] 能力档案 / 调度 / 状态缓存 / 设备 / 录制 / 只读内核 / 保留回复槽（`reply_timeout_ms`）。
-- [ ] **第 1 段正式验收**（10 分钟、`0x92`/`0x9C` 每台零丢 ≥100 Hz）：被 #3 卡住，等第二路 CAN 或突发模式。
+- [ ] **第 1 段正式验收（2026-11-15 15:18–15:28 已跑 10 分钟，结论：未通过）**：`--record` 全程 tx **919.4** 帧/s、rx 910.7 帧/s、录制 dropped 0（session 24 MB，600.16 s），`/proc/pcan` errors 计数 0、无 Oops、机器未重启。逐台（`0x92` / `0x9C`）：#1 **125.2 / 134.1 Hz、0.00%**；#2 127.0 / 133.1 Hz、**0.12 / 0.19%**（非零，严格按「零丢」也不达标）；#4 110.1 / 118.0 Hz、**0.00%**；**#3 仅 30.1 Hz、`0x9C` 丢 21.8%**（`0x9A` 丢 18.0%）。台间差距远超 5% → **第 1 段整体未通过，卡点仍是 #3**，与 2026-11-14 的结论一致。CPU 未在 10 min 段采样（12 s 冒烟整机 25.1%），下次用新脚本自动采。
 - [x] `arm_controller` 改成纯算法框架（2026-11-15，D 段）：`arm_controller/arm_controller/algorithm.py` 冻结契约 `step(快照, dt) → [Command]`（`stop/speed/position/torque/hold`），`Passthrough` 只把指令口最近一次指令原样交回、无输入时返回空列表——**不猜、不补、不维持**（维持是执行侧的事）。`arm_controller/arm_controller/replay.py` 是回放节点：喂 session 的 `motors.bin`，按固定 `dt` 调 `step()`，离线可跑（合成 50 帧/0.5 s → 10 步、0 指令）。
 - [x] `can_bridge` 库化：`pcan_chardev.py` 是纯库（打开/收发/时间戳/错误统计），`device.py` 直接 import 它、同进程调用；`bridge_node.py` 保留为薄节点（工具/抓包），两者互斥占用设备。
 - [x] **2026-11-15 15:0x 真机验收（D 段）**：unit 装进 `/etc/systemd/system/` 并 `start` 成功——`/arm/motor_states` 121.9 Hz、`/arm/status` 1 Hz、四台在线、`tx_frames` 增长；`stop` + `start arm-motion` 回滚成功。
@@ -82,11 +82,11 @@
 - [x] **5 GB 配额真机验证（2026-11-15 15:01）**：用 150 KB 小配额跑 4 个会话（每个约 66 KB）——第 4 个会话启动时最旧的 `s0` 被删除，剩 `s1/s2/s3`，与「满 90% 覆盖最旧」实现一致；`.keep` 逻辑离线测试已覆盖。
 - [x] **界面链路端到端（2026-11-15 15:0x）**：新栈 unit + `tcp_gateway`（`allow_can_send=false`）在 8888 上按旧协议推遥测——4 s 内客户端收到 `hello` 1 条、`motor` 485 条（≈121/s，四台轮流）、`status` 4 条、`record` 5 条；`motor` 字段 `id/online/deg/vel/cur/src/err` 与旧栈一致。**真实 Windows 界面未在本次由本人点开验证**，但协议与数据流已按同一帧格式跑通。
 - [x] ROS 节点壳（`node.py`，2026-11-15）：只读，发布 `/arm/motor_states`（每台 30 Hz）与 `/arm/status`（实测 1.000 Hz），字段/类型与旧 `arm_controller` 完全一致，角度换算复用 `arm_controller.state.update_from_parse`（不在本包复制第二份）。真机验证：#1 deg 0.3467、#4 21.32、online_ids [1,2,3,4]；退出显式销毁定时器、无 RCLError。**尚未与网关/Windows 界面做端到端联调**（留到 C 段接管前）。
-- [x] 安全层 `safety.py`（2026-11-15，**已接入发送路径并完成真机演练**）：单台静默 100 ms 降级、250 ms 闩锁并产出 0x81（`--stale-ms/--lock-ms` 可调），`runner --safety --allow-write` 才真发帧，`--drop-motor N` 是注入口（照常问、把回复当没到）。**真机演练 2026-11-15 15:0x：从启动到四台 0x81 发出 0.293 s**（日志 `stop_frames:4, reason "# 4 静默 253 ms 超过 250 ms"`），满足 ≤350 ms；演练后 `arm-motion` 恢复、四台在线、角度未变。复位语义：人工复位无条件清闩锁，若仍无回复 250 ms 内再闩锁。**未做**：拔 CAN 线、杀进程、一键失能（0x80 会让 #3 掉电，需现场安全姿势再演练）。
+- [x] 安全层 `safety.py`（2026-11-15，**已接入发送路径并完成真机演练**）：单台静默 100 ms 降级、250 ms 闩锁并产出 0x81（`--stale-ms/--lock-ms` 可调），`runner --safety --allow-write` 才真发帧，`--drop-motor N` 是注入口（照常问、把回复当没到）。**真机演练 2026-11-15 15:0x：从启动到四台 0x81 发出 0.293 s**（日志 `stop_frames:4, reason "# 4 静默 253 ms 超过 250 ms"`），满足 ≤350 ms；演练后 `arm-motion` 恢复、四台在线、角度未变。复位语义：人工复位无条件清闩锁，若仍无回复 250 ms 内再闩锁。**未做**：拔 CAN 线、一键失能（0x80 会让 #3 掉电，需现场安全姿势再演练）；杀进程与软件注入掉线已做（见上两条）。
 - [x] 指令口 `command.py`（2026-11-15，**仅离线**）：优先级（安全 `0x81` < 算法 < 遥控）、时限过期即丢、一台一条（同级后来者替换、低优先级不许顶掉高优先级）、执行侧闩锁期一律拒绝、`due()` 守同台最小间隔；`test/test_command.py` 7 项通过。**未接进 runner**——写帧要等第 2 段四项演练齐了才允许。
 - [x] 覆盖轮语义（`scheduler.py`，2026-11-15）：`Slot.round` 从 0 起，每台的每条命令各发过一次才算一轮，`Plan.rounds`/`round_period_ms` 进 `to_dict()` 供遥测与记录；`test_round_coverage` 覆盖「每轮命令齐全 + 轮数 ≈ 最慢命令帧数/电机数」。第 1 段只读内核不看它，行为不变；第 2 段读→算→写用它当屏障。
 - [x] 离线测试一键跑（2026-11-15）：`test/run_all.sh`（pytest 14 项 + `test_blackbox`/`test_export`/`test_safety`/`test_safety_run` 四个脚本），Jetson 上全 PASS；顺带修了 `test_self_calibration.py` 在 py3.10 下不接受的嵌套引号 f-string。
-- [x] 10 分钟验收脚本（`Jetson_Orin_NX/tools/diag/acceptance_10min.sh`，2026-11-15）：停旧栈 → 只读内核 `--record` → `trap` 起回 `arm-motion`，报告落 `~/arm_sessions/last_report.json`。**脚本就绪，未跑 10 分钟正式验收**（等 #3 / USB-CAN）。
+- [x] 10 分钟验收脚本（`Jetson_Orin_NX/tools/diag/acceptance_10min.sh`，2026-11-15）：停旧栈 → 只读内核 `--record` → 自动出判定表（逐命令 Hz/丢包、台间差距、整机 CPU、`/proc/pcan` 新增错误）→ `trap` 起回 `arm-motion`；报告落 `~/arm_sessions/last_report.json`。已用它跑完 10 分钟（结果见上）；**<2 分钟的窗口含启动爬升，只作冒烟**。
 - [x] 录制接真机（2026-11-15 14:36–14:38，`--record`）：120.2 s、tx 109,797 / rx 106,730 / dropped 0，`motors.bin` 4,763,606 B = 12 + 22×216,527，格式与 `ARMREC01/1` 吻合；5 GB 配额与 `.keep` 逻辑已随 `recorder.py` 就位（未真机触发淘汰）。
 - [x] IMU 录制并入同一 session（2026-11-15 14:42）：`runner --imu` 调 `imu_link`，在 `<session>/imu/<ts>_imu/` 写 base/muzzle；30 s 实录两路各 30,596 条（≈1000 Hz）、同 CLOCK_MONOTONIC；`imu_ctl record start --parent <dir>` 已向后兼容。
 - [x] 自标定模块（`self_calibration.py`，2026-11-15）：逐台二分逼近自身帧间隔、量往返时延与回复窗口，写 `profile.json`；离线假设备验证通过（`test/test_self_calibration.py`），**尚未真机跑**（需先 `systemctl stop arm-motion`）。CLI：`arm_calibrate --registry ... --profile ...`，`--dry-run` 只看不写。
@@ -109,6 +109,6 @@
 1. "295 Hz" 是每台**三种查询合计**（0x92 124.6 + 0x9C 133.6 + 0x9A 37.3），不是每条命令 295。
 2. 四台同总线那组里 #3 被限流到 71 帧/s 且丢 18–39%；其余三台的零丢是在此前提下取得的。
 3. 闭环频率是**推算**（按 2026-11-14 单台零丢实测的帧间隔：X6-40 2.05 ms/帧、X8-PRO/X2-7 1.54 ms/帧；3 帧/轮）。早前写的 143–177 Hz 把往返与间隔**重复计入**，已更正；写帧（0xA1/0xA2/0xA9/0xA6）一条都没上过总线，算法为空，**闭环（读→算→写）仍未实测**。调度器 2026-11-15 已有覆盖轮语义（`Slot.round`：每台的每条命令各发一次算一轮）；实测 1352 帧/s 的规划下 **38 轮/s**，即轮周期约 26 ms——这是写帧与 `step()` 可用的时间粒度。
-4. 只跑过 3 分钟，未做 10 分钟验收。
+4. 2026-11-15 已跑过一次 **10 分钟**只读验收（结果见 §六：919 帧/s、录制零丢、#3 仍不达标、第 1 段未通过）；**2 小时连续跑与物理拔线/失能演练仍未做**。
 
 上述判定与复算方法见 `Jetson_Orin_NX/tools/diag/README.md` 的「口径纪律」节。
