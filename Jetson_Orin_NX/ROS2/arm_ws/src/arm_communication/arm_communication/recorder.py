@@ -58,6 +58,16 @@ class SessionRecorder:
         stamp = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%dT%H-%M-%S")
         name = f"{stamp}_{self.tag}" if self.tag else stamp
         self.dir = self.root / name
+        # 秒级时间戳在同一秒内多次开会撞名（黑匣子换段时尤其容易）：
+        # 撞了就加序号，绝不静默失败。
+        if self.dir.exists():
+            for i in range(2, 100):
+                alt = self.root / f"{name}-{i}"
+                if not alt.exists():
+                    self.dir = alt
+                    break
+            else:
+                raise RuntimeError(f"会话目录名冲突且序号用尽：{self.dir}")
         self.dir.mkdir(parents=True, exist_ok=False)
         if self.keep:
             (self.dir / KEEP_MARKER).write_text("keep\n", encoding="utf-8")

@@ -49,6 +49,17 @@ PYTHONPATH=src python3 -m arm_communication.runner \
 
 一次实验导出的就是一个 session 目录，电机与 IMU 都在里面。
 
+另有一条常开的「黑匣子」滚动环，不写进实验 session，专门用来事后复盘总线：
+
+```
+PYTHONPATH=src python3 -m arm_communication.runner \
+    --registry ~/ROS2/arm_ws/config/registry.json \
+    --minutes 30 --blackbox
+```
+
+它写到 `~/arm_sessions/_blackbox/`，每段 5 分钟、总共 40 MB 封顶（约 16 分钟），
+满了自动丢最旧的段；段文件名带时间戳，原始帧格式与实验录制完全相同。
+
 ## 怎么做自标定（换电机、换线、换位置后跑一次）
 
 同样先停旧栈（它会独占设备），标定全程只发查询帧，不改变电机状态：
