@@ -77,6 +77,7 @@
 - [x] `can_bridge` 库化：`pcan_chardev.py` 是纯库（打开/收发/时间戳/错误统计），`device.py` 直接 import 它、同进程调用；`bridge_node.py` 保留为薄节点（工具/抓包），两者互斥占用设备。
 - [x] **2026-11-15 15:0x 真机验收（D 段）**：unit 装进 `/etc/systemd/system/` 并 `start` 成功——`/arm/motor_states` 121.9 Hz、`/arm/status` 1 Hz、四台在线、`tx_frames` 增长；`stop` + `start arm-motion` 回滚成功。
 - [x] **杀进程演练（2026-11-15 15:01）**：`kill -9` 节点 → systemd `Restart=on-failure` 在约 2 s 内拉起新 pid，话题恢复 122.9 Hz、四台在线；日志可见 `Stopped → Started`。
+- [x] **设备掉线演练（2026-11-15 15:07，软件注入）**：`runner --fail-device-after 6`（6 s 后 `dev.close()` 再抛 `RuntimeError`，等价于 USB-CAN 从进程脚下消失）→ 日志 `RuntimeError: 注入设备失效：运行 6.0s 后关闭 /dev/pcanusb32`、`Failed with result 'exit-code'`、2 s 后自动 `Started`，`NRestarts=1`、进程重新拉起。**这不等价于物理拔线**（物理层误码/bus-off 不会出现），真正的拔线演练仍需现场做。
 - [x] **5 GB 配额真机验证（2026-11-15 15:01）**：用 150 KB 小配额跑 4 个会话（每个约 66 KB）——第 4 个会话启动时最旧的 `s0` 被删除，剩 `s1/s2/s3`，与「满 90% 覆盖最旧」实现一致；`.keep` 逻辑离线测试已覆盖。
 - [x] **界面链路端到端（2026-11-15 15:0x）**：新栈 unit + `tcp_gateway`（`allow_can_send=false`）在 8888 上按旧协议推遥测——4 s 内客户端收到 `hello` 1 条、`motor` 485 条（≈121/s，四台轮流）、`status` 4 条、`record` 5 条；`motor` 字段 `id/online/deg/vel/cur/src/err` 与旧栈一致。**真实 Windows 界面未在本次由本人点开验证**，但协议与数据流已按同一帧格式跑通。
 - [x] ROS 节点壳（`node.py`，2026-11-15）：只读，发布 `/arm/motor_states`（每台 30 Hz）与 `/arm/status`（实测 1.000 Hz），字段/类型与旧 `arm_controller` 完全一致，角度换算复用 `arm_controller.state.update_from_parse`（不在本包复制第二份）。真机验证：#1 deg 0.3467、#4 21.32、online_ids [1,2,3,4]；退出显式销毁定时器、无 RCLError。**尚未与网关/Windows 界面做端到端联调**（留到 C 段接管前）。
