@@ -63,7 +63,12 @@
 - 第 2 段 透传接管：断流 / 杀进程 / 拔 CAN 线 / 一键失能 四项演练；停止保持 ≤350 ms、
   失能帧 ≤100 ms 发出；连续 2 小时无异常（可现场缩短）。
 - 回滚：旧 `arm-motion.service` 原命令**一个字节都不动**；出问题
-  `sudo systemctl start arm-motion` 即回退。两栈设备互斥，物理上不可能双主。
+  `sudo systemctl start arm-motion` 即回退。
+  ⚠️ **`chardev` 并不互斥（2026-11-15 实测纠正）**：旧栈与本框架可以同时打开 `/dev/pcanusb32`，
+  两边互相抢总线，现象是「每一台都大量丢帧、AIMD 全部退到 0.2 地板」。systemd 的
+  `Conflicts=` 只在两边都由 systemd 托管时生效，**手工起的进程不受约束**。起新栈前必须
+  `fuser /dev/pcanusb32` 确认为空；`device.py` 打开时也会加 `flock` 并扫 `/proc/*/fd`，
+  发现别人占着就直接报错（错误信息带 pid），不带着别人跑。
 
 ## 六、当前状态与待办（2026-11-15 00:1x 更新）
 
@@ -91,6 +96,7 @@
 - [x] **第二路 CAN 的收益已量化（2026-11-15 离线 what-if）**：用同一份能力档案（min gap 1.66/2.64/2.64/1.42 ms）做规划对比——#3 保留 3.5 ms 回复窗口时每台规划 **239 帧/s**（总线 877），把该窗口去掉后每台 **323–338 帧/s**（总线 1322，+35–41%）。也就是说第二块 USB-CAN 不只是救 #3，还能把另外三台的天花板抬高约 1.4 倍。
 - [x] **一键失能 0x80 演练（2026-11-15 15:46，对象 #4 手腕）**：用新工具 `Jetson_Orin_NX/tools/diag/drill_disable.py`（默认只允许 #4、必须 `--yes-write`、没 `--allow-any` 不动高势能轴）。实测回显 **1.312 ms**（要求 ≤100 ms）、回显帧 `0x244: 80 00…`；失能后角度仍可读且稳定 **21.35°**；发 0x81 后连续 5 拍 **21.35°、漂移 0.000°**。**教训**：0x92 的角度键是 `pos` 不是 `deg`，第一版脚本因此误判"无应答"（保护逻辑挡住了，没发帧）。
 - [x] **物理拔 USB-CAN 演练（2026-11-15 15:46:30–15:46:41，用户现场插拔 11 s）**：驱动立刻报 `OSError: [Errno 19] No such device`，但**暴露了一个真 bug**——`node.py` 原来在总线线程异常后只记日志并继续 spin，systemd 认为进程还活着，**永不重启**；插回去也没人重开设备，现象就是「服务 active、`/arm/motor_states` 一条不出」。已修：异常路径改为 `os._exit(1)`，交给 `Restart=on-failure` 重开设备；同时 unit 补 `StartLimitIntervalSec=0`（否则拔线 >10 s 会因 5 次/10 s 限流锁死在 failed）。**修复后软件复现验证**（2026-11-15 15:48，`unbind` pcan 接口模拟拔线）：进程退出 → `Failed with result 'exit-code'` → 2 s 后重启 → 设备不在时 `FileNotFoundError` 继续退 → `bind` 回来后新 pid 21436 正常启动、`/arm/motor_states` 恢复出数，`NRestarts=2`。**接口 unbind 不等于物理层拔插**（不会出现 bus-off/误码），但进程侧行为与真拔线一致。
+- [x] **设备独占闸（2026-11-15 17:44，第一次长稳作废后补）**：第一次 2 小时长稳（15:49:31 起）跑到 15:50:55 时，一个**遗留脚本的收尾命令**把 `arm-motion` 拉了起来——两个主同时抢总线，四台一起丢 30–70%、AIMD 全部退到 0.2 地板，而 systemd 仍报 `active`。停掉旧栈后当前窗口立刻恢复到 30/30，根因确认。`device.py` 已加两道闸：`flock` 挡本框架第二份、扫 `/proc/*/fd` 挡别的进程（报错带 pid）。真机验证：旧栈在跑时 runner 立刻报 `已被 pid [25910] 打开…` 并退出；停栈后正常跑通。作废的两次会话（878 MB + 1.1 MB）已删，干净的长稳 17:44:10 起跑（`soak_2h_c`，电机 + IMU 同 session）。
 - [x] 会话管理 `arm_session`（`session_tool.py`，2026-11-15）：`list/keep/quota/prune`，与 `recorder.py` 共用同一套 `.keep`+90% 阈值实现（不复制规则）；真机验证 10 个会话 0.17 GiB / 5.0 GiB、`keep`→`--off` 往返成功、`_blackbox` 不列不删；`test/test_session_tool.py` 3 项（含"内部目录不参与配额"）；pytest 合计 **20 项**全绿。
 - [x] 确定性自检（`test/test_determinism.py`，2026-11-15）：钉住第 0 段判据——①同一 registry/profile 两次 `plan()` 的槽位序列（时间/电机/命令/轮次）逐条相同，且 `scale=0.5` 必须真的改变结果；②同一份录制 bin 两次 `replay()` 的步数与指令数相同；③同一批解析结果两次 `snapshot()` 逐字段相同。Jetson 上 3 项通过（这组测试需要 `../arm_controller` 在 PYTHONPATH，`run_all.sh` 已加）。顺带发现 `algorithm.py`/`replay.py` 之前只进了仓库、没部署到 Jetson，已补 scp + `colcon build --packages-select arm_controller`。
 - [x] 离线测试一键跑（2026-11-15）：`test/run_all.sh`（pytest **23 项** + `test_blackbox`/`test_export`/`test_safety`/`test_safety_run` 四个脚本），Jetson 上全 PASS；顺带修了 `test_self_calibration.py` 在 py3.10 下不接受的嵌套引号 f-string。
