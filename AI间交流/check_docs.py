@@ -395,7 +395,11 @@ def check_one(path: Path, errors: list[str], seen: set[Path], para_seen: dict[st
         if path not in seen:
             seen.add(path)
             idx = path.parent / "索引.md"
-            idx_text = read_text(idx, errors) if idx.is_file() else None
+            if not idx.is_file():
+                errors.append(f"{rel(path)}: 缺少同目录 日志/索引.md")
+                idx_text = None
+            else:
+                idx_text = read_text(idx, errors)
             check_log_detail(path, text, errors, idx_text)
 
 
