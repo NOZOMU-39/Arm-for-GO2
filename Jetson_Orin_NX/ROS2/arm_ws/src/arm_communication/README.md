@@ -19,6 +19,7 @@
 - `device.py`：chardev 收发适配，接收时刻用 CLOCK_MONOTONIC 纳秒。
 - `recorder.py`：一次实验一个 session 目录，原始帧定长落盘；5 GB 配额，满了覆盖最旧，带 `.keep` 的不删。
 - `runner.py`：只读测量内核（第 1 段验收用），只发查询帧，绝不发控制帧。
+- `self_calibration.py`：自标定。逐台二分逼近「能稳住的最小自身帧间隔」，量每条命令的往返时延和回复窗口，结果写 `profile.json`，下次启动直接复用——换型号、增减电机都不用改代码。
 
 ## 怎么跑只读测量（第 1 段）
 
@@ -36,6 +37,22 @@ sudo systemctl start arm-motion
 每秒打印一行报表（每台每命令的发送/回收数），结束时打印 JSON 摘要，同时写
 `~/arm_sessions/<时间>_readonly10/{motors.bin, session.json, report.json}`。
 
+## 怎么做自标定（换电机、换线、换位置后跑一次）
+
+同样先停旧栈（它会独占设备），标定全程只发查询帧，不改变电机状态：
+
+```
+sudo systemctl stop arm-motion
+cd ~/ROS2/arm_ws
+PYTHONPATH=src python3 -m arm_communication.self_calibration \
+    --registry ~/ROS2/arm_ws/config/registry.json \
+    --profile  ~/ROS2/arm_ws/config/profile.json
+sudo systemctl start arm-motion
+```
+
+每台会打印若干档「间隔 → 收到几帧」，最后给出该台的自身帧间隔、往返时延、回复窗口。
+加 `--dry-run` 只打印不写盘；加 `--motors 2,3` 只标定指定台。
+
 ## 离线自检
 
 不需要真设备、不需要 ROS，Windows 上也能跑：
@@ -43,7 +60,8 @@ sudo systemctl start arm-motion
 ```
 python src/arm_communication/test/test_scheduler.py
 python src/arm_communication/test/test_runner_smoke.py
+python src/arm_communication/test/test_self_calibration.py
 ```
 
-第一条验证调度表（同台间隔、均匀性、预算降频、权重比例、通用性），
-第二条用假设备把「发—收—解析—计数—落盘」整条链路跑通。
+前两条验证调度表与「发—收—解析—计数—落盘」链路，
+第三条用假设备验证自标定能收敛到真实阈值（假设备设定 2.0 ms / 1.5 ms，标定结果须落在允许区间内）。

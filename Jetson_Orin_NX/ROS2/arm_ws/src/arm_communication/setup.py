@@ -17,6 +17,7 @@ setup(
     entry_points={
         "console_scripts": [
             "arm_communication = arm_communication.runner:main",
+            "arm_calibrate = arm_communication.self_calibration:main",
         ],
     },
 )
