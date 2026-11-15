@@ -74,7 +74,7 @@
 - [x] 能力档案 / 调度 / 状态缓存 / 设备 / 录制 / 只读内核 / 保留回复槽（`reply_timeout_ms`）。
 - [ ] **第 1 段正式验收**（10 分钟、`0x92`/`0x9C` 每台零丢 ≥100 Hz）：被 #3 卡住，等第二路 CAN 或突发模式。
 - [ ] `can_bridge` 库化（现在 `device.py` 只是 import 它的 chardev 实现，尚未拆成「库 + 薄节点」）。
-- [ ] ROS 节点壳：`/arm/motor_states`、`/arm/status` 发布 + 指令订阅（现在只有 CLI）。
+- [x] ROS 节点壳（`node.py`，2026-11-15）：只读，发布 `/arm/motor_states`（每台 30 Hz）与 `/arm/status`（实测 1.000 Hz），字段/类型与旧 `arm_controller` 完全一致，角度换算复用 `arm_controller.state.update_from_parse`（不在本包复制第二份）。真机验证：#1 deg 0.3467、#4 21.32、online_ids [1,2,3,4]；退出显式销毁定时器、无 RCLError。**尚未与网关/Windows 界面做端到端联调**（留到 C 段接管前）。
 - [ ] 安全层 `safety.py`：陈旧数据、全局 `0x81`、看门狗、限幅执行侧、事件落记录。
 - [ ] 指令口：优先级队列 + 时限 + 执行侧闩锁（第 2 段）。
 - [x] 录制接真机（2026-11-15 14:36–14:38，`--record`）：120.2 s、tx 109,797 / rx 106,730 / dropped 0，`motors.bin` 4,763,606 B = 12 + 22×216,527，格式与 `ARMREC01/1` 吻合；5 GB 配额与 `.keep` 逻辑已随 `recorder.py` 就位（未真机触发淘汰）。
