@@ -73,9 +73,11 @@
 - [x] 第 0 段 离线自测（`test/test_scheduler.py` 8 项通过）。
 - [x] 能力档案 / 调度 / 状态缓存 / 设备 / 录制 / 只读内核 / 保留回复槽（`reply_timeout_ms`）。
 - [ ] **第 1 段正式验收**（10 分钟、`0x92`/`0x9C` 每台零丢 ≥100 Hz）：被 #3 卡住，等第二路 CAN 或突发模式。
-- [ ] `can_bridge` 库化（现在 `device.py` 只是 import 它的 chardev 实现，尚未拆成「库 + 薄节点」）。
+- [x] `arm_controller` 改成纯算法框架（2026-11-15，D 段）：`arm_controller/arm_controller/algorithm.py` 冻结契约 `step(快照, dt) → [Command]`（`stop/speed/position/torque/hold`），`Passthrough` 只把指令口最近一次指令原样交回、无输入时返回空列表——**不猜、不补、不维持**（维持是执行侧的事）。`arm_controller/arm_controller/replay.py` 是回放节点：喂 session 的 `motors.bin`，按固定 `dt` 调 `step()`，离线可跑（合成 50 帧/0.5 s → 10 步、0 指令）。
+- [x] `can_bridge` 库化：`pcan_chardev.py` 是纯库（打开/收发/时间戳/错误统计），`device.py` 直接 import 它、同进程调用；`bridge_node.py` 保留为薄节点（工具/抓包），两者互斥占用设备。
+- [x] 新栈 systemd 部署单元 + 回滚说明（2026-11-15）：`Jetson_Orin_NX/systemd/arm-communication.service`（`Conflicts=arm-motion.service`、默认不 `enable`），README 补「部署为新栈（与旧栈互斥）」一节，回滚就是 `systemctl stop arm-communication && systemctl start arm-motion`。**未在真机装过 unit**（只走 source 方式验证）。
 - [x] ROS 节点壳（`node.py`，2026-11-15）：只读，发布 `/arm/motor_states`（每台 30 Hz）与 `/arm/status`（实测 1.000 Hz），字段/类型与旧 `arm_controller` 完全一致，角度换算复用 `arm_controller.state.update_from_parse`（不在本包复制第二份）。真机验证：#1 deg 0.3467、#4 21.32、online_ids [1,2,3,4]；退出显式销毁定时器、无 RCLError。**尚未与网关/Windows 界面做端到端联调**（留到 C 段接管前）。
-- [x] 安全层 `safety.py`（2026-11-15，**离线测试通过、尚未接入总线**）：`SafetySupervisor` 只判通信健康与指令时限——单台静默 250 ms 降级不全局停、静默 1 s 或连续 3 轮无回复才闩锁并产出 0x81 停止帧（守该台自身帧间隔）、复位要求所有台心跳恢复、事件全落 `events`。`test/test_safety.py` 六项 PASS。**下一步：接进 runner 的发送路径并做四项演练（断流/杀进程/拔线/一键失能），在此之前不得真机发 0x81。**
+- [x] 安全层 `safety.py`（2026-11-15，**已接入发送路径并完成真机演练**）：单台静默 100 ms 降级、250 ms 闩锁并产出 0x81（`--stale-ms/--lock-ms` 可调），`runner --safety --allow-write` 才真发帧，`--drop-motor N` 是注入口（照常问、把回复当没到）。**真机演练 2026-11-15 15:0x：从启动到四台 0x81 发出 0.293 s**（日志 `stop_frames:4, reason "# 4 静默 253 ms 超过 250 ms"`），满足 ≤350 ms；演练后 `arm-motion` 恢复、四台在线、角度未变。复位语义：人工复位无条件清闩锁，若仍无回复 250 ms 内再闩锁。**未做**：拔 CAN 线、杀进程、一键失能（0x80 会让 #3 掉电，需现场安全姿势再演练）。
 - [ ] 指令口：优先级队列 + 时限 + 执行侧闩锁（第 2 段）。
 - [x] 录制接真机（2026-11-15 14:36–14:38，`--record`）：120.2 s、tx 109,797 / rx 106,730 / dropped 0，`motors.bin` 4,763,606 B = 12 + 22×216,527，格式与 `ARMREC01/1` 吻合；5 GB 配额与 `.keep` 逻辑已随 `recorder.py` 就位（未真机触发淘汰）。
 - [x] IMU 录制并入同一 session（2026-11-15 14:42）：`runner --imu` 调 `imu_link`，在 `<session>/imu/<ts>_imu/` 写 base/muzzle；30 s 实录两路各 30,596 条（≈1000 Hz）、同 CLOCK_MONOTONIC；`imu_ctl record start --parent <dir>` 已向后兼容。
@@ -83,8 +85,6 @@
 - [x] 自标定**真机跑通**（2026-11-15 14:35，`--dry-run` 未写盘）：同一命令重复间隔 #1 **1.66**、#2 **2.64**、#3 **2.64**、#4 **1.42** ms；往返中位 1.44 / 2.86 / 2.87 / 1.29 ms。口径注意：这是**同一条命令反复问**的间隔，比 2026-11-14「三条命令交替、同台 2.05 ms」更严（交替时同一条命令 6 ms 才重复一次）；调度器按更严值排表，安全但牺牲吞吐。落盘前建议再用带过滤的版本复测一次（已修「上一拍应答被误当本次应答」的漏洞）。
 - [ ] 驱动 `dwTime` 与 CLOCK_MONOTONIC 偏移标定。
 - [x] 常开 5 分钟「黑匣子」滚动环（`blackbox.py`，2026-11-15）：`runner --blackbox` 写入 `~/arm_sessions/_blackbox/`，每段 300 s、总配额 40 MB（约 16 分钟）；真机 18 s 实测 `motors.bin` 684,080 B = 12 + 22×31,094。换段先开新段再关旧段，开新段失败时旧段继续写（不会静默死掉）；`SessionRecorder` 同一秒撞名自动加 `-2/-3`。离线自测 `test/test_blackbox.py` 覆盖换段不丢数据与配额淘汰。
-- [ ] `arm_controller` 改成纯算法框架（`step()` + 透传实现 + 回放节点）。
-- [ ] 新栈 systemd 部署单元 + 一条命令回滚说明。
 
 ## 七、口径纪律：采样率 ≠ 闭环频率，单台 ≠ 多台共总线（用户 2026-11-15 定）
 
