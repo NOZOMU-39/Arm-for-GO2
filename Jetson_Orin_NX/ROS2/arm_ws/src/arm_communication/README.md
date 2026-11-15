@@ -140,16 +140,17 @@ sudo systemctl start arm-motion
 bash src/arm_communication/test/run_all.sh
 ```
 
-它会跑完 7 个文件：
+它会跑完 8 个文件：
 
 - `test_scheduler.py`、`test_command.py`（pytest）：调度表、预算降频、AIMD、指令口的优先级/时限/同台间隔/闩锁；
 - `test_blackbox.py`：黑匣子换段不丢数据 + 配额淘汰；
 - `test_export.py`：导出 CSV/NPZ 的角度换算与 IMU 对齐；
 - `test_safety.py`、`test_safety_run.py`：静默分级、闩锁、0x81 停止保持的注入测试；
 - `test_self_calibration.py`：假设备设定 2.0/1.5 ms，标定结果须落在允许区间；
-- `test_session_tool.py`：会话列出、保留标记往返、配额清理尊重 `.keep`、`_` 开头的内部目录不列不删。
+- `test_session_tool.py`：会话列出、保留标记往返、配额清理尊重 `.keep`、`_` 开头的内部目录不列不删；
+- `test_determinism.py`：同一配置两次排表逐条相同、同一份 bin 两次回放相同、同一批帧两次快照相同（第 0 段判据）。
 
-2026-11-15 在 Jetson 上实测：pytest 20 项通过（含会话管理 3 项），四个脚本式自测全 PASS。
+2026-11-15 在 Jetson 上实测：pytest 23 项通过（含会话管理 3 项、确定性 3 项），四个脚本式自测全 PASS。
 
 ## 10 分钟验收（第 1 段）
 
