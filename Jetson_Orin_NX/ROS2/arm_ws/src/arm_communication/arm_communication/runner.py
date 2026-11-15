@@ -73,12 +73,14 @@ class ReadOnlyRunner:
                  imu: bool = False, imu_socket: str | None = None,
                  blackbox: bool = False, blackbox_root: str = "~/arm_sessions/_blackbox",
                  on_reply=None, stop_event=None, quiet: bool = False,
-                 safety=None, allow_write: bool = False):
+                 safety=None, allow_write: bool = False,
+                 fail_device_after: float = 0.0):
         self.on_reply = on_reply
         self.stop_event = stop_event
         self.quiet = quiet
         self.safety = safety
         self.allow_write = allow_write          # 演练通过后才置 True，才允许发 0x81
+        self.fail_device_after = float(fail_device_after)  # 演练注入：N 秒后模拟设备掉线（关掉 fd）
         self.drop_motor = 0                     # 演练注入：故意不问这台（模拟失联）
         self.book = book
         self.scheduler = Scheduler(max_bus_frames_per_s=budget)
@@ -192,6 +194,14 @@ class ReadOnlyRunner:
         try:
             while time.perf_counter() < t_end and not (
                     self.stop_event is not None and self.stop_event.is_set()):
+                if self.fail_device_after > 0 and \
+                        time.perf_counter() - t_start >= self.fail_device_after:
+                    # 演练：设备在本进程脚下消失（等价于拔掉 USB-CAN）。关掉 fd，
+                    # 让后续 send/recv 抛 OSError；异常向上冒，进程非零退出，
+                    # 由 systemd Restart=on-failure 拉起，总线随之静默 -> 电机按自身超时保持。
+                    self.dev.close()
+                    raise RuntimeError(
+                        f"注入设备失效：运行 {self.fail_device_after:.1f}s 后关闭 {self.device_path}")
                 now_ns = time.monotonic_ns()
                 if self.safety is not None:
                     self.safety.poll(now_ns)
@@ -391,6 +401,8 @@ def main(argv=None) -> int:
     ap.add_argument("--lock-ms", type=float, default=250.0)
     ap.add_argument("--drop-motor", type=int, default=0,
                     help="演练注入：故意不问这台电机（模拟失联；0=不注入）")
+    ap.add_argument("--fail-device-after", type=float, default=0.0,
+                    help="演练注入：N 秒后关闭设备 fd（模拟 USB-CAN 掉线；0=不注入）")
     args = ap.parse_args(argv)
 
     registry = _load_registry(Path(args.registry).expanduser())
@@ -406,7 +418,8 @@ def main(argv=None) -> int:
                             args.session_root, args.tag, args.keep,
                             imu=args.imu, imu_socket=args.imu_socket,
                             blackbox=args.blackbox, blackbox_root=args.blackbox_root,
-                            safety=safety, allow_write=args.allow_write)
+                            safety=safety, allow_write=args.allow_write,
+                            fail_device_after=args.fail_device_after)
     runner._motor_cfg = {int(e["id"]): e for e in registry}
     runner.drop_motor = args.drop_motor
     print(f"# 只读内核启动: {len(book.motors)} 台, device={args.device}, "
