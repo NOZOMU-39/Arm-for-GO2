@@ -148,3 +148,15 @@ echo 1 | sudo -S systemctl start arm-motion
    正好踩在 X6-40 的 2 ms 门槛下面——这是 #3 的 0x9A 丢 62% 的直接解释，不是 #3 坏了。
    现成的 `schedule:=interleaved`（`controller_node.py:247-264`，同台间隔＝全局×电机数，
    20 ms 周期下约 6.7 ms）理论上能解，但**尚未真机验证**。
+
+## 10 分钟验收：acceptance_10min.sh
+
+新版 `arm_communication` 的第 1 段验收一键跑（会停旧栈、跑完 trap 起回）：
+
+```
+scp acceptance_10min.sh nvidia@<jetson>:/tmp/claude/
+bash /tmp/claude/acceptance_10min.sh 10
+```
+判据见 `ROS2/arm_ws/src/arm_communication/AGENTS.md` §五；报告落 `~/arm_sessions/last_report.json`。
+被 #3 卡住时脚本照样出报告，但结论只能是「第 1 段未通过」。
+

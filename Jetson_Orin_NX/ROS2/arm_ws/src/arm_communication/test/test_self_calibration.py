@@ -100,7 +100,8 @@ def main() -> int:
         save_profile(p, book, measured_at="test")
         text = p.read_text(encoding="utf-8")
         ok &= '"min_self_gap_ms"' in text
-        print(f"profile.json 往返 → {'通过' if '"min_self_gap_ms"' in text else '不通过'}")
+        mark = "通过" if ok else "不通过"
+        print(f"profile.json 往返 → {mark}")
 
     print("结果:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
