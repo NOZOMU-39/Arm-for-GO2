@@ -138,6 +138,26 @@ def test_reply_window_protects_slot():
         assert cur.at_s >= prev.at_s + win - 1e-9, (prev, cur, win)
 
 
+def test_round_coverage():
+    """轮语义：一个 round = 每台的每条命令都发过一次（读→算→写 的天然屏障）。"""
+    book = from_registry(REGISTRY, PROFILE)
+    plan = Scheduler().plan(book)
+    assert plan.rounds > 0
+    pairs = {(m.motor_id, s.command) for m in book.motors for s in m.commands}
+    for r in range(plan.rounds):
+        served = {(s.motor_id, s.command) for s in plan.slots if s.round == r}
+        assert served == pairs, f"第 {r} 轮缺命令：{pairs - served}"
+    # 一轮要等最慢的那条命令（0x9A，1/4 频率）在每台上都轮一次，
+    # 所以轮次数 ≈ 最慢命令的总帧数 / 电机数，而不是「总帧数 / 12」。
+    slowest = min(((m.motor_id, s.command, s.target_hz)
+                   for m in book.motors for s in m.commands), key=lambda x: x[2])
+    cmd, hz = slowest[1], slowest[2]
+    n_slow = sum(1 for s in plan.slots if s.command == cmd)
+    assert abs(n_slow / len(book.motors) - plan.rounds) <= 1.5, (n_slow, plan.rounds)
+    d = plan.to_dict()
+    assert d["rounds"] == plan.rounds and d["round_period_ms"] > 0
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
