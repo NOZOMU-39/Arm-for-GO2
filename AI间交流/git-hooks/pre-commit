@@ -1,0 +1,7 @@
+#!/bin/sh
+# 只查本次 staged 的 AGENTS/日志/01/99；完整检查见 AI间交流/check_docs.py --all。
+# 绕过本钩子（--no-verify）视为违规；钩子挡不住有意绕过，只挡无意堆叠。
+python "AI间交流/check_docs.py" --staged || {
+    echo "check_docs.py 未通过：先按提示拆日志/改结论表，再提交。" >&2
+    exit 1
+}
