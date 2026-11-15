@@ -476,16 +476,28 @@ class Daemon(object):
 
     # ---- 录制
 
-    def record_start(self, tag=""):
+    def record_start(self, tag="", parent=""):
         with self.record_lock:
             if self.writer is not None:
                 return {"ok": False, "error": "已在录制：%s" % self.writer.dir}
             streams = {}
             for w in self.workers:
                 streams[w.role] = {"device": w.identity.key if w.identity else w.dev}
+            # parent：把本次录制放进调用方给的会话目录（2026-11-15，电机与 IMU 同一 session）。
+            # 不传则沿用原来的 ~/imu_data，行为与旧版完全一致。
+            root = self.root
+            if parent:
+                parent = os.path.abspath(os.path.expanduser(parent))
+                if not os.path.isdir(parent):
+                    return {"ok": False, "error": "parent 目录不存在：%s" % parent}
+                root = os.path.join(parent, "imu")
+                os.makedirs(root, exist_ok=True)
+                if not any(streams.values()):
+                    return {"ok": False, "error": "没有在采的 IMU 设备，拒绝录制"}
             self.writer = record_mod.SessionWriter(
-                self.root, tag=tag, streams=streams,
+                root, tag=tag, streams=streams,
                 config={"baud": self.cfg["baud"], "rate_hz": self.cfg["rate_hz"],
+                        "parent_session": parent or "",
                         "devices": [w.info() for w in self.workers]},
             )
             self.record_info = {"dir": self.writer.dir, "tag": tag,
@@ -566,7 +578,8 @@ class Daemon(object):
         if cmd == "status":
             return self.status()
         if cmd == "record.start":
-            return self.record_start(tag=req.get("tag") or "")
+            return self.record_start(tag=req.get("tag") or "",
+                                     parent=req.get("parent") or "")
         if cmd == "record.stop":
             return self.record_stop()
         if cmd == "dump":

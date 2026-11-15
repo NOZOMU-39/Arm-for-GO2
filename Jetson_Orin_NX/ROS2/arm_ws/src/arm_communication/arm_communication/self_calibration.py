@@ -87,10 +87,13 @@ class SelfCalibrator:
             _sleep_until(t_next)
             dev.send(can_id, payload)
             t_send = time.perf_counter()
+            t_send_ns = time.perf_counter_ns()   # Linux 上与 monotonic_ns 同源
             replied = False
             while time.perf_counter() < t_send + period:
-                for rid, _data, _t in dev.drain():
-                    if rid in accept:
+                for rid, _data, t_ns in dev.drain():
+                    # 只认「本次发送之后到达」的应答：间隔压到边界时，上一拍的
+                    # 应答会恰好在这次发送后落地，不过滤就会把丢包误判成成功。
+                    if rid in accept and t_ns >= t_send_ns:
                         replied = True
                         rtts.append((time.perf_counter() - t_send) * 1000.0)
                         break

@@ -46,6 +46,7 @@
 | `state_cache.py` | 值 + 接收时刻 + 来源命令；`snapshot()` 返回冻结快照 | 时钟一律 `time.monotonic_ns()` |
 | `device.py` | chardev 收发 + 时间戳 | 只做 I/O；Linux-only 导入延迟到 `open()` |
 | `recorder.py` | 原始帧定长落盘（22 B/条）+ `session.json` + 配额 | 写盘线程与总线解耦，队列满丢帧并计数，绝不反压 |
+| `imu_link.py` | 把 IMU 两路录制挂进同一 session（`<session>/imu/<ts>_imu/`） | 走 imu-daemon 的 ctl.sock；失败只告警，绝不阻断电机录制 |
 | `runner.py` | 第 1 段只读测量内核 | 只发查询；逐窗统计；可落盘 |
 
 记录格式：`ARMREC01` + u32 版本；每条 `u64 t_ns | u32 can_id | u8 dlc | u8 flags | 8s data`，
@@ -76,9 +77,10 @@
 - [ ] ROS 节点壳：`/arm/motor_states`、`/arm/status` 发布 + 指令订阅（现在只有 CLI）。
 - [ ] 安全层 `safety.py`：陈旧数据、全局 `0x81`、看门狗、限幅执行侧、事件落记录。
 - [ ] 指令口：优先级队列 + 时限 + 执行侧闩锁（第 2 段）。
-- [ ] 录制接真机（`recorder.py` 已写但未真机跑过）+ 5 GB 配额 + `.keep`。
-- [ ] IMU 录制并入同一 session 目录（改 imu_daemon 写盘路径）。
+- [x] 录制接真机（2026-11-15 14:36–14:38，`--record`）：120.2 s、tx 109,797 / rx 106,730 / dropped 0，`motors.bin` 4,763,606 B = 12 + 22×216,527，格式与 `ARMREC01/1` 吻合；5 GB 配额与 `.keep` 逻辑已随 `recorder.py` 就位（未真机触发淘汰）。
+- [x] IMU 录制并入同一 session（2026-11-15 14:42）：`runner --imu` 调 `imu_link`，在 `<session>/imu/<ts>_imu/` 写 base/muzzle；30 s 实录两路各 30,596 条（≈1000 Hz）、同 CLOCK_MONOTONIC；`imu_ctl record start --parent <dir>` 已向后兼容。
 - [x] 自标定模块（`self_calibration.py`，2026-11-15）：逐台二分逼近自身帧间隔、量往返时延与回复窗口，写 `profile.json`；离线假设备验证通过（`test/test_self_calibration.py`），**尚未真机跑**（需先 `systemctl stop arm-motion`）。CLI：`arm_calibrate --registry ... --profile ...`，`--dry-run` 只看不写。
+- [x] 自标定**真机跑通**（2026-11-15 14:35，`--dry-run` 未写盘）：同一命令重复间隔 #1 **1.66**、#2 **2.64**、#3 **2.64**、#4 **1.42** ms；往返中位 1.44 / 2.86 / 2.87 / 1.29 ms。口径注意：这是**同一条命令反复问**的间隔，比 2026-11-14「三条命令交替、同台 2.05 ms」更严（交替时同一条命令 6 ms 才重复一次）；调度器按更严值排表，安全但牺牲吞吐。落盘前建议再用带过滤的版本复测一次（已修「上一拍应答被误当本次应答」的漏洞）。
 - [ ] 驱动 `dwTime` 与 CLOCK_MONOTONIC 偏移标定。
 - [ ] 常开 5 分钟「黑匣子」滚动环。
 - [ ] `arm_controller` 改成纯算法框架（`step()` + 透传实现 + 回放节点）。
