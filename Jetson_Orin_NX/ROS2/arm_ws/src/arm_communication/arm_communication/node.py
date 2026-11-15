@@ -43,6 +43,12 @@ class CommNode(Node):
         self.declare_parameter("state_hz", 30.0)
         self.declare_parameter("status_hz", 1.0)
         self.declare_parameter("blackbox", False)
+        # 录制：靶场时界面也要看、数据也要录，两者必须在同一个进程里（设备只能被一个进程占）
+        self.declare_parameter("record", False)
+        self.declare_parameter("session_root", "~/arm_sessions")
+        self.declare_parameter("tag", "ros")
+        self.declare_parameter("keep", False)
+        self.declare_parameter("imu", False)
 
         self.registry = _load_registry(Path(_expand(self.get_parameter("registry").value)))
         self._motor_cfg = {int(e["id"]): e for e in self.registry}
@@ -54,7 +60,11 @@ class CommNode(Node):
         self.stop_event = threading.Event()
         self.runner = ReadOnlyRunner(
             book, self.get_parameter("device").value, None,
-            record=False, session_root="~/arm_sessions", tag="ros", keep=False,
+            record=bool(self.get_parameter("record").value),
+            session_root=_expand(self.get_parameter("session_root").value),
+            tag=str(self.get_parameter("tag").value),
+            keep=bool(self.get_parameter("keep").value),
+            imu=bool(self.get_parameter("imu").value),
             blackbox=bool(self.get_parameter("blackbox").value),
             on_reply=self._on_reply, stop_event=self.stop_event, quiet=True)
         self.runner._motor_cfg = self._motor_cfg

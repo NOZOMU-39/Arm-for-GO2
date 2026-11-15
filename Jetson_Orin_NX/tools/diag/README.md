@@ -189,6 +189,9 @@ sudo systemctl start arm-motion
 
 ## 现场演练：runbook_drills.md + send_one_frame.py
 
+靶场当天怎么起停、怎么录、怎么收工、怎么应急，看 [runbook_field.md](runbook_field.md)——
+那里是操作顺序，这里只是工具清单。
+
 剩下两项必须用户在场的演练（物理拔 CAN、一键失能 0x80）的完整操作单在
 [runbook_drills.md](runbook_drills.md)：前提检查、命令、期望值、通过判据、失败处置。
 
