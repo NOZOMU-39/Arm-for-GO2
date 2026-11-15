@@ -144,7 +144,9 @@ class SessionRecorder:
 
     # ---- 配额：5 GB，满则删最旧；.keep 永不删 --------------------------
     def _enforce_quota(self) -> list[str]:
-        sessions = [p for p in self.root.iterdir() if p.is_dir()]
+        # 下划线开头的是内部目录（如 `_blackbox`，它自己管 40 MB 配额），不参与本配额
+        sessions = [p for p in self.root.iterdir()
+                    if p.is_dir() and not p.name.startswith("_")]
         if not sessions:
             return []
         sessions.sort(key=lambda p: p.stat().st_mtime)

@@ -1,4 +1,4 @@
-# arm_communication
+﻿# arm_communication
 
 机械臂的通信与循环层：一条能自适应跑满的「读取 → 计算 → 写回」通道。它自己拥有 CAN 总线，
 负责什么时候问哪台电机、问多快、数据怎么缓存、异常怎么停、实验怎么录。
@@ -148,7 +148,7 @@ bash src/arm_communication/test/run_all.sh
 - `test_safety.py`、`test_safety_run.py`：静默分级、闩锁、0x81 停止保持的注入测试；
 - `test_self_calibration.py`：假设备设定 2.0/1.5 ms，标定结果须落在允许区间。
 
-2026-11-15 在 Jetson 上实测：pytest 14 项通过，四个脚本式自测全 PASS。
+2026-11-15 在 Jetson 上实测：pytest 20 项通过（含会话管理 3 项），四个脚本式自测全 PASS。
 
 ## 10 分钟验收（第 1 段）
 
@@ -161,4 +161,21 @@ bash acceptance_10min.sh 10
 
 脚本落盘 `~/arm_sessions/last_report.json` 与一个带 `accept_10min` 标签的 session。
 被 #3 卡住时它照样跑完并出报告，但结论只能是「第 1 段未通过」——别拿它去凑第 2 段。
+
+## 管理已录的会话（`arm_session`）
+
+录制时带 `--keep` 当然可以，但**录完才决定哪一段要留**更常见。会话目录都在
+`~/arm_sessions/<时间戳>_<tag>/`，这条命令管它们：
+
+```
+arm_session list       # 按时间列出：大小、是否保留、tag、时长
+arm_session keep 2026-11-15T15-18-11_accept_10min        # 标记保留（可只写唯一前缀）
+arm_session keep 2026-11-15T15-18-11 --off               # 取消保留
+arm_session quota      # 已用多少、上限多少、超阈值时会先删哪几个
+arm_session prune --dry-run   # 预览清理；去掉 --dry-run 才真删
+```
+
+规则与 `recorder.py` 是同一份实现：**带 `.keep` 的永不自动删**；配额 5 GiB，
+超过 **90%** 才动手，且只删最旧的未保留会话。下划线开头的目录（如 `_blackbox`）是内部目录，
+自管配额，不会被列进清单、也不会被清理。
 

@@ -19,6 +19,7 @@ setup(
             "arm_communication = arm_communication.runner:main",
             "arm_calibrate = arm_communication.self_calibration:main",
             "arm_export = arm_communication.export_session:main",
+            "arm_session = arm_communication.session_tool:main",
             "arm_comm_node = arm_communication.node:main",
         ],
     },
