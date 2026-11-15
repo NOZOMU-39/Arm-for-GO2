@@ -134,13 +134,31 @@ sudo systemctl start arm-motion
 
 ## 离线自检
 
-不需要真设备、不需要 ROS，Windows 上也能跑：
+不需要真设备、不需要 ROS，Windows 上也能跑（Linux/Jetson 上是权威环境）：
 
 ```
-python src/arm_communication/test/test_scheduler.py
-python src/arm_communication/test/test_runner_smoke.py
-python src/arm_communication/test/test_self_calibration.py
+bash src/arm_communication/test/run_all.sh
 ```
 
-前两条验证调度表与「发—收—解析—计数—落盘」链路，
-第三条用假设备验证自标定能收敛到真实阈值（假设备设定 2.0 ms / 1.5 ms，标定结果须落在允许区间内）。
+它会跑完 6 个文件：
+
+- `test_scheduler.py`、`test_command.py`（pytest）：调度表、预算降频、AIMD、指令口的优先级/时限/同台间隔/闩锁；
+- `test_blackbox.py`：黑匣子换段不丢数据 + 配额淘汰；
+- `test_export.py`：导出 CSV/NPZ 的角度换算与 IMU 对齐；
+- `test_safety.py`、`test_safety_run.py`：静默分级、闩锁、0x81 停止保持的注入测试；
+- `test_self_calibration.py`：假设备设定 2.0/1.5 ms，标定结果须落在允许区间。
+
+2026-11-15 在 Jetson 上实测：pytest 14 项通过，四个脚本式自测全 PASS。
+
+## 10 分钟验收（第 1 段）
+
+判据在 `AGENTS.md` §五。把仓库里的 `Jetson_Orin_NX/tools/diag/acceptance_10min.sh`
+传到 Jetson 后跑（脚本会自动停旧栈、跑完起回）：
+
+```
+bash acceptance_10min.sh 10
+```
+
+脚本落盘 `~/arm_sessions/last_report.json` 与一个带 `accept_10min` 标签的 session。
+被 #3 卡住时它照样跑完并出报告，但结论只能是「第 1 段未通过」——别拿它去凑第 2 段。
+

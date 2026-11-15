@@ -44,6 +44,7 @@
 | `capability.py` | 能力档案：`(命令字, 目标频率, 最小间隔, 往返时延)` | 调度器只认这份档案，不认具体命令字 |
 | `scheduler.py` | 交错时间表；预算超了同比例降频；`AdaptiveScale` 做 AIMD | 同台间隔 ≥ 该台 `min_self_gap_ms`；帧必须均匀铺开 |
 | `state_cache.py` | 值 + 接收时刻 + 来源命令；`snapshot()` 返回冻结快照 | 时钟一律 `time.monotonic_ns()` |
+| `command.py` | 指令口：优先级（安全<算法<遥控）+ 时限 + 一台一条 + 执行侧闩锁 + 同台最小间隔 | 不含任何命令字（`frame` 由调用方拼好）；闩锁期拒绝一切非停止帧 |
 | `device.py` | chardev 收发 + 时间戳 | 只做 I/O；Linux-only 导入延迟到 `open()` |
 | `recorder.py` | 原始帧定长落盘（22 B/条）+ `session.json` + 配额 | 写盘线程与总线解耦，队列满丢帧并计数，绝不反压 |
 | `imu_link.py` | 把 IMU 两路录制挂进同一 session（`<session>/imu/<ts>_imu/`） | 走 imu-daemon 的 ctl.sock；失败只告警，绝不阻断电机录制 |
@@ -82,7 +83,9 @@
 - [x] **界面链路端到端（2026-11-15 15:0x）**：新栈 unit + `tcp_gateway`（`allow_can_send=false`）在 8888 上按旧协议推遥测——4 s 内客户端收到 `hello` 1 条、`motor` 485 条（≈121/s，四台轮流）、`status` 4 条、`record` 5 条；`motor` 字段 `id/online/deg/vel/cur/src/err` 与旧栈一致。**真实 Windows 界面未在本次由本人点开验证**，但协议与数据流已按同一帧格式跑通。
 - [x] ROS 节点壳（`node.py`，2026-11-15）：只读，发布 `/arm/motor_states`（每台 30 Hz）与 `/arm/status`（实测 1.000 Hz），字段/类型与旧 `arm_controller` 完全一致，角度换算复用 `arm_controller.state.update_from_parse`（不在本包复制第二份）。真机验证：#1 deg 0.3467、#4 21.32、online_ids [1,2,3,4]；退出显式销毁定时器、无 RCLError。**尚未与网关/Windows 界面做端到端联调**（留到 C 段接管前）。
 - [x] 安全层 `safety.py`（2026-11-15，**已接入发送路径并完成真机演练**）：单台静默 100 ms 降级、250 ms 闩锁并产出 0x81（`--stale-ms/--lock-ms` 可调），`runner --safety --allow-write` 才真发帧，`--drop-motor N` 是注入口（照常问、把回复当没到）。**真机演练 2026-11-15 15:0x：从启动到四台 0x81 发出 0.293 s**（日志 `stop_frames:4, reason "# 4 静默 253 ms 超过 250 ms"`），满足 ≤350 ms；演练后 `arm-motion` 恢复、四台在线、角度未变。复位语义：人工复位无条件清闩锁，若仍无回复 250 ms 内再闩锁。**未做**：拔 CAN 线、杀进程、一键失能（0x80 会让 #3 掉电，需现场安全姿势再演练）。
-- [ ] 指令口：优先级队列 + 时限 + 执行侧闩锁（第 2 段）。
+- [x] 指令口 `command.py`（2026-11-15，**仅离线**）：优先级（安全 `0x81` < 算法 < 遥控）、时限过期即丢、一台一条（同级后来者替换、低优先级不许顶掉高优先级）、执行侧闩锁期一律拒绝、`due()` 守同台最小间隔；`test/test_command.py` 7 项通过。**未接进 runner**——写帧要等第 2 段四项演练齐了才允许。
+- [x] 离线测试一键跑（2026-11-15）：`test/run_all.sh`（pytest 14 项 + `test_blackbox`/`test_export`/`test_safety`/`test_safety_run` 四个脚本），Jetson 上全 PASS；顺带修了 `test_self_calibration.py` 在 py3.10 下不接受的嵌套引号 f-string。
+- [x] 10 分钟验收脚本（`Jetson_Orin_NX/tools/diag/acceptance_10min.sh`，2026-11-15）：停旧栈 → 只读内核 `--record` → `trap` 起回 `arm-motion`，报告落 `~/arm_sessions/last_report.json`。**脚本就绪，未跑 10 分钟正式验收**（等 #3 / USB-CAN）。
 - [x] 录制接真机（2026-11-15 14:36–14:38，`--record`）：120.2 s、tx 109,797 / rx 106,730 / dropped 0，`motors.bin` 4,763,606 B = 12 + 22×216,527，格式与 `ARMREC01/1` 吻合；5 GB 配额与 `.keep` 逻辑已随 `recorder.py` 就位（未真机触发淘汰）。
 - [x] IMU 录制并入同一 session（2026-11-15 14:42）：`runner --imu` 调 `imu_link`，在 `<session>/imu/<ts>_imu/` 写 base/muzzle；30 s 实录两路各 30,596 条（≈1000 Hz）、同 CLOCK_MONOTONIC；`imu_ctl record start --parent <dir>` 已向后兼容。
 - [x] 自标定模块（`self_calibration.py`，2026-11-15）：逐台二分逼近自身帧间隔、量往返时延与回复窗口，写 `profile.json`；离线假设备验证通过（`test/test_self_calibration.py`），**尚未真机跑**（需先 `systemctl stop arm-motion`）。CLI：`arm_calibrate --registry ... --profile ...`，`--dry-run` 只看不写。
