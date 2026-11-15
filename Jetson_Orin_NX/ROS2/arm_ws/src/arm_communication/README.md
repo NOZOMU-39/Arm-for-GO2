@@ -81,6 +81,30 @@ powershell -ExecutionPolicy Bypass -File Jetson_Orin_NX\tools\pull_session.ps1 -
 V3 每台**第一帧**的 `angle_src=2` 是 0x9C 相位兜底（lastEnc 未开张），可能偏差较大；
 画曲线时按 `angle_src==1`（0x92 多圈）过滤即可。
 
+## 部署为新栈（与旧栈互斥）
+
+旧栈 `arm-motion.service` 一个字节都不改。新栈是独立 unit，两者都独占
+`/dev/pcanusb32`，所以 unit 里写了 `Conflicts=arm-motion.service`，同时起会明确报错
+而不是双主抢总线。
+
+```bash
+# 装 unit（只装不启用）
+sudo cp Jetson_Orin_NX/systemd/arm-communication.service /etc/systemd/system/
+sudo systemctl daemon-reload
+
+# 切到新栈
+sudo systemctl stop arm-motion
+sudo systemctl start arm-communication
+systemctl is-active arm-communication
+
+# 回滚（一条命令）
+sudo systemctl stop arm-communication
+sudo systemctl start arm-motion
+```
+
+默认**不开机自启**（不 `enable`）：先在桌上手动起、确认话题与安全动作都正常，再决定
+要不要让它接管开机流程。
+
 另有一条常开的「黑匣子」滚动环，不写进实验 session，专门用来事后复盘总线：
 
 ```
