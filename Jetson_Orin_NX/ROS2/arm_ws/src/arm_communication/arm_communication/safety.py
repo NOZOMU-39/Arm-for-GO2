@@ -43,6 +43,7 @@ class MotorHealth:
     last_rx_ns: int | None = None
     miss_rounds: int = 0        # 连续多少轮没有回复
     stale: bool = False
+    waiting_since_ns: int | None = None   # 最近一次「发了查询还在等回复」的时刻
 
 
 @dataclass
@@ -53,8 +54,8 @@ class StopFrame:
 
 
 class SafetySupervisor:
-    def __init__(self, motors: dict[int, float], *, stale_ms: float = 250.0,
-                 lock_ms: float = 1000.0, miss_rounds_to_lock: int = 3,
+    def __init__(self, motors: dict[int, float], *, stale_ms: float = 100.0,
+                 lock_ms: float = 250.0, miss_rounds_to_lock: int = 3,
                  stop_repeat_ms: float = 100.0):
         """motors: {motor_id: min_self_gap_ms}；阈值都可从档案覆盖。"""
         self.min_gap_ns = {mid: int(gap * 1e6) for mid, gap in motors.items()}
@@ -69,6 +70,12 @@ class SafetySupervisor:
         self._last_stop_ns: dict[int, int] = {}
 
     # ---- 输入 ---------------------------------------------------------
+    def note_query(self, motor_id: int, t_ns: int) -> None:
+        """这台刚被问过；只有「本来没在等」时才起算，连续追问不会把计时器清零。"""
+        h = self.health.get(motor_id)
+        if h is not None and h.waiting_since_ns is None:
+            h.waiting_since_ns = t_ns
+
     def note_rx(self, motor_id: int, t_ns: int) -> None:
         h = self.health.get(motor_id)
         if h is None:
@@ -77,6 +84,7 @@ class SafetySupervisor:
         h.last_rx_ns = t_ns
         h.miss_rounds = 0
         h.stale = False
+        h.waiting_since_ns = None
         if recovered:
             self._emit(RECOVERED, t_ns, motor_id, "恢复心跳")
 
@@ -95,14 +103,18 @@ class SafetySupervisor:
             self._lock(t_ns, reason)
 
     def reset(self, t_ns: int) -> bool:
-        """人工复位。只有所有台都恢复心跳（非 stale）才成功。"""
-        if any(h.stale for h in self.health.values()):
-            self._emit(RESET, t_ns, 0, "拒绝复位：仍有台静默")
-            return False
+        """人工复位：只清闩锁，不假装电机已经恢复。
+
+        复位后第一轮就会重新查询；若那台仍无回复，2~3 轮内会再次闩锁——
+        所以「复位」是操作者的决定，不是系统替电机作保。
+        """
         self.latched = False
         self.lock_reason = ""
+        for h in self.health.values():
+            h.stale = False
+            h.miss_rounds = 0
         self._last_stop_ns.clear()
-        self._emit(RESET, t_ns, 0, "已复位")
+        self._emit(RESET, t_ns, 0, "人工复位")
         return True
 
     # ---- 输出 ---------------------------------------------------------
@@ -110,9 +122,10 @@ class SafetySupervisor:
         """周期检查：更新 stale 判定，必要时闩锁。返回本次新事件。"""
         fresh: list[Event] = []
         for mid, h in self.health.items():
-            if h.last_rx_ns is None:
+            ref = h.waiting_since_ns if h.waiting_since_ns is not None else h.last_rx_ns
+            if ref is None:
                 continue
-            silence = now_ns - h.last_rx_ns
+            silence = now_ns - ref
             if not h.stale and silence > self.stale_ns:
                 h.stale = True
                 fresh.append(self._emit(STALE, now_ns, mid,

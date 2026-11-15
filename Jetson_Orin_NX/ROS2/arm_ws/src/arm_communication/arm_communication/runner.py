@@ -72,10 +72,14 @@ class ReadOnlyRunner:
                  record: bool, session_root: str, tag: str, keep: bool,
                  imu: bool = False, imu_socket: str | None = None,
                  blackbox: bool = False, blackbox_root: str = "~/arm_sessions/_blackbox",
-                 on_reply=None, stop_event=None, quiet: bool = False):
+                 on_reply=None, stop_event=None, quiet: bool = False,
+                 safety=None, allow_write: bool = False):
         self.on_reply = on_reply
         self.stop_event = stop_event
         self.quiet = quiet
+        self.safety = safety
+        self.allow_write = allow_write          # 演练通过后才置 True，才允许发 0x81
+        self.drop_motor = 0                     # 演练注入：故意不问这台（模拟失联）
         self.book = book
         self.scheduler = Scheduler(max_bus_frames_per_s=budget)
         self.aimd = AdaptiveScale()
@@ -123,6 +127,9 @@ class ReadOnlyRunner:
                 mid = can_id - 0x240
             else:
                 continue
+            if mid == self.drop_motor:
+                # 演练注入：这台照常被问，但把它的回复当作没到（模拟电机失联，总线仍活着）
+                continue
             cfg = self._motor_cfg.get(mid)
             parsed = parse_reply(_proto_of(can_id, self._motor_cfg), can_id, data, cfg)
             if not parsed or not self.cache.known(mid):
@@ -131,6 +138,8 @@ class ReadOnlyRunner:
             key = (mid, cmd)
             self._recv[key] = self._recv.get(key, 0) + 1
             self.cache.update(mid, parsed, t_ns, cmd)
+            if self.safety is not None:
+                self.safety.note_rx(mid, time.monotonic_ns())
             if self.on_reply is not None:
                 try:
                     self.on_reply(mid, parsed, t_ns)
@@ -183,6 +192,16 @@ class ReadOnlyRunner:
         try:
             while time.perf_counter() < t_end and not (
                     self.stop_event is not None and self.stop_event.is_set()):
+                now_ns = time.monotonic_ns()
+                if self.safety is not None:
+                    self.safety.poll(now_ns)
+                    if self.safety.latched:
+                        # 闩锁：停发查询，只按周期重发 0x81 停止保持 + 继续收帧
+                        self._emit_stops(now_ns)
+                        self._pump()
+                        cycle += 1
+                        time.sleep(0.002)
+                        continue
                 plan = self.scheduler.plan(self.book, scale=self.aimd.factor,
                                            motor_scale={m: s.factor for m, s in self.motor_scales.items()})
                 base = time.perf_counter()
@@ -211,12 +230,20 @@ class ReadOnlyRunner:
                         self.blackbox.record(t_tx, QUERY_PREFIX + mid,
                                              bytes([slot.command, 0, 0, 0, 0, 0, 0, 0]), tx=True)
                     self.cache.note_tx(mid, slot.command)
+                    if self.safety is not None:
+                        self.safety.note_query(mid, time.monotonic_ns())
                     self._sent[(mid, slot.command)] = self._sent.get((mid, slot.command), 0) + 1
                     win_sent[(mid, slot.command)] = win_sent.get((mid, slot.command), 0) + 1
                     # 收包不必每帧都查：驱动队列能缓冲，每 3 帧抽一次降低系统调用开销
                     self._slot_i = getattr(self, "_slot_i", 0) + 1
                     if self._slot_i % 3 == 0:
                         self._pump()
+                        if self.safety is not None:
+                            self.safety.poll(time.monotonic_ns())
+                            if self.safety.latched:
+                                # 轮内就能发现失联，不必等这一轮计划跑完
+                                self._emit_stops(time.monotonic_ns())
+                                break
                     if len(self._drift) < 200_000:
                         self._drift.append(self._last_tx_pc[mid] - (base + slot.at_s))
                 # 窗口收尾：把运输中的回复收完
@@ -231,6 +258,8 @@ class ReadOnlyRunner:
                               for c in motor.commands)
                     if exp >= 20:
                         self.motor_scales[mid].on_window(exp - got, exp)
+                    if self.safety is not None:
+                        self.safety.note_round(mid, got > 0, time.monotonic_ns())
                 rep = self._window_report(cycle, win_sent, plan, recv_start)
                 rep["motor_scale"] = {str(m): round(s.factor, 3) for m, s in self.motor_scales.items()}
                 reports.append(rep)
@@ -251,6 +280,33 @@ class ReadOnlyRunner:
                 (self.recorder.dir / "report.json").write_text(
                     json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return summary
+
+    # ---- 安全动作 -------------------------------------------------------
+    def _emit_stops(self, now_ns: int) -> int:
+        """闩锁期间发 0x81 停止保持；`allow_write=False` 时只判定不发帧。"""
+        if self.safety is None or not self.allow_write:
+            return 0
+        sent = 0
+        for fr in self.safety.stop_frames(now_ns):
+            if fr.at_ns > now_ns:
+                continue
+            mid = fr.motor_id
+            floor_at = self._last_tx_pc.get(mid, 0.0) + self._gap_s[mid]
+            _sleep_until(floor_at)
+            data = bytes([fr.command, 0, 0, 0, 0, 0, 0, 0])
+            can_id = QUERY_PREFIX + mid
+            t_tx = self.dev.send(can_id, data)
+            self._last_tx_pc[mid] = time.perf_counter()
+            if self.recorder:
+                self.recorder.record(t_tx, can_id, data, tx=True)
+            if self.blackbox:
+                self.blackbox.record(t_tx, can_id, data, tx=True)
+            self._sent[(mid, fr.command)] = self._sent.get((mid, fr.command), 0) + 1
+            sent += 1
+        if sent and not self.quiet:
+            print(json.dumps({"stop_frames": sent, "reason": self.safety.lock_reason},
+                             ensure_ascii=False), flush=True)
+        return sent
 
     # ---- 报表 -----------------------------------------------------------
     def _window_report(self, cycle: int, win_sent: dict, plan, recv_start: dict) -> dict:
@@ -297,6 +353,7 @@ class ReadOnlyRunner:
             "reply_gap_ms": {str(mid): _stats(gaps[-20000:]) for mid, gaps in self._reply_gaps.items()},
             "reply_wait_ms": {str(mid): _stats(v[-20000:]) for mid, v in self._wait_ms.items()},
             "windows": reports[-3:],
+            "safety": self.safety.snapshot() if self.safety is not None else None,
         }
         if self.recorder:
             out["recording_dir"] = str(self.recorder.dir)
@@ -327,17 +384,31 @@ def main(argv=None) -> int:
     ap.add_argument("--blackbox", action="store_true",
                     help="常开黑匣子滚动环（~/arm_sessions/_blackbox，5 分钟一段、40 MB 封顶）")
     ap.add_argument("--blackbox-root", default="~/arm_sessions/_blackbox")
+    ap.add_argument("--safety", action="store_true", help="挂安全监督（C 段）")
+    ap.add_argument("--allow-write", action="store_true",
+                    help="允许安全层真发 0x81 停止保持；不给则只判定不发帧")
+    ap.add_argument("--stale-ms", type=float, default=100.0)
+    ap.add_argument("--lock-ms", type=float, default=250.0)
+    ap.add_argument("--drop-motor", type=int, default=0,
+                    help="演练注入：故意不问这台电机（模拟失联；0=不注入）")
     args = ap.parse_args(argv)
 
     registry = _load_registry(Path(args.registry).expanduser())
     profile = load_profile(args.profile)
     book = from_registry(registry, profile,
                          dynamic_hz=args.dynamic_hz if args.dynamic_hz else 150.0)
+    safety = None
+    if args.safety:
+        from .safety import SafetySupervisor
+        safety = SafetySupervisor({m.motor_id: m.min_self_gap_ms for m in book.motors},
+                                  stale_ms=args.stale_ms, lock_ms=args.lock_ms)
     runner = ReadOnlyRunner(book, args.device, args.budget, args.record,
                             args.session_root, args.tag, args.keep,
                             imu=args.imu, imu_socket=args.imu_socket,
-                            blackbox=args.blackbox, blackbox_root=args.blackbox_root)
+                            blackbox=args.blackbox, blackbox_root=args.blackbox_root,
+                            safety=safety, allow_write=args.allow_write)
     runner._motor_cfg = {int(e["id"]): e for e in registry}
+    runner.drop_motor = args.drop_motor
     print(f"# 只读内核启动: {len(book.motors)} 台, device={args.device}, "
           f"计划 {book.total_requested_hz():.1f} 帧/s, 时长 {args.minutes} min", flush=True)
     summary = runner.run(args.minutes, args.window)
