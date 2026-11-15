@@ -44,15 +44,15 @@ def main():
     again = sup.stop_frames(t0 + 1200 * MS)
     check(all(f.at_ns >= t0 + 1200 * MS + 1.5 * MS for f in again), "停止帧间隔应 ≥ 自身帧间隔")
 
-    # 4) 还有台 stale 时拒绝复位
-    check(sup.reset(t0 + 1300 * MS) is False, "stale 未清时不应复位成功")
+    # 4) 复位是操作者决定：静默未清也允许清闩锁，但之后再无回复会重新闩锁
+    check(sup.reset(t0 + 1300 * MS) is True, "人工复位应无条件清闩锁")
+    check(not sup.latched, "复位后应解除闩锁")
 
-    # 5) 全部恢复后可复位
+    # 5) 全部恢复后继续正常
     for mid in (1, 2, 3, 4):
         sup.note_rx(mid, t0 + 1400 * MS)
     sup.poll(t0 + 1400 * MS)
-    check(sup.reset(t0 + 1400 * MS) is True, "全部恢复后应能复位")
-    check(not sup.latched and sup.stop_frames(t0 + 1500 * MS) == [], "复位后不应再发停止帧")
+    check(sup.stop_frames(t0 + 1500 * MS) == [], "复位后不应再发停止帧")
     check(any(e.kind == RESET for e in sup.events), "应有 reset 事件")
 
     # 6) 连续 3 轮无回复 → 闩锁
