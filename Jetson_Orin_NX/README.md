@@ -116,7 +116,7 @@ sudo stty -F /dev/ttyUSB0 921600 raw -echo && sudo timeout 2 cat /dev/ttyUSB0 | 
 ```
 Jetson_Orin_NX\
 ├── README.md          # 人看：日常操作/开关机/CAN/串口/ROS
-├── AGENTS.md          # AI 看：事实与操作主文档（部署件/CAN 档案/约束/IMU 外设）
+├── AGENTS.md          # AI 看：事实与操作主文档（部署件/CAN 档案/约束/IMU 运行）
 ├── deploy\            # 系统部署件源码（arm-stack.service / arm-ip / arm-net-watch + install.sh）
 ├── tools\imu\         # IMU 串口级工具源码（ch340_recover / baseline_run / hi12_link / ttydiag），板上部署在 ~/imu_probe/baseline/
 └── ROS2\arm_ws\       # ROS2 工作区（与板子上 ~/ROS2/arm_ws 同名镜像）

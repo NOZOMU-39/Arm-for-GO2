@@ -1,7 +1,7 @@
 # AGENTS.md — IMU 双端测量（HIPNUC HI12S2-MI1，AI 使用说明书）
 
 > 最后更新：2026-11-16；体量：≤12 KB/180 行；人类说明见 README.md；细节见 日志/索引.md
-> 本目录只负责器件、协议、坐标系、身份与标定；Jetson 上的起停/录制/导出/故障速查见 Jetson_Orin_NX/AGENTS.md「IMU 外设」。
+> 本目录只负责器件、协议、坐标系、身份与标定；Jetson 上的起停/录制/导出/故障速查见 Jetson_Orin_NX/AGENTS.md 第 4 节第 7 条「IMU」与 §5 坑表。
 
 ## 0. 定位与边界
 
@@ -124,7 +124,7 @@ CRC 范围：帧头 2 + len 2 + payload；不含 CRC 自身
 - 迁移与旧文去向：日志/2026-11_迁移.md；旧 AGENTS 原文：git show 681ec02:IMU_HI12S2_MI1/AGENTS.md。
 - 运行/吞吐/身份/CH340：日志/2026-11_运行.md。
 - P3 标定/同步/ROS：日志/2026-11_标定.md。
-- Jetson 侧起停/录制/导出：Jetson_Orin_NX/AGENTS.md 的「IMU 外设」。
+- Jetson 侧起停/录制/导出：Jetson_Orin_NX/AGENTS.md 的第 4 节第 7 条「IMU」与 §5 坑表。
 - 人类说明：README.md；一手资料：Database/IMU/ 两本 PDF 与 CHCenter 日志。
 
 ## 7. 维护规则

@@ -8,7 +8,7 @@
 
 驱动、采集、录制和 ROS 发布都在 Jetson 上，所以使用说明也放在 Jetson 那份文档里：
 
-- 起停、录制、导出、故障速查：`Jetson_Orin_NX\AGENTS.md` 的「IMU 外设」一节
+- 起停、录制、导出、故障速查：`Jetson_Orin_NX\AGENTS.md` 第 4 节第 7 条「IMU」与 §5 坑表
 - 代码与包说明：`Jetson_Orin_NX\ROS2\arm_ws\src` 下的 imu_core、imu_hi12s2、imu_bringup
 
 本目录只保留「脱离 Jetson 也能用」的东西——将来换板卡、换平台，或者换厂家做对照，从这里重新起步。
