@@ -21,7 +21,7 @@
 | tools/imu_dt.py | 帧到达间隔分析，看收流是否完整、丢帧长什么样 |
 | tools/imu_verify.py | 严格校验 payload：坏帧分型、sys_time 跳变、静止基线统计。可先 `--selftest` |
 | tools/uart_recorder/ | Windows 侧采集器与分析器（2026-09-03 静态基线用的就是它） |
-| AGENTS.md | 给 AI 的开发对接文档：协议细节、坐标系、坑表、里程碑 |
+| AGENTS.md | 给 AI 的使用说明书：结论表、协议/坐标系、SOP、坑；过程在 `日志/` |
 
 跑在 Jetson 上的串口级工具（ch340_recover.py、baseline_run.py、hi12_link.py、ttydiag.py）源码在 `Jetson_Orin_NX\tools\imu\`，板上部署在 `~/imu_probe/baseline/`。
 

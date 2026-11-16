@@ -3,6 +3,7 @@
 > 给机械臂主控（Jetson Orin NX）用的 ROS2 控制软件：把电脑上的操作指令变成电机动作、把电机状态读回来看得懂。
 > 源码在 Windows 仓库（本目录），Jetson 上的 `~/ROS2/arm_ws` 是同步过去的构建副本。
 > AI 开发对接见 `Jetson_Orin_NX\AGENTS.md`；架构决策见 `AI间交流\情报\03_通信与IMU.md`。
+> 最后更新：2026-11-16。
 
 ---
 
@@ -13,7 +14,7 @@
 一条从"人想转 30°"到"电机转 30°"的链路，软件按块搭建，每块只管一件事：
 
 ```
-操作指令 → [arm_controller 控制核心] → [arm_protocol 电机翻译官] → [can_bridge 通道] → can0 总线 → 电机
+操作指令 → [arm_controller 控制核心] → [arm_protocol 电机翻译官] → [can_bridge/arm_communication 通道] → CAN 总线 → 电机
               （检查限幅/安全）          （编帧/译回复）            （收发）
 电机回复 → 同一链路反向读回 → 显示成温度/角度/速度
 ```
@@ -22,7 +23,8 @@
 |---|---|---|
 | arm_interfaces | “通信格式”字典（各块之间说话的标准） | ✅ 完成 |
 | arm_protocol | 电机翻译官（指令编成电机帧、回复译成人话，V3/V4.3/V4.4 都会） | ✅ 完成（5228 项测试 + 真机覆盖） |
-| can_bridge | 软件 ↔ can0 总线之间的收发通道 | ✅ 完成（真机双向验证） |
+| can_bridge | 旧 SocketCAN can0 帧桥（源码级调试用；当前部署改 chardev，见 Jetson AGENTS） | 历史可用 |
+| arm_communication | 只读 CAN 验收/长稳包（chardev 直连，不替换生产栈） | 完成，正式验收未通过 |
 | arm_controller | 控制核心（档案、轮询、安全限幅、设零、上电位置校正） | ✅ 完成（97 单测 + 真机全路径） |
 | tcp_gateway | 接 Windows 操作界面（公用前端入口，仿 ESP32 协议） | ✅ 完成（真机键盘点动实测） |
 | arm_bringup | 臂域一键启动（界面主模式 / controller:=true 自主任） | ✅ 完成 |
@@ -93,12 +95,13 @@ colcon build --packages-select <包名>
 
 ## 第 4 步：跑起来看数据（5 分钟）
 
-1. 终端 A 跑帧桥节点（Ctrl+C 可停）：
+当前 Jetson 生产部署走 chardev（`/dev/pcanusb32`），不是 can0；日常运动由 `arm-motion.service` 管理。下面只是源码级旧 SocketCAN 链路的调试示例，按当前部署操作时以 `Jetson_Orin_NX\AGENTS.md` 为准。
+
+1. 终端 A 跑帧桥节点（仅旧 can0 环境；Ctrl+C 可停）：
    ```bash
    source /opt/ros/humble/setup.bash && source ~/ROS2/arm_ws/install/setup.bash
    can_bridge
    ```
-   应看到 `can0 已打开 @ can0`；
 2. 终端 B 发一条只读查询（让 2 号电机报一下状态），再听回复：
    ```bash
    source /opt/ros/humble/setup.bash && source ~/ROS2/arm_ws/install/setup.bash
@@ -117,7 +120,7 @@ colcon build --packages-select <包名>
 | 节点日志只有 TX 没有 RX | 早期版本漏启动接收线程——先 `colcon build` 更新到最新代码 |
 | `ros2 topic echo` 收不到消息 | 加 `--qos-reliability reliable` |
 | `ros2 run 包名 节点名` 说 No executable found | 直接用命令名跑（`can_bridge`），这是 setuptools 新版装的路径差异 |
-| can0 打不开/报错 | 先 `ip -d link show can0` 看状态，ERROR-ACTIVE=正常；USB-CAN 没插好时拔插一下（热插拔自动恢复） |
+| 当前没有 `can0` | 当前部署走 chardev `/dev/pcanusb32`；`cat /proc/pcan` 看状态，先确认 `arm-motion` 是否独占总线 |
 | IMU 没数据 / 角色不对 | 走 `Jetson_Orin_NX\AGENTS.md` 第 4 节第 7 条「IMU」与 §5 坑表的故障速查（先看 daemon 帧数涨不涨，再看是否 wedged） |
 
 ---
@@ -134,15 +137,15 @@ arm_ws/
 │   │   ├── arm_protocol/  bytes_ops / build / errors / angles / parse
 │   │   ├── tools/         黄金向量生成器 + 真机只读探测
 │   │   └── test/          pytest + golden/rand 向量 JSON
-│   ├── can_bridge/       # can0 帧桥（can_socket.py + bridge_node.py）
+│   ├── can_bridge/       # 旧 SocketCAN can0 帧桥（can_socket.py + bridge_node.py）
 │   ├── arm_controller/   # 控制核心（档案/轮询/安全限幅/设零/上电位置校正）
 │   ├── tcp_gateway/      # Windows 界面 TCP 入口（仿 ESP32 协议）
 │   ├── arm_bringup/      # 臂域一键启动（不管 IMU）
+│   ├── arm_communication/ # 只读 CAN 验收/长稳（chardev 直连）
 │   ├── imu_core/         # IMU 核心层（厂家无关：identity/roster/record/quota/exporter/sync…）
 │   ├── imu_hi12s2/       # HI12S2 驱动：protocol/link/driver/daemon/ctl/ros_node/identify_cli
 │   └── imu_bringup/      # IMU 一键启动（launch + config/imu.yaml）
 ├── build/ install/ log/  # 构建产物（Jetson 生成，不入库）
-└── README.md
 └── README.md
 ```
 
@@ -167,7 +170,7 @@ arm_ws/
 
 | 想看什么 | 去哪 |
 |---|---|
-| AI 开发对接（同步/构建/踩坑） | `Jetson_Orin_NX\AGENTS.md` |
+| AI 开发对接（同步/构建/踩坑） | `Jetson_Orin_NX\AGENTS.md`（八节；过程在 `日志/`） |
 | 设备操作（开关机/CAN 硬件） | `Jetson_Orin_NX\README.md` |
 | 架构决策/协议结论（长期记忆） | `AI间交流\情报\03_通信与IMU.md` |
 | 协议 JS 源与回归 | `机械臂操作交互界面\index.html`（PROTO_CORE 段）+ `测试\proto_core_test.js` |

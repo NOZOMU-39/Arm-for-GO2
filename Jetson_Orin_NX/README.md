@@ -1,7 +1,8 @@
 # Jetson Orin NX — 使用说明
 
 > 机械臂主控设备（图为 TWOWIN T801 定制载板 + NVIDIA 原装 Orin NX 16GB 模组）
-> AI 协作细节见项目 `AI间交流\情报\03_通信与IMU.md`（2026-11-03 起该站情报改为「目录页＋分册」，Jetson 条目在此册）
+> AI 协作细节见项目 `AI间交流\情报\03_通信与IMU.md`；AI 说明书见同目录 `AGENTS.md`。
+> 最后更新：2026-11-16。
 > 目录边界（2026-09-05 用户定案）：本目录只放 Jetson 板上运行的内容（`ROS2\arm_ws\` 控制软件源码等）；Windows 操作前端 `机械臂操作交互界面\` 保持顶层独立、经 TCP 接入（客户端-服务端）
 
 ---
@@ -35,16 +36,13 @@
 注意：关机前别直接拔电源——突然断电有数据丢失/文件系统风险；Jetson 供电为独立 9-19V 电源。
 
 ## CAN（USB-CAN，机械臂电机总线）
-- 设备：PCAN-USB（USB 转 CAN），插 Jetson 任意 USB 口
-- 开机自动就绪：`can0` @ 1Mbps（systemd 服务）
-- 热插拔：随时拔插/换 USB 口，插上自动 up（udev 规则）——无需手动配置
-- 速查：
-  ```bash
-  ip -d link show can0        # 看状态（ERROR-ACTIVE = 正常）
-  candump can0                # 监听总线
-  cansend can0 141#A4000000   # 发一帧（电机 ID 1 的指令示例）
-  ```
-- 板载 CAN 端子（扩展端子组 TX/RX）已禁用（软件 blacklist），CAN 统一走 USB-CAN
+
+- 设备：PCAN-USB，插 Jetson 任意 USB 口。
+- 当前部署走 chardev，设备 `/dev/pcanusb32`，1 Mbps；`can0`/`candump` 是旧 netdev 路线，当前不存在，不要照旧命令操作。
+- 查看驱动/总线：`cat /proc/pcan`；确认没有第二个进程或服务同时占总线。
+- 2026-11-11 起旧 `arm-stack.service`（can0/netdev）已 disable；当前生产运动栈是 `arm-motion.service`。
+- 切换驱动模式必须停栈、改默认模块并重启，不能热切；高流量 netdev 有 Oops 历史。
+- 板载 CAN 端子仍禁用，统一走 USB-CAN。
 
 ## 串口（IMU 用 CH340，2026-11-07 起统一走 imu_daemon）
 
@@ -54,21 +52,18 @@
 - 死锁恢复：`echo 1 | sudo -S python3 ~/imu_probe/baseline/ch340_recover.py`（hub-first，别 reset 芯片本身；脚本源码在 `Jetson_Orin_NX\tools\imu\`）
 - 快速看健康：`cd ~/imu_probe/baseline && python3 baseline_run.py --duration 30`（双路应 ≈1000 fps、CRC 0）。
 
-## 开机自启与联网（2026-09-06 起）
+## 开机自启与联网
 
-- 控制栈开机自启：Jetson 开机自动拉起 can_bridge + tcp_gateway（界面主模式），等 USB-CAN 就绪后启动，无需手动开窗口
-- IMU 采集不随开机自启：要用时手动 `imu_daemon`（常驻不 close；放自启会让长录被重启掐断）。
-- 联网三档策略：插网线（路由器）优先 → 没网线自动连电脑热点  → 都没网时桌面弹提醒
-- 查 IP/状态：桌面终端敲 （界面连接 IP 以它为准，DHCP 会变）；部署详情见 
+- 生产运动栈 `arm-motion.service` 开机自启；`arm-telemetry.service` 已 disable；旧 `arm-stack.service` 已 disable。三者不要同时开。
+- `gamepad.service`、`input-map-sync`、`imu-daemon`、`imu-ros`、`jetson-performance` 当前 active；IMU 起停细节见同目录 `AGENTS.md`。
+- 联网三档策略：插网线（路由器）优先 → 没网线自动连电脑热点 → 都没网时桌面弹提醒。
+- 查 IP：`hostname -I` 或桌面网络设置；部署详情见 `deploy\README.md`。
 
-## 机械臂控制软件（ROS2，可选使用）
-- Jetson 正逐步搭载一套 ROS2 机械臂控制软件（源码与进度见文末「深度参考」）
-- 看总线原始帧：`candump can0`（Ctrl+C 退出）
-- 跑 CAN 帧桥节点（当前唯一可跑的软件节点）：
-  ```bash
-  source /opt/ros/humble/setup.bash && source ~/ROS2/arm_ws/install/setup.bash
-  can_bridge            # 在 tmux 会话里跑，方便 Ctrl+C 停
-  ```
+## 机械臂控制软件（ROS2）
+
+- 当前生产入口是 `arm-motion.service`；手动调试先 `systemctl stop arm-motion`，避免双主。
+- 只读遥测用 `arm-telemetry`（当前 disabled），不能当运动栈；`arm_communication` 是独立只读验收包，尚未替换生产栈。
+- 源码、包表、构建和上机步骤见 `ROS2\arm_ws\README.md`；总线与栈状态以 `AGENTS.md` 为准。
 
 ## 掉电丢圈与上电位置校正（2026-09-06 起，日常必读）
 
@@ -89,8 +84,8 @@
 cat /etc/nv_tegra_release     # L4T 版本
 tegrastats                    # 实时负载/温度/功耗（Ctrl+C 退出）
 
-# 串口读 IMU（示例）
-sudo stty -F /dev/ttyUSB0 921600 raw -echo && sudo timeout 2 cat /dev/ttyUSB0 | xxd | head
+# IMU 状态（不要直接 stty/cat，daemon 独占串口）
+imu_ctl status
 
 # 临时文件
 # 统一放 /tmp/claude/（重启自动清）
@@ -102,8 +97,8 @@ sudo stty -F /dev/ttyUSB0 921600 raw -echo && sudo timeout 2 cat /dev/ttyUSB0 | 
 |---|---|
 | SSH 连不上 `192.168.31.114` | 先 Ping——不通多半是没开机或 IP 被 DHCP 换了（桌面看 IP） |
 | 按电源键没反应 | 开机要短按两下；关机用长按 10 秒（别直接拔电） |
-| can0 状态不是 ERROR-ACTIVE | `ip -d link show can0` 看；USB-CAN 拔插一下，udev 会自动重新 up |
-| 找不到 /dev/ttyUSB0/1 | CH340 没插或顺序变了（插拔顺序会互换名字，程序按实际设备名适配） |
+| 当前没有 `can0` | 当前走 chardev `/dev/pcanusb32`；`cat /proc/pcan` 看驱动状态，先确认 `arm-motion` 是否独占总线 |
+| 找不到 /dev/ttyUSB0/1 | CH340 没插或编号变了；不要手动打开串口，先 `imu_ctl status`，按 UUID 花名册认设备 |
 | 想确认有没有被别人远程占着 | 桌面终端 `who` / `tmux ls`——所有远程操作都在 tmux `ops` 会话里可见 |
 | 控制软件命令找不到/跑不起来 | 见 `ROS2\arm_ws\README.md`「常见问题」 |
 
@@ -117,22 +112,23 @@ sudo stty -F /dev/ttyUSB0 921600 raw -echo && sudo timeout 2 cat /dev/ttyUSB0 | 
 Jetson_Orin_NX\
 ├── README.md          # 人看：日常操作/开关机/CAN/串口/ROS
 ├── AGENTS.md          # AI 看：事实与操作主文档（部署件/CAN 档案/约束/IMU 运行）
-├── deploy\            # 系统部署件源码（arm-stack.service / arm-ip / arm-net-watch + install.sh）
+├── deploy\            # 系统部署件（arm-motion/arm-telemetry/arm-stack service、联网脚本）
 ├── tools\imu\         # IMU 串口级工具源码（ch340_recover / baseline_run / hi12_link / ttydiag），板上部署在 ~/imu_probe/baseline/
 └── ROS2\arm_ws\       # ROS2 工作区（与板子上 ~/ROS2/arm_ws 同名镜像）
     ├── README.md      # 工作区总说明（包表/上手/目录树/常见问题）
-    └── src\           # 九个包：臂六包（arm_*）+ IMU 三包（imu_core/imu_hi12s2/imu_bringup）
+    └── src\           # 10 包：arm_* 5、can_bridge、imu_* 3、tcp_gateway
 ```
 
 > 板子上额外有：`~/imu_data/`（IMU 录制数据）、`~/imu_probe/`（daemon 日志、拓扑缓存、恢复与基线脚本）、`~/.config/imu/imu_roles.json`（花名册运行态）。这些是运行时产物，不入库。
 
-## ROS2 控制栈（2026-11-07：九包＝臂六包 + IMU 三包，全部完成）
+## ROS2 控制栈（10 包）
 
 | 软件包 | 干什么 | 状态 |
 |---|---|---|
 | arm_interfaces | 消息/服务定义（控制软件间的"通信格式"） | ✅ 完成 |
 | arm_protocol | 电机协议库（把指令编成电机帧、把回复译成人话） | ✅ 完成（5228 项自动测试 + 真机覆盖过） |
-| can_bridge | CAN 帧桥（软件与 can0 总线之间的"翻译通道"） | ✅ 完成（真机双向验证过） |
+| can_bridge | 旧 SocketCAN can0 帧桥；当前生产改用 chardev，详见 `AGENTS.md` | 历史可用 |
+| arm_communication | 只读 CAN 验收/长稳包；不替换生产栈 | 完成，正式验收未通过 |
 | arm_controller | 控制核心（档案/轮询/安全限幅/设零服务/上电位置校正） | ✅ 完成（97 项单测 + 真机全路径） |
 | tcp_gateway | 界面 TCP 接入（仿 ESP32 协议，界面零改动） | ✅ 完成（真机键盘点动实测过） |
 | arm_bringup | 一键启动（界面主模式默认 / controller:=true 自主任） | ✅ 完成 |
@@ -140,9 +136,9 @@ Jetson_Orin_NX\
 | imu_hi12s2 | HIPNUC HI12S2 驱动 + 常驻 daemon + `imu_ctl` + ROS 节点 | ✅ 完成（双路 1000 fps、零丢帧） |
 | imu_bringup | IMU 一键启动（launch + 参数 yaml） | ✅ 完成（两话题各 200 Hz） |
 
-- 源码在 Windows 仓库 `Jetson_Orin_NX\ROS2\arm_ws\`（开发在 Windows 侧），本机 `~/ROS2/arm_ws` 是同步构建副本
+- 源码在 Windows 仓库 `Jetson_Orin_NX\ROS2\arm_ws\`（开发在 Windows 侧），本机 `~/ROS2/arm_ws` 是同步构建副本；包表也见 `ROS2\arm_ws\README.md`
 - 上电位置校正工具：`~/ROS2/arm_ws/src/arm_controller/tools/rest_calib.py`（用法见上文「掉电丢圈」节）
-- 架构决策与开发细节：见 `AI间交流\情报\03_通信与IMU.md`（Jetson 条目，AI 协作文档）
+- 架构决策与开发细节：见 `AI间交流\情报\03_通信与IMU.md` 与 `Jetson_Orin_NX\AGENTS.md`
 - IMU 与臂是两套入口：臂用 `arm_bringup`；IMU 先起 `imu_daemon`（独占串口）再 `ros2 launch imu_bringup imu.launch.py`——两个 bringup 不通用
 - IMU 起停/录制/故障速查：`IMU_HI12S2_MI1\README.md`（人看）与同目录 `AGENTS.md`（AI 看）
 
