@@ -93,6 +93,7 @@ imu_ctl status
 | 上电角度跳整圈 | V4 甩动丢圈/restDeg 过期 | 人工摆参考位；rest_calib dry-run→apply；重标 |
 | 设零后角度仍不对/显示偏移 | 圈数/E4/restDeg | 用 0x0F REST_FIX/rest_calib；不要用 0x20 清多圈 |
 | IMU 两路帧冻结 | 服务 active 但 frames 不涨 | `imu_ctl status`；CH340 recover；restart daemon |
+| IMU base 长跑后约 937.5 Hz | 重启 daemon 恢复 1000；60 min 监视未复现 | 不判硬件坏；记录 uptime/速率；按 imu_ctl 恢复 |
 | 直接 `stty/cat /dev/ttyUSB*` | 抢 daemon 串口/死锁 | 禁止；只用 imu_ctl |
 | ToDesk + 界面 | 内核 hang/oops | 不共存；ToDesk 用完退出 |
 | `tmux send-keys` 丢空格 | 远端 source 命令被拆 | `-l` + 整串单引号 + 单独 Enter |

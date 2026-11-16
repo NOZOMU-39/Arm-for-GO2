@@ -105,7 +105,7 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 - 迁移与旧文：日志/2026-11_迁移.md；旧 AGENTS 原文：git show ec53fc9:Jetson_Orin_NX/ROS2/arm_ws/src/arm_communication/AGENTS.md。
 - 10 分钟/2 小时/演练数据：日志/2026-11_验收.md。
 - 诊断与靶场：Jetson_Orin_NX/tools/diag/README.md、runbook_field.md。
-- IMU base 速率问题：Jetson_Orin_NX/AGENTS.md 的「IMU 外设」；本包只引用，不定义。
+- IMU base 速率问题：Jetson_Orin_NX/AGENTS.md 第 4 节第 7 条「IMU」与 §5 坑表「IMU base 长跑后约 937.5 Hz」；本包只引用，不定义。
 - 人类说明：README.md；一手协议：Database/电机/。
 
 ## 7. 维护规则
