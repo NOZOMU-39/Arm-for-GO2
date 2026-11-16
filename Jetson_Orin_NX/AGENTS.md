@@ -7,7 +7,7 @@
 
 - 本目录是 Jetson 主控（T801 + Orin NX 16GB）开发侧，只放板上运行内容；Windows 前端在顶层 `机械臂操作交互界面/`，两者是客户端-服务端关系。
 - ROS2 源码单一源是 `Jetson_Orin_NX/ROS2/arm_ws/`；板上 `~/ROS2/arm_ws` 是镜像，用 scp 同步；Windows UI 源码不并入本目录。
-- 模块细节：IMU 器件/协议见 `IMU_HI12S2_MI1/AGENTS.md`；上位机协议/UI 见 `电机上位机开发/AGENTS.md` 与 `机械臂操作交互界面/当前版本_新版界面/demo/AGENTS.md`；本文件不复制。
+- 模块细节：IMU 器件/协议见 `IMU_HI12S2_MI1/AGENTS.md`；上位机协议/UI 见 `电机上位机开发/AGENTS.md` 与 `机械臂操作交互界面/V2/AGENTS.md`；本文件不复制。
 - 禁止：升级 JetPack/L4T/内核/rootfs/BSP；绕过 tmux `ops` 直连；在 can0 旧模式下启动 `arm-stack`；同时开两个总线主。
 
 ## 1. 结论表
