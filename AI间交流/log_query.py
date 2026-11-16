@@ -171,7 +171,7 @@ def main() -> int:
     module = Path(args.module)
     if not module.is_absolute():
         module = ROOT / module
-    # 模块可能嵌套（如 demo 在 当前版本_新版界面 下）：先按完整相对路径，再按目录名唯一匹配。
+    # 模块可能嵌套（如 demo 在 V2 下）：先按完整相对路径，再按目录名唯一匹配。
     if not (module / "日志" / "索引.md").is_file():
         matches = sorted(
             p.parent.parent for p in ROOT.rglob("索引.md")
