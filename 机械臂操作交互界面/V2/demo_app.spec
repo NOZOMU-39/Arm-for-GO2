@@ -16,6 +16,8 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# 文档接口不随包分发；AGENTS/README 只留在源码目录
+a.datas = [d for d in a.datas if Path(d[0]).as_posix() not in ('demo/AGENTS.md', 'demo/README.md')]
 pyz = PYZ(a.pure)
 
 exe = EXE(
