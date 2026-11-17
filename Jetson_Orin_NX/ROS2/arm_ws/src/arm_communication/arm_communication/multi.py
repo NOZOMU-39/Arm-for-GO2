@@ -2,7 +2,7 @@
 """多总线只读内核：自动发现总线、自动分配电机、按总线各自排表。
 
 与 `runner.py`（单总线）的分工：本模块是「第 1 段只读」的多总线版本。
-纪律不变：只发 0x9A/0x9C/0x92。
+第 1 段纪律：只发 0x9A/0x9C/0x92；第 2 段在 allow_write 下才发调用方组好的写帧。
 
 热插拔语义（用户 2026-11-17 要求）：
 - 总线清单周期性重扫；新增总线立刻纳入，消失的总线其电机重新探测落位；
@@ -22,10 +22,12 @@ from arm_protocol.motor import MotorDeviceAdapter
 from .adapter import DeviceAdapter
 from .blackbox import BlackBox
 from .bus import BusPool
+from .command import CommandPort, PRIORITY_ALGORITHM
 from .imu_link import ImuSession
 from .recorder import SessionRecorder
 from .router import Assignment, assign
 from .runner import _load_registry, _stats
+from .safety import SafetySupervisor
 from .scheduler import AdaptiveScale, Scheduler
 from .state_cache import StateCache
 
@@ -38,7 +40,10 @@ class MultiBusRunner:
                  on_reply=None, drop_motor: int = 0, quiet: bool = False,
                  blackbox: bool = False,
                  blackbox_root: str = "~/arm_sessions/_blackbox",
-                 stop_event=None, adapter: DeviceAdapter | None = None):
+                 stop_event=None, adapter: DeviceAdapter | None = None,
+                 allow_write: bool = False,
+                 port: CommandPort | None = None,
+                 safety: SafetySupervisor | None = None):
         self.book = book
         # 设备协议由应用层注入；默认是麦塔电机适配器。通信层不认识任何命令字。
         self.adapter: DeviceAdapter = adapter or MotorDeviceAdapter()
@@ -86,6 +91,20 @@ class MultiBusRunner:
         # （第 2 段接写帧时，必须用这个集合做最后一道闸）。
         self.write_allowed = {m.motor_id for m in book.motors}
 
+        # ---- 第 2 段写路径：默认关闭；allow_write 才构造队列与安全层 ----
+        # 写帧白名单仍是 registry（write_allowed），盲发现电机永远进不来。
+        # 只读模式（默认）下这两个对象为 None，行为与第 1 段完全一致。
+        self.allow_write = bool(allow_write)
+        if self.allow_write:
+            if port is None:
+                port = CommandPort({m.motor_id: m.min_self_gap_ms / 1000.0
+                                    for m in book.motors})
+            if safety is None:
+                safety = SafetySupervisor({m.motor_id: m.min_self_gap_ms
+                                           for m in book.motors})
+        self.port: CommandPort | None = port if self.allow_write else None
+        self.safety: SafetySupervisor | None = safety if self.allow_write else None
+
     # ---- 与单总线 runner 兼容的计数视图（node.py 用 _sent/_recv）---------
     @property
     def _sent(self) -> dict:
@@ -94,6 +113,33 @@ class MultiBusRunner:
     @property
     def _recv(self) -> dict:
         return self.recv
+
+    # ---- 写路径（第 2 段）------------------------------------------------
+    def submit_command(self, mid: int, frame: bytes,
+                       priority: int = PRIORITY_ALGORITHM,
+                       ttl_ms: float | None = None, source: str = "",
+                       kind: str = "", now_ns: int | None = None) -> bool:
+        """把一条已组好的 8 字节写帧交给指令队列。
+
+        只读模式、非法 ID、盲发现电机一律拒绝。队列按优先级/时限/一台一条
+        决定何时发；真正发送仍在总线线程里（submit 可从 ROS 线程调用）。
+        """
+        if not self.allow_write or self.port is None:
+            return False
+        if int(mid) not in self.write_allowed:
+            return False
+        return self.port.submit(int(mid), bytes(frame), priority=priority,
+                                ttl_ms=ttl_ms, source=source, kind=kind,
+                                now_ns=now_ns)
+
+    def reset_safety(self) -> bool:
+        """人工复位安全闩锁；只清闩锁，不假装电机已恢复。"""
+        if self.safety is None:
+            return False
+        ok = self.safety.reset(time.perf_counter_ns())
+        if self.port is not None:
+            self.port.latch(False)
+        return ok
 
     # ---- 发现与分配 -----------------------------------------------------
     def _discover(self) -> Assignment:
@@ -189,6 +235,8 @@ class MultiBusRunner:
             self.recv[(mid, cmd)] = self.recv.get((mid, cmd), 0) + 1
             self.cache.update(mid, parsed, t_ns, cmd)
             self._last_rx[mid] = time.perf_counter()
+            if self.safety is not None:
+                self.safety.note_rx(mid, t_ns)
             if self.on_reply is not None:
                 try:
                     self.on_reply(mid, parsed, t_ns)
@@ -204,6 +252,32 @@ class MultiBusRunner:
         t_ns = self.pool.send(bus, can_id, payload)
         self.sent[(mid, cmd)] = self.sent.get((mid, cmd), 0) + 1
         self.tx_ns.setdefault(mid, []).append(t_ns)
+        if self.recorder:
+            self.recorder.record(t_ns, can_id, payload, tx=True)
+        if self.blackbox:
+            self.blackbox.record(t_ns, can_id, payload, tx=True)
+        if self.safety is not None:
+            self.safety.note_query(mid, t_ns)
+
+    def _send_frame(self, bus: str, mid: int, frame: bytes) -> None:
+        """发一条调用方拼好的写帧（0x9C/0x92/0x81 等，8 字节）。
+
+        与查询共用同一套「实际同台间隔」硬约束：宁可等，也不把同一台的帧连发。
+        can_id 仍由适配器按协议给出，通信层不认识命令字以外的语义。
+        """
+        motor = self.book.by_id(mid)
+        gap_s = (max(motor.min_self_gap_ms, motor.reply_window_ms) / 1000.0
+                 if motor is not None else 0.002)
+        earliest = self._last_tx.get(mid, -1e9) + gap_s
+        if time.perf_counter() < earliest:
+            self._wait_until(earliest)
+        cmd = int(frame[0]) if frame else 0
+        can_id, _ = self.adapter.build_command(mid, cmd, self._proto.get(mid, "V44"))
+        payload = bytes(frame[:8]).ljust(8, b"\x00")
+        t_ns = self.pool.send(bus, can_id, payload)
+        self.sent[(mid, cmd)] = self.sent.get((mid, cmd), 0) + 1
+        self.tx_ns.setdefault(mid, []).append(t_ns)
+        self._last_tx[mid] = time.perf_counter()
         if self.recorder:
             self.recorder.record(t_ns, can_id, payload, tx=True)
         if self.blackbox:
@@ -275,6 +349,31 @@ class MultiBusRunner:
                 win_end = w0 + window_s
                 aborted = False
                 while time.perf_counter() < win_end:
+                    # 第 2 段：安全层先判（静默/连续无回复→闩锁），闩锁则插队发 0x81。
+                    if self.safety is not None:
+                        for ev in self.safety.poll(time.perf_counter_ns()):
+                            if not self.quiet:
+                                print(f"[multi] 安全 {ev.kind} #{ev.motor_id} "
+                                      f"{ev.reason}", flush=True)
+                        if self.port is not None:
+                            self.port.latch(self.safety.latched)
+                        if self.safety.latched:
+                            stop_now = time.perf_counter_ns()
+                            for fr in self.safety.stop_frames(stop_now):
+                                bus = self.assigned.mapping.get(fr.motor_id)
+                                if bus is None:
+                                    continue
+                                self._wait_until(fr.at_ns / 1e9)
+                                self._send_frame(
+                                    bus, fr.motor_id,
+                                    bytes([fr.command, 0, 0, 0, 0, 0, 0, 0]))
+                    if self.port is not None and not self.port.latched:
+                        for it in self.port.due(time.monotonic_ns()):
+                            bus = self.assigned.mapping.get(it.motor_id)
+                            if bus is None:
+                                continue
+                            self._send_frame(bus, it.motor_id, it.frame)
+                            self.port.note_sent(it.motor_id)
                     best = None
                     for bus, p in plan.items():
                         if idx[bus] < len(p.slots):
@@ -326,6 +425,13 @@ class MultiBusRunner:
                 for bus, subbook in win_book.items():
                     for motor in subbook.motors:
                         mid = motor.motor_id
+                        if self.safety is not None:
+                            dr = sum(self.recv.get((mid, c.command), 0)
+                                     for c in motor.commands) - \
+                                 sum(recv0.get((mid, c.command), 0)
+                                     for c in motor.commands)
+                            self.safety.note_round(mid, dr > 0,
+                                                   time.perf_counter_ns())
                         cmds = [c.command for c in motor.commands]
                         sent_now = sum(self.sent.get((mid, c), 0) for c in cmds)
                         recv_now = sum(self.recv.get((mid, c), 0) for c in cmds)
@@ -407,9 +513,11 @@ class MultiBusRunner:
                         "aimd_scale": round(self.aimd[mid].factor, 3),
                         "commands": cmds, "tx_gap_ms": _stats(gaps)}
         return {
-            "mode": "multi-bus-readonly",
+            "mode": "multi-bus-write" if self.allow_write else "multi-bus-readonly",
             "elapsed_s": round(elapsed, 1),
             "cpu_pct": self._cpu_pct,
+            "safety": self.safety.snapshot() if self.safety is not None else None,
+            "command_port": self.port.stats() if self.port is not None else None,
             "buses": self._last_bus_stats,
             "assignment": self.assigned.to_dict(),
             "per_motor": per,
@@ -431,6 +539,8 @@ def main(argv=None) -> int:
     ap.add_argument("--session-root", default="~/arm_sessions")
     ap.add_argument("--tag", default="multi")
     ap.add_argument("--imu", action="store_true")
+    ap.add_argument("--allow-write", action="store_true",
+                    help="第 2 段：构造指令队列/安全层（CLI 无指令源，默认关闭）")
     args = ap.parse_args(argv)
 
     devices = None if args.devices.strip().lower() == "auto" else \
@@ -439,7 +549,8 @@ def main(argv=None) -> int:
     profile = load_profile(args.profile)
     book = from_registry(registry, profile, dynamic_hz=args.dynamic_hz)
     runner = MultiBusRunner(book, devices, args.budget, record=args.record,
-                            session_root=args.session_root, tag=args.tag, imu=args.imu)
+                            session_root=args.session_root, tag=args.tag, imu=args.imu,
+                            allow_write=args.allow_write)
     summary = runner.run(args.minutes, args.window)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     text = json.dumps(summary, ensure_ascii=False, indent=2) + "\n"
