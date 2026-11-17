@@ -278,9 +278,11 @@ class CommNode(Node):
             if abs(spd) < 1e-6:
                 return
             lo, hi = m.get("limMinDeg"), m.get("limMaxDeg")
-            if spd > 0 and isinstance(hi, (int, float)) and math.isfinite(float(hi)) and cur_angle >= float(hi) - 1.0:
+            # 2026-11-17 教训：旧 kind=6 用 1.0° 余量，会放行 94.71 这种“越 94 上限 0.7°”的点动；
+            # 算法侧点动不允许再吃余量，必须严格在限位内。
+            if spd > 0 and isinstance(hi, (int, float)) and math.isfinite(float(hi)) and cur_angle >= float(hi):
                 return
-            if spd < 0 and isinstance(lo, (int, float)) and math.isfinite(float(lo)) and cur_angle <= float(lo) + 1.0:
+            if spd < 0 and isinstance(lo, (int, float)) and math.isfinite(float(lo)) and cur_angle <= float(lo):
                 return
             rot = arm_angles.out2rot(spd, m)
             frame = (arm_build.BUILD_V3["SPEED"](rot) if m["proto"] == "V3"
@@ -571,7 +573,9 @@ class CommNode(Node):
             # 越限锁定态把同向拦截余量从 1° 放大到 2°(与 monitor_limit 的回差一致),
             # 让控制器在报警未解除前更硬地拦住继续往限位里推；反向退出仍放行。
             lo, hi = m.get("limMinDeg"), m.get("limMaxDeg")
-            margin = 2.0 if (v is not None and v.alarm.get("ang")) else 1.0
+            # 2026-11-17 教训：旧 1.0° 余量会放行 94.71 这种“越 94 上限 0.7°”的点动；
+            # 正常态不再吃余量，只有越限锁定态保留 2° 更早拦截。
+            margin = 2.0 if (v is not None and v.alarm.get("ang")) else 0.0
             if spd > 0 and isinstance(hi, (int, float)) and math.isfinite(float(hi)) and float(cur_angle) >= float(hi) - margin:
                 self._cmd_result(seq, mid, kind, False, f"已到上限 {hi}°，正向点动拦截")
                 return
