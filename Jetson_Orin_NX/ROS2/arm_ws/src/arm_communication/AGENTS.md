@@ -9,7 +9,7 @@
 - 分层：`arm_communication` 只做通信优化（总线池、调度、AIMD、录制、状态缓存）；所有设备协议、能力档案、探针/组帧/解析在 `arm_protocol`（新增设备族加适配器，不改通信层）；`arm_controller` 只做算法 `step(快照,dt)→指令`；`can_bridge` 纯 CAN I/O。
 - 接缝：`adapter.py` 定义 `DeviceAdapter` Protocol（scan_ids/probe/default_capability/build_command/reply_ids/parse_reply）；`arm_protocol.motor.MotorDeviceAdapter` 是电机实现；通信层不得出现命令字。
 - 对外三个窄口：状态快照给算法、指令口收算法/遥控/界面、降频遥测给 tcp_gateway。界面、ToDesk、手柄、IMU、摄像头不进本包线程与锁。
-- 第 2 段写路径已接线（台架过）；生产 allow_write=false；全闭环算法未接。结论表外不算事实，过程进 日志/。
+- 第 2 段写路径已接线（台架过）；生产 allow_write=false；第 3 段算法已接（默认空），只读只算不发。结论表外不算事实，过程进 日志/。
 
 ## 1. 结论表
 
@@ -53,7 +53,7 @@ systemctl status arm-communication arm-gateway
 Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 ~~~
 
-- 先跑离线测试，再碰真机；真机前确认机械臂处于安全姿态、有人扶/急停可用。
+- 先跑离线测试再碰真机；真机前确认安全姿态、急停可用。
 - 不要手工起第二份 node/runner；device.py 的独占闸会报错，不要绕过。
 - 只读栈不要发写帧；写路径仅 allow_write 台架用（已验）。gateway `allow_can_send=false` 丢弃界面写指令；joint 通道由 `allow_joint_cmd` 控制。
 
@@ -75,7 +75,7 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 | imu_link.py | IMU 两路挂进同一 session | 失败只告警 |
 | session_tool.py | arm_session list/keep/quota/prune | 共用 .keep+90% |
 | runner.py | 单总线只读测量内核 | 只发查询 |
-| node.py | ROS 只读节点 | /arm/motor_states 30 Hz；/arm/status 1 Hz |
+| node.py | ROS 节点：只读/写；algorithm | /arm/motor_states 30 Hz；/arm/status 1 Hz；allow_write 才发 |
 | tcp_gateway | 8888 只读网关 | allow_can_send=false |
 
 - 记录：ARMREC01 + u32；每条 u64 t_ns|u32 can_id|u8 dlc|u8 flags|8 B data；bit0=发送。
@@ -114,7 +114,7 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 - 旧文：git show ec53fc9:Jetson_Orin_NX/ROS2/arm_ws/src/arm_communication/AGENTS.md。
 - 10 分钟/2 小时/双总线/拔插：日志/2026-11_验收.md、2026-11_双总线.md。
 - 诊断与靶场：Jetson_Orin_NX/tools/diag/README.md、runbook_field.md。
-- IMU base 937.5 Hz：见 Jetson_Orin_NX/AGENTS.md §4.7 与 §5；本包只引用。
+- IMU base 937.5 Hz：见 Jetson_Orin_NX/AGENTS.md §4.7/§5。
 - 人类说明：README.md；一手协议：Database/电机/。
 
 ## 7. 维护规则
