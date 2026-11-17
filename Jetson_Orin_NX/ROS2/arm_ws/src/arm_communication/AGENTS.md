@@ -25,7 +25,7 @@
 | 有效 | 残丢根因＝1 Hz 边界 5 连发（w0 在 plan 前；gap<0.5 ms 丢 36/49%）；设备底噪 0.025–0.07%。修复：w0 后置、last_tx 硬卡、过期槽丢弃、`_wait_until` 忙等、逐台 AIMD/EWMA、未回包计数、report 快照。2.0 ms 不是 bug。 | 未批 | P1 复算；27 pytest | 双总线 |
 | 有效 | #1 显示 -125.1° 的根因：`MultiBusRunner._pump` 调 `parse_reply(..., None)` 漏传 registry cfg，V3 原始角未除 gear/dir，`v3_apply_92` 又乘回；已改为传 cfg，显示 2.775°。未改任何位置/角度数据。 | 未批 | 2026-11-17 复现/修复；multi.py | V3 电机 |
 | 有效 | 1234 同总线（2026-11-17）：#1/#2 0 丢但 114.3/104.6 Hz；#3 0x9C 29.48%/0x92 20.33%、AIMD 0.4；#4 0x92 72.6；总线 3.5% 丢；未通过。同一台 #3 独占 33 时 145.5/0 → #3 单元/共享总线，非框架；#3 留 33，无特判。 | 未批 | session `2026-11-17T21-..._accept_124_10min` | 该 #3 单元 |
-| 有效 | 电机跨已打开总线热插拔：总线集合不变时旧 rescan 看不到；已改为已落位电机 2 s 无回包即重探测（5 s 重平衡点），探测确认可达的电机先记基准时刻。27 pytest；用户物理拔插验证通过。 | 未批 | multi.py `_stale_motors`；test_multi_router | 每次改线 |
+| 有效 | 电机跨已打开总线热插拔：总线集合不变时旧 rescan 看不到；已改为已落位电机 2 s 无回包即重探测（5 s 重平衡点），探测确认可达的电机先记基准时刻。27 pytest；用户物理拔插验证通过；软件 unbind 32 验证：1/2/4 离线、#3 继续、bind 后 4/4。 | 未批 | multi.py `_stale_motors`；test_multi_router | 每次改线 |
 | 有效 | 开机 CH340 EIO/挂起：root oneshot `imu-hub-reset.service`（Before=imu-daemon）复位父 HUB 1-3.2；daemon(nvidia) 无权 ioctl reset，只做超时 open+批量重试。19:35 手动复位后 1000.1/999.3 Hz。 | 未批 | journal；systemd/imu-hub-reset.service | 每次开机 |
 | 有效 | 已切换：arm-motion disable；`arm-communication`+`arm-gateway` active；`device:=auto`；gateway `allow_can_send=false`（直接 `exec tcp_gateway`）。界面 4/4；#1 2.775/#3 -169.78/#4 -8.39。 | 未批 | 2026-11-17 21:0x；systemctl | 当前栈 |
 | 有效 | can_bridge 已库化；device.py 用 flock + 扫 /proc/*/fd 挡第二主；旧栈/新栈同抢一条总线会一起丢帧。 | 未批 | 2026-11-15 设备独占闸 | chardev |
@@ -104,7 +104,6 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 | #1 显示 -125.1°、越 ±91° 限位 | 多总线 parse 漏传 registry cfg；V3 原始角未除 gear | 已修为传 cfg；不改位置数据 |
 | 电机换到另一条已打开总线后界面 3/4 | 总线集合不变，rescan 看不到 | 已加 2 s 静默重探测；5–7 s 自恢复 |
 | 拔 USB-CAN 后服务 active 但无数据 | 旧 node 异常后继续 spin | 已改 os._exit(1) + Restart=on-failure |
-| 10 分钟窗口前 2 分钟数据差 | 启动爬升 | <2 min 只作冒烟；正式看 10 min |
 | 界面红条「整臂锁定」 | 只读 node 的 mode=6 LOCKED | 预期提示；不要点「复位整臂锁定」（写指令会被丢） |
 
 ## 6. 日志与细节

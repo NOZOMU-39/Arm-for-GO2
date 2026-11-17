@@ -30,7 +30,7 @@
 | 有效 | V4 多圈掉电保存（0x20 idx4）已开启；静止掉电/急停重启角度稳定；甩动丢圈是无抱闸物理极限。 | 未批 | 旧 AGENTS 2026-09-06；04 安全边界 | 换电机/改 ROM/结构后重验 |
 | 有效 | 上电前必须人工摆到参考位；`restDeg` 是参考位显示角，`turnDeg` 按减速比；`rest_calib.py` dry-run 判 N 后再 apply；改结构/换电机后必须重标。 | 未批 | 旧 AGENTS 2026-09-06；arm_controller/rest.py | 每次上电/结构变更 |
 | 有效 | IMU daemon 独占串口；身份只认 UUID，不认 ttyUSB 编号；CH340 楔死先 `ch340_recover.py` 再重启 daemon，禁止 reset 芯片。 | 未批 | 旧 AGENTS 2026-11-12/14；IMU AGENTS | 每次 IMU 故障 |
-| 有效 | 开机由 root oneshot `imu-hub-reset.service`（Before=imu-daemon）先复位父 HUB 1-3.2；daemon(nvidia) 无权 ioctl reset，只 log WARN。 | 未批 | 2026-11-17 EIO；systemd/imu-hub-reset.service | 每次开机 |
+| 有效 | 开机由 root oneshot `imu-hub-reset.service`（Before=imu-daemon）先复位父 HUB 1-3.2；daemon(nvidia) 无权 ioctl reset，只 log WARN。2026-11-17 22:08 开机实测 RESULT OK、ttyUSB0/1 自动打开、base/muzzle 1000 Hz。 | 未批 | 2026-11-17 EIO/开机；systemd/imu-hub-reset.service | 每次开机 |
 | 有效 | 服务 active ≠ IMU 有数；判死活只看 `imu_ctl status` 的 frames 是否增长/两路 1000 Hz/crc=0。 | 未批 | 旧 AGENTS 2026-11-14 | 每次查 IMU |
 | 有效 | 手柄接收器在 Jetson，js0 在，gamepad 与 input-map-sync 均 active；连上即锁定，按 Start 双击解锁。 | 未批 | 01 2026-11-15；systemctl | 拔插/重启后重查 |
 | 有效 | 运动栈启动前清 tmux ops 残留测试脚本；停栈前确认高势能轴已回落或有人扶住；旧 `arm-motion` 被 kill 后 5 s 自动拉回，必须 systemctl stop。 | 未批 | 旧 AGENTS 2026-11-14；01 安全边界 | 每次起停 |
