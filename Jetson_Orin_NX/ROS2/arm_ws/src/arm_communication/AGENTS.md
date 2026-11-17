@@ -21,7 +21,7 @@
 | 有效 | 一次实验一个 session；原始帧落盘、解析值事后重算；总配额 5 GB，满 90% 覆盖最旧；.keep 永不自动删。 | 用户批准 | 2026-11-14 用户定；recorder.py | recorder 运行 |
 | 作废 | 2026-11-15 单总线：10 min 未过（#3 约 30 Hz、0x9C 丢 21.8%）；2 h #3 丢 23.88%。双总线已取代。 | 未批 | 旧文 §六；日志/2026-11_验收.md | 四台同总线 |
 | 有效 | 第 2 段写路径已接线：node 指令口、网关 allow_joint_cmd=true、multi 指令队列/安全层；台架过。 | 未批 | 34 pytest + 2026-11-17 台架 | 台架已过 |
-| 有效 | 10 min 双总线（2026-11-17 21:08，重构后、当前栈）：1/2/4→32、3→33；四台 0x92/0x9C **145.5 Hz**、0x9A 36.9、**每命令 0 丢**；CPU 50.3%、pcan 0→0、tx_gap max 83.3 ms。判据：0x9C/0x92 ≥100 Hz 且丢 ≤0.1%、0x9A ≤1%、无 100 ms 静默；「台间 ≤5%」作废。 | 未批 | 会话 `2026-11-17T21-08-40_accept_switch_10min` | 两块 PCAN |
+| 有效 | 10 min 双总线（2026-11-17 21:08，重构后、当前栈）：1/2/4→32、3→33；四台 0x92/0x9C **145.5 Hz**、0x9A 36.9、**每命令 0 丢**；CPU 50.3%、pcan 0→0。判据：0x9C/0x92 ≥100 Hz 且丢 ≤0.1%、0x9A ≤1%、无 100 ms 静默；「台间 ≤5%」作废。 | 未批 | 会话 `2026-11-17T21-08-40_accept_switch_10min` | 两块 PCAN |
 | 有效 | 残丢根因＝1 Hz 边界 5 连发（w0 在 plan 前；gap<0.5 ms 丢 36/49%）；设备底噪 0.025–0.07%。修复：w0 后置、last_tx 硬卡、过期槽丢弃、`_wait_until` 忙等、逐台 AIMD/EWMA、未回包计数、report 快照。2.0 ms 不是 bug。 | 未批 | P1 复算；27 pytest | 双总线 |
 | 有效 | #1 显示 -125.1° 的根因：`MultiBusRunner._pump` 调 `parse_reply(..., None)` 漏传 registry cfg，V3 原始角未除 gear/dir，`v3_apply_92` 又乘回；已改为传 cfg，显示 2.775°。未改任何位置/角度数据。 | 未批 | 2026-11-17 复现/修复；multi.py | V3 电机 |
 | 有效 | 1234 同总线（2026-11-17）：#1/#2 0 丢但 114.3/104.6 Hz；#3 0x9C 29.48%/0x92 20.33%、AIMD 0.4；#4 0x92 72.6；总线 3.5% 丢；未通过。同一台 #3 独占 33 时 145.5/0 → #3 单元/共享总线，非框架；#3 留 33，无特判。 | 未批 | session `2026-11-17T21-..._accept_124_10min` | 该 #3 单元 |
@@ -29,7 +29,7 @@
 | 有效 | 开机 CH340 EIO/挂起：root oneshot `imu-hub-reset.service`（Before=imu-daemon）复位父 HUB 1-3.2；daemon(nvidia) 无权 ioctl reset，只做超时 open+批量重试。19:35 手动复位后 1000.1/999.3 Hz。 | 未批 | journal；systemd/imu-hub-reset.service | 每次开机 |
 | 有效 | 已切换：arm-motion disable；`arm-communication`+`arm-gateway` active；`device:=auto`；gateway `allow_can_send=false`（直接 `exec tcp_gateway`）。界面 4/4。 | 未批 | 2026-11-17 21:0x；systemctl | 当前栈 |
 | 有效 | can_bridge 已库化；device.py 用 flock + 扫 /proc/*/fd 挡第二主；旧栈/新栈同抢一条总线会一起丢帧。 | 未批 | 2026-11-15 设备独占闸 | chardev |
-| 有效 | node.py 发布 /arm/motor_states（四台×30 Hz）与 /arm/status（1 Hz，mode=6 LOCKED/只读）；复用 arm_controller。 | 未批 | 2026-11-17 切换后 | node 运行 |
+| 有效 | node.py：/arm/motor_states 四台×30 Hz、/arm/status 1 Hz（mode=6 只读）。 | 未批 | 2026-11-17 | node 运行 |
 | 有效 | 录制格式 ARMREC01 + 版本；每条 22 B：u64 t_ns、u32 can_id、u8 dlc、u8 flags、8 B data；flags bit0=发送。 | 未批 | recorder.py | 格式版本不变 |
 | 有效 | 时间戳统一 monotonic_ns；驱动 dwTime 偏置每次驱动加载/重插都变，录制不引入驱动时钟。 | 未批 | dwtime_probe.py；旧文 §六 | 驱动版本不变 |
 | 有效 | 回滚 = `systemctl enable --now arm-motion` 并 `systemctl disable --now arm-communication arm-gateway`；chardev 不互斥，起另一栈前 fuser 必须为空。 | 未批 | 2026-11-17 切换 | 回滚路径 |
@@ -55,7 +55,7 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 
 - 先跑离线测试再碰真机；真机前确认安全姿态、急停可用。
 - 不要手工起第二份 node/runner；device.py 的独占闸会报错，不要绕过。
-- 只读栈不要发写帧；写路径仅 allow_write 台架用（已验）。gateway `allow_can_send=false` 丢弃界面写指令；joint 通道由 `allow_joint_cmd` 控制。
+- 只读栈不发写帧；写路径仅 allow_write 台架用。gateway `allow_can_send=false` 丢弃界面写指令；joint 通道由 `allow_joint_cmd` 控制。
 
 ## 3. 接口与数据
 
@@ -98,15 +98,15 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 
 | 症状 | 判据 | 处理 |
 |---|---|---|
-| 四台一起大丢、AIMD 退到 0.2 | 两个主同时开 /dev/pcanusb32 | fuser；停一方；不要绕过 flock |
+| 四台一起大丢、AIMD 退到 0.2 | 双主同开 /dev/pcanusb32 | fuser；停一方；不绕过 flock |
 | #3 只有约 30 Hz、丢 20%+ | 旧单总线/1 Hz 边界 5 连发；不是 #3 固有缺陷 | 双总线 + w0 后置/实际间隔硬卡；不特判 |
 | #3 并到 32 丢 20–29% | 该 #3 单元/共享总线段；独占 33 时 0 丢 | #3 留 33；不要改框架特判 |
 | #1 显示 -125.1°、越 ±91° 限位 | 多总线 parse 漏传 registry cfg；V3 原始角未除 gear | 已修为传 cfg；不改位置数据 |
 | 电机换到另一条已打开总线后界面 3/4 | 总线集合不变，rescan 看不到 | 已加 2 s 静默重探测；5–7 s 自恢复 |
-| 拔 USB-CAN 后服务 active 但无数据 | 旧 node 异常后继续 spin | 已改 os._exit(1) |
-| 界面红条「整臂锁定」 | 只读 node 的 mode=6 LOCKED | 预期提示；不要点「复位整臂锁定」 |
-| 0x80 回显确认但电机仍有保持力 | 回显只代表应答 | 台架复现；查协议语义 |
-| Jetson registry 与仓库 registry 不一致（#2 E4/默认位/restDeg） | 以 Jetson 现档案为准；E4/零点不改 | 动作前核 limMaxDeg 与落位，不拿仓库默认位 |
+| 拔 USB-CAN 后 active 无数据 | 旧 node 异常后 spin | os._exit(1) |
+| 界面红条「整臂锁定」 | 只读 node 的 mode=6 | 预期；不要点「复位整臂锁定」 |
+| 0x80 回显但仍有保持力 / 失能后又被上力 | 回显只代表应答；0x81 停止保持实为“恢复上力” | 已加失能闸：disabled 只放 0x80/0x88、`_send_frame` 丢 0x81、`_armed=False` 拒发；37 单测 |
+| Jetson registry 与仓库/源码不一致 | 节点读部署副本 `~/ROS2/arm_ws/config/registry.json`；源码/仓库只是种子 | #2 E4 已批 299.99→**310.28**（93.76°）；不动零点 |
 
 ## 6. 日志与细节
 

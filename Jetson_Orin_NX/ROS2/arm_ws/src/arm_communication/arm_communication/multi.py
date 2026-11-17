@@ -90,6 +90,9 @@ class MultiBusRunner:
         # 写帧白名单：只认 registry 里已有的 ID。盲发现只入只读轮询，永不进写路径
         # （第 2 段接写帧时，必须用这个集合做最后一道闸）。
         self.write_allowed = {m.motor_id for m in book.motors}
+        # 已确认失能的电机：0x80 回显不等于真卸力，但上层一旦判定失能，任何
+        # 0x81 停止保持都会把电机重新上力，必须在这里拦住（包括安全层插队帧）。
+        self.disabled: set[int] = set()
 
         # ---- 第 2 段写路径：默认关闭；allow_write 才构造队列与安全层 ----
         # 写帧白名单仍是 registry（write_allowed），盲发现电机永远进不来。
@@ -126,6 +129,8 @@ class MultiBusRunner:
         """
         if not self.allow_write or self.port is None:
             return False
+        if int(mid) in self.disabled and bytes(frame[:1]) not in (b"\x80", b"\x88"):
+            return False
         if int(mid) not in self.write_allowed:
             return False
         return self.port.submit(int(mid), bytes(frame), priority=priority,
@@ -140,6 +145,13 @@ class MultiBusRunner:
         if self.port is not None:
             self.port.latch(False)
         return ok
+
+    def set_disabled(self, mid: int, on: bool) -> None:
+        """上层确认失能/恢复时同步：失能期间不得再发 0x81（会重新上力）。"""
+        if on:
+            self.disabled.add(int(mid))
+        else:
+            self.disabled.discard(int(mid))
 
     # ---- 发现与分配 -----------------------------------------------------
     def _discover(self) -> Assignment:
@@ -271,6 +283,8 @@ class MultiBusRunner:
         earliest = self._last_tx.get(mid, -1e9) + gap_s
         if time.perf_counter() < earliest:
             self._wait_until(earliest)
+        if frame and int(frame[0]) == 0x81 and int(mid) in self.disabled:
+            return
         cmd = int(frame[0]) if frame else 0
         can_id, _ = self.adapter.build_command(mid, cmd, self._proto.get(mid, "V44"))
         payload = bytes(frame[:8]).ljust(8, b"\x00")
