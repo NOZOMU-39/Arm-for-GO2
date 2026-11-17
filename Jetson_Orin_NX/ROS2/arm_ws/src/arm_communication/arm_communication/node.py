@@ -27,11 +27,13 @@ from arm_controller.state import MotorView, update_from_parse
 from arm_controller.track import V3Tracks
 from arm_interfaces.msg import ArmStatus, MotorState
 
-from .capability import from_registry, load_profile
+from arm_protocol.capability import from_registry, load_profile
 from .runner import ReadOnlyRunner, _load_registry
 
 ONLINE_WINDOW_S = 0.6          # 超过这么久没收到该台任何回复，判离线
 MODE_MANUAL = 1                # 与旧栈一致的档位：手动待机（只读）
+MODE_LOCKED = 6                # 只读节点没有写通道，必须报 LOCKED，不能伪装成可运动的 MANUAL
+LOCK_REASON_OTHER = 3          # 只读/未接管写路径
 
 
 class CommNode(Node):
@@ -142,8 +144,8 @@ class CommNode(Node):
         now = time.time()
         msg = ArmStatus()
         msg.header = Header(stamp=self.get_clock().now().to_msg(), frame_id="")
-        msg.mode = MODE_MANUAL
-        msg.lock_reason = 0
+        msg.mode = MODE_LOCKED
+        msg.lock_reason = LOCK_REASON_OTHER
         msg.online_ids = [mid for mid, v in self.views.items()
                           if v.last_recv_ts is not None and (now - v.last_recv_ts) < ONLINE_WINDOW_S]
         msg.tx_frames = sum(self.runner._sent.values())

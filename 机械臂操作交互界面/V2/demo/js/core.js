@@ -2053,6 +2053,12 @@ window.APP = window.APP || {};
         else if (!overI && st.iq) { st.iq = false; cleared = true; }
       }
       if (first) {
+        /* 上电位置确认门开着时，整臂仍处于上电姿态，运行软限位本来就不适用；
+           此时只做遥测记录，不弹限幅、不锁电机。 */
+        if (REAL.restGate) {
+          m.alarm = "";
+          log.info("上电位置未确认：限幅判定暂缓（" + m.name + "）");
+        } else {
         var detail = "反馈" + first + "超过限幅（角度 " + U.fmt(ang, 1) + "° / 速度 " + U.fmt(spd, 1) +
           "°/s / 电流 " + U.fmt(iq, 2) + "A）";
         m.alarm = "限幅越限：" + detail;
@@ -2068,6 +2074,7 @@ window.APP = window.APP || {};
           log.error("⛔ 限幅越限报警（" + m.name + "）：" + detail + "（静态遥测越限，未发停止保持；请反向回限幅内）");
           bus.emit("limit-alarm", { motor_id: m.id, name: m.name, detail: detail,
             text: "⛔ 限幅越限报警（" + m.name + "）：" + detail + "，静态越限，未发停止保持" });
+        }
         }
       } else if (cleared) {
         if (!st.ang && !st.spd && !st.iq) m.alarm = "";

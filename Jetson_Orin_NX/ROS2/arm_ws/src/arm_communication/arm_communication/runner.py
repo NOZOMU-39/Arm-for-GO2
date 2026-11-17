@@ -23,17 +23,17 @@ import sys
 import time
 from pathlib import Path
 
-from arm_protocol.parse import parse_reply
+from arm_protocol.capability import (CapabilityBook, from_registry, load_profile,
+                                     save_profile)
+from arm_protocol.motor import MotorDeviceAdapter
 
+from .adapter import DeviceAdapter
 from .blackbox import BlackBox
-from .capability import CapabilityBook, from_registry, load_profile, save_profile
 from .device import CanDevice
 from .imu_link import ImuSession
 from .recorder import SessionRecorder
 from .scheduler import AdaptiveScale, Scheduler
 from .state_cache import StateCache
-
-QUERY_PREFIX = 0x140
 
 
 def _sleep_until(t_target: float) -> None:
@@ -74,10 +74,12 @@ class ReadOnlyRunner:
                  blackbox: bool = False, blackbox_root: str = "~/arm_sessions/_blackbox",
                  on_reply=None, stop_event=None, quiet: bool = False,
                  safety=None, allow_write: bool = False,
-                 fail_device_after: float = 0.0):
+                 fail_device_after: float = 0.0,
+                 adapter: DeviceAdapter | None = None):
         self.on_reply = on_reply
         self.stop_event = stop_event
         self.quiet = quiet
+        self.adapter: DeviceAdapter = adapter or MotorDeviceAdapter()
         self.safety = safety
         self.allow_write = allow_write          # 演练通过后才置 True，才允许发 0x81
         self.fail_device_after = float(fail_device_after)  # 演练注入：N 秒后模拟设备掉线（关掉 fd）
@@ -133,7 +135,8 @@ class ReadOnlyRunner:
                 # 演练注入：这台照常被问，但把它的回复当作没到（模拟电机失联，总线仍活着）
                 continue
             cfg = self._motor_cfg.get(mid)
-            parsed = parse_reply(_proto_of(can_id, self._motor_cfg), can_id, data, cfg)
+            parsed = self.adapter.parse_reply(
+                _proto_of(can_id, self._motor_cfg), can_id, data, cfg)
             if not parsed or not self.cache.known(mid):
                 continue
             cmd = int(parsed.get("cmd", 0))
@@ -225,7 +228,9 @@ class ReadOnlyRunner:
                     #   1) 同台最小帧间隔；2) 上一帧若来自需要回复窗口的台，窗口内不许发任何帧。
                     floor_at = self._last_tx_pc.get(mid, 0.0) + self._gap_s[mid]
                     _sleep_until(max(base + slot.at_s, floor_at, self._quiet_until))
-                    t_tx = self.dev.send(QUERY_PREFIX + mid, bytes([slot.command, 0, 0, 0, 0, 0, 0, 0]))
+                    proto = self.book.by_id(mid).proto
+                    can_id, payload = self.adapter.build_command(mid, slot.command, proto)
+                    t_tx = self.dev.send(can_id, payload)
                     self._last_tx_pc[mid] = time.perf_counter()
                     self._quiet_until = self._last_tx_pc[mid] + self._window_s[mid]
                     wait_s = self._timeout_s.get(mid, 0.0)
@@ -234,11 +239,9 @@ class ReadOnlyRunner:
                         self._wait_reply(mid, slot.command, wait_s)
                         self._quiet_until = time.perf_counter()
                     if self.recorder:
-                        self.recorder.record(t_tx, QUERY_PREFIX + mid,
-                                             bytes([slot.command, 0, 0, 0, 0, 0, 0, 0]), tx=True)
+                        self.recorder.record(t_tx, can_id, payload, tx=True)
                     if self.blackbox:
-                        self.blackbox.record(t_tx, QUERY_PREFIX + mid,
-                                             bytes([slot.command, 0, 0, 0, 0, 0, 0, 0]), tx=True)
+                        self.blackbox.record(t_tx, can_id, payload, tx=True)
                     self.cache.note_tx(mid, slot.command)
                     if self.safety is not None:
                         self.safety.note_query(mid, time.monotonic_ns())
@@ -303,8 +306,8 @@ class ReadOnlyRunner:
             mid = fr.motor_id
             floor_at = self._last_tx_pc.get(mid, 0.0) + self._gap_s[mid]
             _sleep_until(floor_at)
-            data = bytes([fr.command, 0, 0, 0, 0, 0, 0, 0])
-            can_id = QUERY_PREFIX + mid
+            proto = self.book.by_id(mid).proto
+            can_id, data = self.adapter.build_command(mid, fr.command, proto)
             t_tx = self.dev.send(can_id, data)
             self._last_tx_pc[mid] = time.perf_counter()
             if self.recorder:

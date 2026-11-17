@@ -3,7 +3,7 @@
 #
 #   bash acceptance_10min.sh [分钟数]
 #
-# 做四件事：停旧栈 -> 跑多总线只读内核（含录制 + IMU）-> 出通过/未通过表 -> 无论成败起回 arm-motion。
+# 做四件事：停新栈 -> 跑多总线只读内核（含录制 + IMU）-> 出通过/未通过表 -> 无论成败起回新栈。
 #
 # 判据（2026-11-17 用户确认，取代原「台间 ≤5%」）：
 #   - 每台 0x9C/0x92 收回 ≥100 Hz，且每命令丢包 ≤0.1%（计数式，不用窗口配对）；
@@ -21,12 +21,14 @@ SESS="$HOME/arm_sessions"
 cd "$WS" || exit 1
 
 restore() {
-  echo "[restore] 起回 arm-motion"
-  echo 1 | sudo -S systemctl start arm-motion >/dev/null 2>&1
+  echo "[restore] 起回 arm-communication + arm-gateway"
+  echo 1 | sudo -S systemctl start arm-communication >/dev/null 2>&1
+  echo 1 | sudo -S systemctl start arm-gateway >/dev/null 2>&1
 }
 trap restore EXIT
 
-echo "[1] 停旧栈"
+echo "[1] 停新栈（arm-motion 已 disable，仍显式停一次防外部拉起）"
+echo 1 | sudo -S systemctl stop arm-communication arm-gateway >/dev/null 2>&1
 echo 1 | sudo -S systemctl stop arm-motion >/dev/null 2>&1
 sleep 2
 fuser -v /dev/pcanusb32 /dev/pcanusb33 2>&1 | head -6

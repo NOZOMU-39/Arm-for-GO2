@@ -12,9 +12,9 @@ SRC = Path(__file__).resolve().parents[2]      # .../arm_ws/src
 sys.path.insert(0, str(SRC / "arm_communication"))
 sys.path.insert(0, str(SRC / "arm_protocol"))
 
-from arm_communication.capability import from_registry
+from arm_protocol.capability import from_registry
+from arm_protocol.motor import probe_ex
 from arm_communication.multi import MultiBusRunner
-from arm_communication.router import probe_ex
 
 
 class FakePool(object):
@@ -121,3 +121,16 @@ def test_no_same_motor_burst_across_windows():
     assert max(gaps) < 100.0, f"最大间隔 {max(gaps):.1f} ms（不应有 100 ms 静默）"
     assert summary["buses"]["tx"] >= len(tx)
     assert summary["per_motor"][1]["aimd_scale"] == 1.0
+
+
+def test_silent_motor_is_detected_for_rediscovery():
+    """电机换到另一条已打开的总线：总线集合不变，只能靠回复超时发现。"""
+    book = _book()
+    runner = MultiBusRunner(book, devices=None, quiet=True)
+    runner.pool = FakePool(reply_ids=(1,))
+    runner._discover()
+    assert runner.assigned.mapping.get(1) == "/dev/fake32"
+    assert runner._stale_motors() == []           # 刚探测到，不应算静默
+    runner._last_rx[1] = time.perf_counter() - 10.0
+    assert runner._stale_motors() == [1]          # 超过 2 s 无回复 → 触发重探测
+

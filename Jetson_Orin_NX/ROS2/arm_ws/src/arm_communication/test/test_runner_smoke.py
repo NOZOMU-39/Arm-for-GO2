@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "arm_protocol"))  # arm_protocol 包
 
 import arm_communication.runner as runner_mod
-from arm_communication.capability import from_registry
+from arm_protocol.capability import from_registry
 from arm_communication.runner import ReadOnlyRunner
 
 REGISTRY = [

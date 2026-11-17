@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from .capability import CapabilityBook, MotorCapability
+from arm_protocol.capability import CapabilityBook, MotorCapability
 
 # 相邻两帧的全局最小间隔（秒）。chardev 单帧写约 0.04 ms，取 0.2 ms 留余量，
 # 真正的工作点由各台的 min_self_gap_ms 与目标频率决定。
