@@ -47,7 +47,8 @@ DEFAULTS = {
     "open_timeout_s": 4.0,   # open 在楔死的 CH340 上会永久挂起，超时即放弃并转人工
     "reconnect_backoff_max_s": 30.0,
     # 2026-11-17：CH340 端点假死时，重开 tty 永远无效（内核无错误、open 成功、就是没数据）。
-    # 连续 N 次「无新帧→重连」后才做一次 USB 端口复位（等价 ch340_recover），把 10 分钟空转压到 ~10 s。
+    # 连续 N 次「无新帧→重连」后才做一次父 HUB 复位（等价 ch340_recover），把 10 分钟空转压到 ~10 s。
+    # 只复位父 HUB，绝不 reset CH340 芯片；有订阅/录制时不自动复位，只 WARN。
     "auto_usb_reset": True,
     "usb_reset_after": 2,
 }
@@ -237,16 +238,109 @@ class Daemon(object):
         return sorted(p for p in glob.glob(self.cfg["dev_glob"]) if os.path.exists(p))
 
     def start_devices(self):
+        failed = []
         for dev in self.scan():
             w = DeviceWorker(dev, self.cfg)
-            try:
-                w.open_and_identify()
+            w.usb_port = usb_port_of(dev)
+            box = self._try_open(dev)
+            if box.get("hung"):
+                # 开机时 CH340 还没开始出流，先不阻塞 serve；留一个 down 的 worker，
+                # 由后台线程复位父 HUB 再重试一次。2026-11-17 用户要求：只在开机/未录制时自动复位。
+                w.state = "down"
+                w.hung = True
+                w.last_error = "打开 %s 挂起，疑似 CH340 楔死" % dev
                 self.workers.append(w)
-                self.log("已打开 %s -> %s" % (dev, w.identity.key if w.identity else "?"))
-            except (OSError, IOError) as exc:
-                self.log("打不开 %s（%s）：%s；跳过（恢复工具：ch340_recover.py）"
-                         % (dev, type(exc).__name__, exc))
+                failed.append(w)
+                self.log("WARN 打开 %s 超时 %.0f s：疑似 CH340 楔死；"
+                         "开机模式先复位父 HUB 再重试" % (dev, self.cfg["open_timeout_s"]))
+                continue
+            if "err" in box:
+                # 2026-11-17：楔死时 open 也可能很快返回 EIO（不是挂起）。这同样是
+                # “开机自动卡死”，必须走一次父 HUB 复位，不能只打印一句“跳过”。
+                w.state = "down"
+                w.hung = True
+                w.last_error = box["err"]
+                self.workers.append(w)
+                failed.append(w)
+                self.log("打不开 %s：%s；开机模式先复位父 HUB 再重试"
+                         % (dev, box["err"]))
+                continue
+            self._attach(w, box, dev)
+            self.workers.append(w)
+            self.log("已打开 %s -> %s" % (dev, w.identity.key if w.identity else "?"))
+        if failed:
+            # 同一父 HUB 上的两路只复位一次：复位是 USB 端口级操作，重复/并发复位
+            # 会把刚恢复的那一路再打下去。所以用**一个**后台线程按 HUB 分组处理。
+            threading.Thread(target=self._startup_recover_batch, args=(failed,),
+                             daemon=True, name="startup-recover").start()
         self.refresh_roles()
+
+    def _attach(self, w, box, dev=None):
+        """把 _try_open() 的成果挂到 worker 上（开机与重连共用）。"""
+        w.driver = box["drv"]
+        w.identity = box["ident"]
+        w.uuid = getattr(w.identity, "key", None) or w.uuid
+        if dev:
+            w.dev = dev
+        w.usb_port = usb_port_of(w.dev)
+        w.state = "streaming"
+        w.stalled = False
+        w.hung = False
+        w.reconnecting = False
+        w.last_error = ""
+        w.last_data_ts = time.time()
+
+    def _startup_recover_batch(self, workers):
+        """开机楔死恢复：按 USB 父 HUB 分组，每个 HUB 只复位一次，再逐台重试。
+
+        2026-11-17 实测：开机两路 CH340 同时 EIO 时，若每台各起一个恢复线程，
+        两个线程会并发复位同一个父 HUB，把对方刚恢复的设备再打下去。
+        """
+        groups = {}
+        for w in workers:
+            hub = self._parent_hub_port(w.usb_port)
+            if hub:
+                groups.setdefault(hub, []).append(w)
+        for hub, ws in groups.items():
+            if self._stop.is_set():
+                return
+            self.log("开机恢复：复位父 HUB %s（%d 台：%s）"
+                     % (hub, len(ws), ", ".join(os.path.basename(x.dev) for x in ws)))
+            self._reset_parent_hub(ws[0])
+        if groups:
+            time.sleep(1.0)
+        for w in workers:
+            if self._stop.is_set():
+                return
+            self._startup_recover_one(w)
+        self.refresh_roles()
+
+    def _startup_recover_one(self, w):
+        """在父 HUB 已复位后，按 USB 物理口找回同一台设备。"""
+        for dev in self._candidates_for(w):
+            if self._stop.is_set():
+                return
+            if not os.path.exists(dev):
+                continue
+            box = self._try_open(dev)
+            if box.get("hung"):
+                continue
+            if "err" in box:
+                w.last_error = box["err"]
+                continue
+            ident = box["ident"]
+            if w.uuid and getattr(ident, "key", None) != w.uuid:
+                self._quiet_close(box["drv"])
+                continue
+            self._attach(w, box, dev)
+            w.reconnects += 1
+            self.log("开机恢复成功：%s -> %s，UUID %s" % (dev, w.role, w.uuid))
+            self.refresh_roles()
+            return
+        w.hung = True
+        w.state = "down"
+        w.last_error = "开机恢复失败；请跑 ch340_recover.py 后 imu_ctl rescan"
+        self.log("WARN 开机恢复 %s 失败，等人工恢复" % w.dev)
 
     def refresh_roles(self):
         idents = [w.identity for w in self.workers if w.identity is not None]
@@ -296,25 +390,41 @@ class Daemon(object):
 
         open 在楔死的 CH340 上会**永久挂起**（M0 复测过，60 s+ 不返回），
         所以必须放进线程里 join(timeout)：超时就判挂起、停止自动重连、转人工。
-        代价是可能漏掉一个线程，但只会漏一次（挂起后本进程不再碰这个设备）。
+        代价是可能漏掉一个线程；超时后置 abandoned，线程若之后才 open 成功会把句柄关掉，不泄漏。
         """
         box = {}
 
         def run():
+            drv = None
             try:
                 drv = Hi12s2Driver(dev, baud=self.cfg["baud"], rate_hz=self.cfg["rate_hz"])
                 drv.open()
+                if box.get("abandoned"):
+                    self._quiet_close(drv)
+                    return
                 ident = drv.identify()
+                if box.get("abandoned"):
+                    self._quiet_close(drv)
+                    return
                 drv.start_stream(self.cfg["rate_hz"])
                 box["drv"] = drv
                 box["ident"] = ident
             except BaseException as exc:            # noqa: BLE001 —— 线程里什么都不能漏
+                if drv is not None:
+                    self._quiet_close(drv)
                 box["err"] = "%s: %s" % (type(exc).__name__, exc)
 
         th = threading.Thread(target=run, daemon=True, name="open-%s" % os.path.basename(dev))
         th.start()
         th.join(self.cfg["open_timeout_s"])
         if th.is_alive():
+            box["abandoned"] = True
+            # 线程可能在我们置位之后才返回；等它结束，若已开成功则关掉。
+            def reap():
+                th.join()
+                self._quiet_close(box.get("drv"))
+            threading.Thread(target=reap, daemon=True, name="reap-%s"
+                             % os.path.basename(dev)).start()
             return {"hung": True}
         if "err" in box:
             return {"err": box["err"]}
@@ -354,18 +464,8 @@ class Daemon(object):
                         pass
                     continue
                 old = w.driver
-                w.driver = box["drv"]
-                w.identity = ident
-                w.uuid = getattr(ident, "key", None) or w.uuid
-                w.dev = dev
-                w.usb_port = usb_port_of(dev)
-                w.state = "streaming"
-                w.stalled = False
-                w.hung = False
+                self._attach(w, box, dev)
                 w.reconnects += 1
-                w.last_data_ts = time.time()
-                w.last_error = ""
-                w.reconnecting = False
                 self.log("设备已重连（第 %d 次）：%s -> %s，UUID %s"
                          % (w.reconnects, dev, w.role, w.uuid))
                 self.refresh_roles()
@@ -395,36 +495,69 @@ class Daemon(object):
             if (self.cfg.get("auto_usb_reset") and
                     w.empty_reconnects >= int(self.cfg.get("usb_reset_after", 2))):
                 w.empty_reconnects = 0
-                self._reset_usb(w)
+                self._reset_parent_hub(w)
         self.log("WARN 设备 %s（%s）%s：开始自动重连（按 UUID 找回）" % (w.dev, w.role, reason))
         threading.Thread(target=self.reconnect_loop, args=(w,), daemon=True,
                          name="reconnect-%s" % os.path.basename(w.dev)).start()
 
-    def _reset_usb(self, w):
-        """对这台 CH340 所在的 USB 端口做一次复位（失败不抛，只记日志）。"""
+    def _reset_parent_hub(self, w):
+        """只复位 CH340 的**父 HUB**，绝不 reset CH340 自己（ch340_recover.py 的结论）。
+
+        运行中（有订阅者或正在录制）默认不复位，避免打断数据；开机/人工 rescan 时
+        没有订阅、没有录制，才允许自动复位。复位本身放线程里 join(3 s)，挂起也不拖死主循环。
+        """
+        if self.subscribers or self.writer is not None:
+            self.log("WARN %s 疑似楔死；正在采集/录制，跳过自动复位，只做重连" % w.dev)
+            return False
         port = getattr(w, "usb_port", "") or usb_port_of(w.dev)
-        if not port:
-            self.log("WARN 复位失败：无法确定 %s 的 USB 端口" % w.dev)
-            return
-        base = "/sys/bus/usb/devices/%s" % port
+        hub = self._parent_hub_port(port)
+        if not hub:
+            self.log("WARN 复位跳过：%s 的父级不是可复位的 HUB（port=%s）"
+                     % (w.dev, port))
+            return False
+        base = "/sys/bus/usb/devices/%s" % hub
         try:
             bus = int(open(base + "/busnum").read().strip())
             dev = int(open(base + "/devnum").read().strip())
         except Exception as exc:                     # noqa: BLE001
-            self.log("WARN 复位失败：读 %s 的 busnum/devnum 出错：%s" % (port, exc))
-            return
+            self.log("WARN 复位失败：读父 HUB %s 的 busnum/devnum 出错：%s"
+                     % (hub, exc))
+            return False
         path = "/dev/bus/usb/%03d/%03d" % (bus, dev)
-        try:
-            import fcntl
+        done = {}
 
-            fd = os.open(path, os.O_WRONLY)
+        def run():
             try:
-                fcntl.ioctl(fd, 0x5514, 0)          # USBDEVFS_RESET
-            finally:
-                os.close(fd)
-            self.log("已复位 USB 端口 %s（%s），等待重新枚举" % (port, path))
-        except Exception as exc:                     # noqa: BLE001
-            self.log("WARN 复位 %s 失败：%s（可人工跑 ch340_recover.py）" % (path, exc))
+                import fcntl
+
+                fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+                try:
+                    fcntl.ioctl(fd, 0x5514, 0)          # USBDEVFS_RESET
+                    done["ok"] = True
+                finally:
+                    os.close(fd)
+            except BaseException as exc:             # noqa: BLE001
+                done["err"] = "%s: %s" % (type(exc).__name__, exc)
+
+        th = threading.Thread(target=run, daemon=True, name="hub-reset")
+        th.start()
+        th.join(3.0)
+        if th.is_alive():
+            self.log("WARN 复位父 HUB %s 挂起（已放弃；可人工跑 ch340_recover.py）" % hub)
+            return False
+        if "err" in done:
+            self.log("WARN 复位父 HUB %s 失败：%s（可人工跑 ch340_recover.py）"
+                     % (hub, done["err"]))
+            return False
+        self.log("已复位父 HUB %s（%s），等待设备重新枚举" % (hub, path))
+        return True
+
+    @staticmethod
+    def _parent_hub_port(port):
+        # 1-3.2.4 -> 1-3.2；1-3 直接挂在根 HUB 上，不能为一路 IMU 复位整条根总线
+        if not port:
+            return None
+        return port.rsplit(".", 1)[0] if "." in port else None
 
     # ---- 数据面
 

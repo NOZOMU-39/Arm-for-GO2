@@ -1,0 +1,17 @@
+[Unit]
+Description=Reset CH340 parent hub before imu-daemon (boot wedge)
+Documentation=file:/home/nvidia/imu_probe/baseline/ch340_recover.py
+# 2026-11-17：CH340 偶尔在开机时整条楔死（open 直接 EIO），daemon 以 nvidia 用户
+# 运行，没有权限 ioctl reset 父 HUB。这里用 root oneshot 在 daemon 之前复位一次；
+# 只 reset 父 HUB（ch340_recover.py 的 hub-first 策略），绝不 reset CH340 芯片。
+Before=imu-daemon.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# 失败不阻塞 imu-daemon；daemon 侧还有带超时 open + 开机重试（会打 WARN 并等人工恢复）。
+ExecStart=-/usr/bin/python3 /home/nvidia/imu_probe/baseline/ch340_recover.py
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target

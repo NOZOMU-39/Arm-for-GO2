@@ -191,27 +191,43 @@ class Scheduler:
 
 
 class AdaptiveScale:
-    """运行期 AIMD：丢包即退让，连续干净缓慢试探。"""
+    """逐台 AIMD：丢包即退让，稳定干净再缓慢试探。
+
+    2026-11-17 改动：判据从「单窗丢包率」改成 EWMA。单窗 1 s 只有几百帧，
+    0.1% 的门槛下 1 帧就是 0.3%，单窗判据要么误退、要么永远达不到「10 个干净窗」；
+    #3 实测 601 窗里 69 窗 >2%，旧逻辑只退不进，末尾掉到 0.334。
+    """
 
     def __init__(self, factor: float = 1.0, backoff: float = 0.8,
-                 probe: float = 1.02, clean_windows: int = 10,
-                 min_factor: float = 0.2):
+                 probe: float = 1.02, probe_every: int = 10,
+                 min_factor: float = 0.4, ema_alpha: float = 0.3,
+                 backoff_loss: float = 0.01, probe_loss: float = 0.002):
         self.factor = max(min_factor, min(1.0, factor))
         self.backoff = backoff
         self.probe = probe
-        self.clean_windows = clean_windows
+        self.probe_every = probe_every
         self.min_factor = min_factor
+        self.ema_alpha = ema_alpha
+        self.backoff_loss = backoff_loss   # 持续 >1% 才退；设备底噪 0.05–0.07%，不应触发
+        self.probe_loss = probe_loss       # <0.2% 才敢试探
+        self.ema = 0.0
         self._clean = 0
 
     def on_window(self, lost_frames: int, sent_frames: int,
                   overrun: bool = False) -> float:
-        loss = (lost_frames / sent_frames) if sent_frames > 0 else 0.0
-        if overrun or loss > 0.02:
+        if sent_frames <= 0:
+            return self.factor
+        loss = lost_frames / sent_frames
+        self.ema = self.ema_alpha * loss + (1.0 - self.ema_alpha) * self.ema
+        # 退让看「单窗 >1%」而不是 EWMA 超限：一次 5–10% 的坏窗（比如总线抖一下）
+        # 若用 EMA 判据会连续退 6–8 个窗口，恢复太慢；单窗判据退一次就停。
+        # EWMA 只用于「稳定干净才试探」这一侧。
+        if overrun or loss > self.backoff_loss:
             self.factor = max(self.min_factor, self.factor * self.backoff)
             self._clean = 0
-        elif loss <= 0.001:
+        elif self.ema < self.probe_loss:
             self._clean += 1
-            if self._clean >= self.clean_windows:
+            if self._clean >= self.probe_every:
                 self.factor = min(1.0, self.factor * self.probe)
                 self._clean = 0
         else:
