@@ -1964,16 +1964,28 @@
       return;
     }
     var ids = (st.online_ids || []).map(function (x) { return "#" + x; }).join(" ");
+    /* 只读栈（mode=6 + lock_reason=3）：这是当前配置，不是故障，写路径没开，
+       「复位整臂锁定」永远不可能成功——别再给用户一个必然失败的按钮。 */
+    var readOnly = Number(st.lock_reason) === 3;
     var why = Number(st.lock_reason) === 1
       ? "全部电机曾同时掉线超过 2 秒（换电池、断电或总线断开都会触发）"
       : "安全保护已触发";
-    var text = "⛔ 整臂锁定：" + why + "。复位前所有运动指令都会被拒。"
-      + (ids ? "当前在线 " + ids : "当前没有电机在线，请先确认供电与接线");
+    var text = readOnly
+      ? "ℹ 只读栈：运动已禁用（写路径未开启，不是故障，无需复位）。"
+        + (ids ? "当前在线 " + ids : "当前没有电机在线，请先确认供电与接线")
+      : "⛔ 整臂锁定：" + why + "。复位前所有运动指令都会被拒。"
+        + (ids ? "当前在线 " + ids : "当前没有电机在线，请先确认供电与接线");
+    var btn = U.$("#btnResetLock");
+    if (btn) btn.classList.toggle("hidden", readOnly);
     if (tx.textContent !== text) tx.textContent = text;
     el.classList.remove("hidden");
     UI._lockState = st;
   };
   UI.resetArmLock = function () {
+    if (UI._lockState && Number(UI._lockState.lock_reason) === 3) {
+      log.info("只读栈：运动已禁用（写路径未开启），无需复位整臂锁定");
+      return;
+    }
     if (!APP.real || !APP.real.active) {
       log.warn("真机未连接，无法复位整臂锁定");
       return;
