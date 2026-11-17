@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -183,6 +184,7 @@ class MultiBusRunner:
                 idx = {b: 0 for b in plan}
                 sent0 = dict(self.sent)
                 recv0 = dict(self.recv)
+                tx_log = []          # (发送时刻, 电机, 命令)：窗口末尾留 grace，避免把“还在路上”的回包算成丢
                 win_end = w0 + window_s
                 aborted = False
                 while time.perf_counter() < win_end:
@@ -211,14 +213,23 @@ class MultiBusRunner:
                         aborted = True
                         break
                     self._pump()
+                    tx_log.append((time.perf_counter(), slot.motor_id,
+                                   slot.command))
 
+                GRACE_S = 0.02
+                cutoff = time.perf_counter() - GRACE_S
+                sent_ok = {}
+                for t_tx, mid_tx, cmd_tx in tx_log:
+                    if t_tx <= cutoff:
+                        key = (mid_tx, cmd_tx)
+                        sent_ok[key] = sent_ok.get(key, 0) + 1
                 for bus in plan:
                     lost = got = 0
-                    for (mid, cmd), n in self.sent.items():
+                    for (mid, cmd), d_sent in sent_ok.items():
                         if self.assigned.mapping.get(mid) != bus:
                             continue
-                        d_sent = n - sent0.get((mid, cmd), 0)
-                        d_recv = self.recv.get((mid, cmd), 0) - recv0.get((mid, cmd), 0)
+                        d_recv = (self.recv.get((mid, cmd), 0)
+                                  - recv0.get((mid, cmd), 0))
                         got += max(0, d_recv)
                         lost += max(0, d_sent - d_recv)
                     if got + lost > 0:
@@ -230,6 +241,25 @@ class MultiBusRunner:
                         "scale": round(self.aimd[bus].factor, 3),
                         "aborted": aborted,
                     })
+                    # 诊断钩子：ARM_WINDOW_LOG=<path> 时逐窗写每台每命令的发送/回收数。
+                    if os.environ.get("ARM_WINDOW_LOG"):
+                        per = {}
+                        for (mid, cmd), ds in sent_ok.items():
+                            if self.assigned.mapping.get(mid) != bus:
+                                continue
+                            dr = (self.recv.get((mid, cmd), 0)
+                                  - recv0.get((mid, cmd), 0))
+                            if ds or dr:
+                                per[f"{mid}:{cmd:#04x}"] = [ds, dr]
+                        try:
+                            with open(os.environ["ARM_WINDOW_LOG"], "a",
+                                      encoding="utf-8") as fh:
+                                fh.write(json.dumps({
+                                    "t": reports[-1]["t"], "bus": bus,
+                                    "scale": reports[-1]["scale"],
+                                    "per": per}, ensure_ascii=False) + "\n")
+                        except OSError:
+                            pass
         finally:
             el = max(1e-9, time.perf_counter() - t_start)
             if self.imu:
