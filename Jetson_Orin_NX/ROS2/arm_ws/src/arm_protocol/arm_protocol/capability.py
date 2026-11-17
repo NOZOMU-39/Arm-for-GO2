@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
-"""每台电机的「能力档案」——调度器唯一认识的输入。
+"""设备能力档案——调度器唯一认识的输入（协议侧数据）。
+
+放在 arm_protocol 而不是 arm_communication：这里全部是「设备/协议」知识
+（哪些命令、默认帧间隔、回复窗口、注册表→档案的换算），通信框架不拥有它。
+换设备族只换这一层，communication 的调度/总线/热插拔代码不动。
 
 设计纪律（2026-11-14 用户定）：
   - 调度器不认识 0x9A/0x9C/0x92 这些具体命令，只认识 (命令字, 目标频率, 最小间隔)；
-  - 换型号、增删电机只换档案，不改调度代码；
+  - 换型号、增删设备只换档案，不改调度代码；
   - 每台的自身帧间隔下限（X6-40 实测 ≥2 ms，X8-PRO/X2-7 ≥1.5 ms）是硬约束，
     来自 2026-11-14 单台零丢实测，不得凭手册覆盖。
 
@@ -18,7 +22,7 @@ import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-# 三类查询（与 arm_protocol 的命令字一致），仅作为「默认档案」的种子；
+# 三类查询（本设备族的命令字），仅作为「默认档案」的种子；
 # 调度器本身不引用这些常量。
 COMMAND_STATUS = 0x9A   # 电压/温度/抱闸/错误字（慢变量）
 COMMAND_MOTION = 0x9C   # 电流/速度/编码器
@@ -38,12 +42,12 @@ class CommandSpec:
 
     command: int
     target_hz: float
-    min_gap_ms: float = 0.0   # 该命令自身的最小间隔；0 表示只受电机级约束
+    min_gap_ms: float = 0.0   # 该命令自身的最小间隔；0 表示只受设备级约束
 
 
 @dataclass
 class MotorCapability:
-    """一台电机的能力档案。"""
+    """一台设备的能力档案（本项目当前是麦塔电机）。"""
 
     motor_id: int
     name: str
@@ -65,7 +69,7 @@ class MotorCapability:
         return replace(self, commands=list(commands))
 
     def effective_gap_ms(self) -> float:
-        """该台实际可用的帧间隔下限：电机级与命令级取最大。"""
+        """该台实际可用的帧间隔下限：设备级与命令级取最大。"""
         per_cmd = max((c.min_gap_ms for c in self.commands), default=0.0)
         return max(self.min_self_gap_ms, per_cmd)
 
@@ -75,7 +79,7 @@ class MotorCapability:
 
 @dataclass
 class CapabilityBook:
-    """全部电机的能力档案 + 默认速率口径。"""
+    """全部设备的能力档案 + 默认速率口径。"""
 
     motors: list[MotorCapability]
     dynamic_hz: float = DEFAULT_DYNAMIC_HZ
@@ -93,8 +97,8 @@ class CapabilityBook:
 
 
 def default_commands(proto: str, dynamic_hz: float = DEFAULT_DYNAMIC_HZ,
-                    slow_factor: float = DEFAULT_SLOW_FACTOR,
-                    slow_min_hz: float = DEFAULT_SLOW_MIN_HZ) -> list[CommandSpec]:
+                     slow_factor: float = DEFAULT_SLOW_FACTOR,
+                     slow_min_hz: float = DEFAULT_SLOW_MIN_HZ) -> list[CommandSpec]:
     """协议默认命令集：动态量（位置/电流速度）拉满，慢变量按比例降频。"""
     slow_hz = max(slow_min_hz, dynamic_hz * slow_factor)
     # 顺序 = 交错顺序的初值：慢变量先排，动态量均匀铺开

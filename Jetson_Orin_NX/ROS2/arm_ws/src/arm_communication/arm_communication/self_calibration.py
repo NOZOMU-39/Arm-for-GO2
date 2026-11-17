@@ -25,8 +25,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .capability import (COMMAND_MOTION, COMMAND_POSITION, COMMAND_STATUS,
-                         CapabilityBook, from_registry, load_profile, save_profile)
+from arm_protocol.capability import (COMMAND_MOTION, COMMAND_POSITION, COMMAND_STATUS,
+                                     CapabilityBook, from_registry, load_profile,
+                                     save_profile)
+from arm_protocol.motor import build_command, reply_ids
 
 # 只读白名单：任何时刻都不得出现写命令字
 QUERY_COMMANDS = (COMMAND_STATUS, COMMAND_MOTION, COMMAND_POSITION)
@@ -54,9 +56,8 @@ def _sleep_until(t_target: float) -> None:
             return
 
 
-def _reply_ids(motor_id: int) -> tuple[int, int]:
-    """V3 用 0x140+id，V4 用 0x240+id，两种都认。"""
-    return 0x140 + motor_id, 0x240 + motor_id
+def _reply_ids(motor_id: int) -> tuple[int, ...]:
+    return reply_ids(motor_id)
 
 
 class SelfCalibrator:
@@ -73,11 +74,10 @@ class SelfCalibrator:
     # ---- 单档测量 -------------------------------------------------------
     def _trial_gap(self, dev, motor_id: int, gap_ms: float) -> tuple[int, int, float]:
         """按固定间隔连发 query，统计「下一个发送时刻之前收到应答」的比例。"""
-        can_id = 0x140 + motor_id
-        accept = _reply_ids(motor_id)
+        proto = self.book.by_id(motor_id).proto
+        can_id, payload = build_command(motor_id, COMMAND_POSITION, proto)
+        accept = reply_ids(motor_id)
         period = gap_ms / 1000.0
-        cmd = COMMAND_POSITION
-        payload = bytes([cmd, 0, 0, 0, 0, 0, 0, 0])
         sent = got = 0
         rtts: list[float] = []
         # 首帧也要等一个间隔：上一档/上一台刚发过帧，立刻再发会被电机当成「太密」
@@ -109,7 +109,7 @@ class SelfCalibrator:
 
     def _measure_rtt(self, dev, motor_id: int, gap_ms: float) -> dict[int, float]:
         """在安全间隔下逐命令量往返时延（发完静止等，最多 RTT_TIMEOUT_S）。"""
-        can_id = 0x140 + motor_id
+        proto = self.book.by_id(motor_id).proto
         accept = _reply_ids(motor_id)
         out: dict[int, float] = {}
         for cmd in QUERY_COMMANDS:
@@ -117,7 +117,8 @@ class SelfCalibrator:
             samples: list[float] = []
             for _ in range(12):
                 dev.drain()
-                dev.send(can_id, bytes([cmd, 0, 0, 0, 0, 0, 0, 0]))
+                can_id, payload = build_command(motor_id, cmd, proto)
+                dev.send(can_id, payload)
                 t_send = time.perf_counter()
                 while time.perf_counter() - t_send < RTT_TIMEOUT_S:
                     hit = False

@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(WS, "arm_protocol"))
 
 import arm_communication.runner as runner_mod  # noqa: E402
-from arm_communication.capability import from_registry  # noqa: E402
+from arm_protocol.capability import from_registry  # noqa: E402
 from arm_communication.safety import SafetySupervisor  # noqa: E402
 
 

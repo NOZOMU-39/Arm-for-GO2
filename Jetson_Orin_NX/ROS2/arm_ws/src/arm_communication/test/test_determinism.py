@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from arm_communication.capability import from_registry
+from arm_protocol.capability import from_registry
 from arm_communication.scheduler import Scheduler
 from arm_communication.state_cache import StateCache
 

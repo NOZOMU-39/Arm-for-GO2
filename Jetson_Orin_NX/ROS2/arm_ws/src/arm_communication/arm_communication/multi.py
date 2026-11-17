@@ -16,20 +16,18 @@ import os
 import time
 from pathlib import Path
 
-from arm_protocol.parse import parse_reply
+from arm_protocol.capability import CapabilityBook, from_registry, load_profile
+from arm_protocol.motor import MotorDeviceAdapter
 
+from .adapter import DeviceAdapter
 from .blackbox import BlackBox
 from .bus import BusPool
-from .capability import (CapabilityBook, MotorCapability, PROTOCOL_DEFAULT_GAP_MS,
-                         default_commands, from_registry, load_profile)
 from .imu_link import ImuSession
 from .recorder import SessionRecorder
-from .router import Assignment, assign, probe_ex
+from .router import Assignment, assign
 from .runner import _load_registry, _stats
 from .scheduler import AdaptiveScale, Scheduler
 from .state_cache import StateCache
-
-QUERY_PREFIX = 0x140
 
 
 class MultiBusRunner:
@@ -40,8 +38,13 @@ class MultiBusRunner:
                  on_reply=None, drop_motor: int = 0, quiet: bool = False,
                  blackbox: bool = False,
                  blackbox_root: str = "~/arm_sessions/_blackbox",
-                 stop_event=None):
+                 stop_event=None, adapter: DeviceAdapter | None = None):
         self.book = book
+        # 设备协议由应用层注入；默认是麦塔电机适配器。通信层不认识任何命令字。
+        self.adapter: DeviceAdapter = adapter or MotorDeviceAdapter()
+        # 由 node 注入的 registry 条目（gear/dir/E0/E4）；多总线独立跑时为空。
+        # parse_reply 必须拿到它才能把 V3 的原始角换算成输出轴语义角。
+        self._motor_cfg: dict[int, dict] = {}
         self.devices = list(devices) if devices else []
         self.budget = budget
         self.on_reply = on_reply
@@ -73,6 +76,10 @@ class MultiBusRunner:
         self._subbook: dict[str, CapabilityBook] = {}
         self._sched: dict[str, Scheduler] = {}
         self._last_probe = 0.0
+        # 每台最近一次回复的 perf_counter。用于「电机换到另一条已打开的总线」时
+        # 触发重探测：总线集合没变，rescan 看不出来，只能靠回复超时发现。
+        self._last_rx: dict[int, float] = {}
+        self._motor_timeout_s = 2.0
         self._last_bus_stats: dict = {}
         self._cpu_pct: float | None = None
         # 写帧白名单：只认 registry 里已有的 ID。盲发现只入只读轮询，永不进写路径
@@ -93,13 +100,18 @@ class MultiBusRunner:
         self.pool.set_devices(self.devices or None)
         self.pool.open_all()
         known = [m.motor_id for m in self.book.motors]
-        # 盲扫 1–32：不只问 registry 里那几台。只发 0x92（只读），回复做帧形校验；
-        # 新 ID 只进只读轮询，写帧白名单仍是 registry（用户 2026-11-17 定）。
-        scan = sorted(set(known) | set(range(1, 33)))
-        reach, protos = probe_ex(self.pool, scan)
+        # 盲扫范围由适配器给（当前 1–32）。只发适配器的探针命令（只读），
+        # 回复做帧形校验；新 ID 只进只读轮询，写帧白名单仍是 registry。
+        scan = self.adapter.scan_ids(known)
+        reach, protos = self.adapter.probe(self.pool, scan)
         for mid in sorted(m for m in set(reach) - set(known) if reach.get(m)):
             self._add_discovered(mid, protos.get(mid, "V3"))
         self.assigned = assign(self.book, reach, prev=self.assigned.mapping)
+        # 探测刚确认过可达的电机先记一个基准时刻；之后若不再回包，超时才会触发
+        # 重探测。不能用 0 做缺省，否则「刚发现、第一帧还没到」会被误判成静默。
+        now = time.perf_counter()
+        for mid in self.assigned.mapping:
+            self._last_rx.setdefault(mid, now)
         self._rebuild()
         if not self.quiet:
             print(f"[multi] 总线 {self.pool.paths()}；分配 {self.assigned.to_dict()}；"
@@ -111,12 +123,10 @@ class MultiBusRunner:
         """盲扫到的电机：按协议默认档案接入只读轮询（不落盘、不进写白名单）。"""
         if any(m.motor_id == mid for m in self.book.motors):
             return
-        cmds = default_commands(proto, self.book.dynamic_hz,
-                                self.book.slow_factor, self.book.slow_min_hz)
-        self.book.motors.append(MotorCapability(
-            motor_id=mid, name=f"#{mid}", proto=proto, commands=cmds,
-            min_self_gap_ms=PROTOCOL_DEFAULT_GAP_MS.get(proto, 2.0),
-            model="auto"))
+        cap = self.adapter.default_capability(
+            mid, proto, self.book.dynamic_hz,
+            self.book.slow_factor, self.book.slow_min_hz)
+        self.book.motors.append(cap)
         self._proto[mid] = proto
         self.cache.add_motor(mid)
         self.aimd.setdefault(mid, AdaptiveScale(min_factor=0.4))
@@ -144,6 +154,17 @@ class MultiBusRunner:
         for m in self.book.motors:
             self.aimd.setdefault(m.motor_id, AdaptiveScale(min_factor=0.4))
 
+    def _stale_motors(self, now: float | None = None) -> list[int]:
+        """已落位但超过 _motor_timeout_s 没有回复的电机。
+
+        电机从一条已打开的总线换到另一条时，总线集合不变、rescan 无变化；
+        只能靠回复超时发现，然后重探测（_discover 会扫所有总线并重分配）。
+        """
+        now = time.perf_counter() if now is None else now
+        return sorted(
+            mid for mid in self.assigned.mapping
+            if now - self._last_rx.get(mid, 0.0) > self._motor_timeout_s)
+
     # ---- 收发 -----------------------------------------------------------
     def _pump(self) -> int:
         n = 0
@@ -159,12 +180,15 @@ class MultiBusRunner:
                 mid = can_id - 0x240
             if mid is None or mid == self.drop_motor:
                 continue
-            parsed = parse_reply(self._proto.get(mid, "V44"), can_id, data, None)
+            cfg = self._motor_cfg.get(mid)
+            parsed = self.adapter.parse_reply(
+                self._proto.get(mid, "V44"), can_id, data, cfg)
             if not parsed or not self.cache.known(mid):
                 continue
             cmd = int(parsed.get("cmd", 0))
             self.recv[(mid, cmd)] = self.recv.get((mid, cmd), 0) + 1
             self.cache.update(mid, parsed, t_ns, cmd)
+            self._last_rx[mid] = time.perf_counter()
             if self.on_reply is not None:
                 try:
                     self.on_reply(mid, parsed, t_ns)
@@ -175,14 +199,15 @@ class MultiBusRunner:
         return n
 
     def _send(self, bus: str, mid: int, cmd: int) -> None:
-        payload = bytes([cmd, 0, 0, 0, 0, 0, 0, 0])
-        t_ns = self.pool.send(bus, QUERY_PREFIX + mid, payload)
+        can_id, payload = self.adapter.build_command(
+            mid, cmd, self._proto.get(mid, "V44"))
+        t_ns = self.pool.send(bus, can_id, payload)
         self.sent[(mid, cmd)] = self.sent.get((mid, cmd), 0) + 1
         self.tx_ns.setdefault(mid, []).append(t_ns)
         if self.recorder:
-            self.recorder.record(t_ns, QUERY_PREFIX + mid, payload, tx=True)
+            self.recorder.record(t_ns, can_id, payload, tx=True)
         if self.blackbox:
-            self.blackbox.record(t_ns, QUERY_PREFIX + mid, payload, tx=True)
+            self.blackbox.record(t_ns, can_id, payload, tx=True)
 
     @staticmethod
     def _wait_until(t: float) -> None:
@@ -221,13 +246,17 @@ class MultiBusRunner:
         try:
             while time.perf_counter() < t_end and not (
                     self.stop_event is not None and self.stop_event.is_set()):
-                if time.perf_counter() - self._last_probe >= rebalance_s:
+                now = time.perf_counter()
+                if now - self._last_probe >= rebalance_s:
                     opened, removed = self.pool.rescan()
-                    # 总线增减要重探测；**有电机暂时没落位时也要再探测**——
-                    # 否则「总线刚回来、电机还没答话」的那一次探测失败会被永久记住。
-                    if opened or removed or self.assigned.unmapped:
+                    stale = self._stale_motors(now)
+                    # 总线增减要重探测；有电机暂时没落位、或有已落位电机静默
+                    # （可能换到另一条已打开的总线）时也要再探测。
+                    if opened or removed or self.assigned.unmapped or stale:
                         if not self.quiet and (opened or removed):
                             print(f"[multi] 总线变化 +{opened} -{removed}", flush=True)
+                        if not self.quiet and stale:
+                            print(f"[multi] 电机静默 {stale}，重探测总线", flush=True)
                         self._discover()
 
                 win_book = dict(self._subbook)

@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "arm_protocol"))
 
-from arm_communication.capability import (COMMAND_MOTION, COMMAND_POSITION,
+from arm_protocol.capability import (COMMAND_MOTION, COMMAND_POSITION,
                                           COMMAND_STATUS, from_registry)
 from arm_communication.self_calibration import QUERY_COMMANDS, SelfCalibrator
 
@@ -94,7 +94,7 @@ def main() -> int:
 
     # 写盘往返
     import tempfile
-    from arm_communication.capability import save_profile
+    from arm_protocol.capability import save_profile
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "profile.json"
         save_profile(p, book, measured_at="test")

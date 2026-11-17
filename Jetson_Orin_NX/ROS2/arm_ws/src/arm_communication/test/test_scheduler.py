@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from arm_communication.capability import (CapabilityBook, CommandSpec, MotorCapability,
+from arm_protocol.capability import (CapabilityBook, CommandSpec, MotorCapability,
                                           from_registry, load_profile, save_profile)
 from arm_communication.scheduler import AdaptiveScale, Scheduler
 

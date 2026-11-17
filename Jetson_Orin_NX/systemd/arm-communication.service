@@ -2,9 +2,8 @@
 Description=Arm for GO2 arm_communication (自适应读取-计算-控制，总线主)
 Documentation=file:/home/nvidia/ROS2/arm_ws/src/arm_communication/README.md
 After=network.target
-# 与旧栈互斥：两套都会独占 USB-CAN，同时起会互相报错
-Conflicts=arm-motion.service
-# USB-CAN 拔掉后进程会反复重启；不能让 systemd 的 5 次/10s 限流把它锁死在 failed
+# 不写 Conflicts：总线独占由 device.py 的 flock + /proc 扫描在运行期裁决。
+# 旧栈还占着的总线会被跳过，新栈只接管空闲总线；两边都空闲时才能同时跑。
 StartLimitIntervalSec=0
 
 [Service]

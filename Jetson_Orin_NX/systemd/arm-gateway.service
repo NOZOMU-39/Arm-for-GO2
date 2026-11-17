@@ -1,0 +1,20 @@
+[Unit]
+Description=Arm for GO2 TCP gateway (只读：界面可看，不可写)
+Documentation=file:/home/nvidia/ROS2/arm_ws/src/tcp_gateway/README.md
+After=network.target arm-communication.service
+# 通信节点与网关解耦：网关只做 TCP/ROS 桥；第 2 段写控制上线时只换这里的开关。
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=nvidia
+Group=nvidia
+WorkingDirectory=/home/nvidia/ROS2/arm_ws
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source install/setup.bash && exec tcp_gateway --ros-args -p allow_can_send:=false -p allow_joint_cmd:=false'
+Restart=on-failure
+RestartSec=2
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
