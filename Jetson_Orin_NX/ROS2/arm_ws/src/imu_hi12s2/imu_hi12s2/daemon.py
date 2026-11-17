@@ -46,6 +46,10 @@ DEFAULTS = {
     "stall_s": 3.0,          # 超过这么久没有新帧就判掉线并自动重连（1 kHz 下 3 s = 3000 帧）
     "open_timeout_s": 4.0,   # open 在楔死的 CH340 上会永久挂起，超时即放弃并转人工
     "reconnect_backoff_max_s": 30.0,
+    # 2026-11-17：CH340 端点假死时，重开 tty 永远无效（内核无错误、open 成功、就是没数据）。
+    # 连续 N 次「无新帧→重连」后才做一次 USB 端口复位（等价 ch340_recover），把 10 分钟空转压到 ~10 s。
+    "auto_usb_reset": True,
+    "usb_reset_after": 2,
 }
 
 
@@ -129,6 +133,7 @@ class DeviceWorker(object):
         self.last_error = ""
         self.frames = 0
         self.reconnects = 0
+        self.empty_reconnects = 0         # 连续「重连成功但没有帧」的次数；有帧即清零
         self.last_data_ts = time.time()   # 帧数不动就报警（USB 重枚举后 daemon 曾假活 12h）
         self.stalled = False
         self.reconnecting = False
@@ -384,9 +389,42 @@ class Daemon(object):
         w.stalled = True
         w.last_error = reason
         w.reconnecting = True
+        # 「节点在、就是没帧」是端点假死：重开 tty 无效，攒够次数就复位 USB 端口。
+        if "无新帧" in reason or "读失败" in reason:
+            w.empty_reconnects += 1
+            if (self.cfg.get("auto_usb_reset") and
+                    w.empty_reconnects >= int(self.cfg.get("usb_reset_after", 2))):
+                w.empty_reconnects = 0
+                self._reset_usb(w)
         self.log("WARN 设备 %s（%s）%s：开始自动重连（按 UUID 找回）" % (w.dev, w.role, reason))
         threading.Thread(target=self.reconnect_loop, args=(w,), daemon=True,
                          name="reconnect-%s" % os.path.basename(w.dev)).start()
+
+    def _reset_usb(self, w):
+        """对这台 CH340 所在的 USB 端口做一次复位（失败不抛，只记日志）。"""
+        port = getattr(w, "usb_port", "") or usb_port_of(w.dev)
+        if not port:
+            self.log("WARN 复位失败：无法确定 %s 的 USB 端口" % w.dev)
+            return
+        base = "/sys/bus/usb/devices/%s" % port
+        try:
+            bus = int(open(base + "/busnum").read().strip())
+            dev = int(open(base + "/devnum").read().strip())
+        except Exception as exc:                     # noqa: BLE001
+            self.log("WARN 复位失败：读 %s 的 busnum/devnum 出错：%s" % (port, exc))
+            return
+        path = "/dev/bus/usb/%03d/%03d" % (bus, dev)
+        try:
+            import fcntl
+
+            fd = os.open(path, os.O_WRONLY)
+            try:
+                fcntl.ioctl(fd, 0x5514, 0)          # USBDEVFS_RESET
+            finally:
+                os.close(fd)
+            self.log("已复位 USB 端口 %s（%s），等待重新枚举" % (port, path))
+        except Exception as exc:                     # noqa: BLE001
+            self.log("WARN 复位 %s 失败：%s（可人工跑 ch340_recover.py）" % (path, exc))
 
     # ---- 数据面
 
@@ -449,6 +487,7 @@ class Daemon(object):
                     w.frames += len(recs)
                     w.last_data_ts = time.time()
                     w.stalled = False
+                    w.empty_reconnects = 0       # 真的出数了，假死计数清零
                     self.publish(w, recs)
                 for i, (_seq, blob, t_ns) in enumerate(recs):
                     self.ingest(w.role, blob, t_ns)

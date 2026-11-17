@@ -108,6 +108,7 @@ CRC 范围：帧头 2 + len 2 + payload；不含 CRC 自身
 | 配 1000 Hz 只有约 142 Hz | 波特率仍是 115200 | 改 921600；频率不是唯一开关 |
 | 约 937 fps、sys_time 每 ~15 帧缺 1、CRC 0 | termios ECHO 残留或线材接触不良 | 先 at[3]=0，再查线与插头，最后看 governor |
 | 满速收流后 open 永久挂起 | ch341 close 死锁 | hub-first reset 父 HUB；恢复工具零 open；禁芯片 reset |
+| 节点在、open 成功、就是不回帧（内核无错误） | CH340 端点假死；重开 tty 无效 | daemon 连续 2 次「无新帧」后自动复位该 USB 端口（2026-11-17 补丁，`auto_usb_reset`）；无网络现场见 `Jetson_Orin_NX/tools/diag/runbook_imu_offline.md` |
 | ttyUSB 编号/口全变 | 身份不能靠端口 | 按 UUID 花名册派角色；by-id 不可用 |
 | 换 HUB 口后恢复链 reset 错对象 | 拓扑缓存过期 | ch340_recover.py --cache-topology |
 | CRC 偶发错 | 当前工作点 921600/30 min 为 0；旧 460800/90 s 约 0.0081% 仅历史条件 | 当前按 0 记；旧条件不改；坏帧仍丢弃 |

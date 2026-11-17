@@ -17,7 +17,10 @@ import time
 
 from .device import CanDevice
 
-DEVICE_GLOBS = ("/dev/pcanusb*", "/dev/pcan[0-9]*")
+# 2026-11-17：# 只认 chardev 的 usb 名字。`/dev/pcan32`、`/dev/pcan33` 是同一批硬件的
+# 旧别名，打开它们会被驱动判为“重复打开”并在内核里报错，还会扰动同一条总线（实测
+# 让 #3 在 10 分钟里被 AIMD 一路退到 0.2）。别名一律不扫。
+DEVICE_GLOBS = ("/dev/pcanusb*",)
 
 
 def discover_devices() -> list[str]:

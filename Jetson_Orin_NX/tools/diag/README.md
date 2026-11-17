@@ -199,6 +199,10 @@ sudo systemctl start arm-motion
 剩下两项必须用户在场的演练（物理拔 CAN、一键失能 0x80）的完整操作单在
 [runbook_drills.md](runbook_drills.md)：前提检查、命令、期望值、通过判据、失败处置。
 
+**IMU 断线的无网络现场处置**见 [runbook_imu_offline.md](runbook_imu_offline.md)：30 秒判断
+（`imu_ctl status` 看 frames 是否在涨）→ 端口复位 + 重启 daemon → 换口/重启的最后手段，
+以及「不要反复 rescan」等三条禁令。
+
 写帧工具是 [send_one_frame.py](send_one_frame.py)——**只给演练用**，不是控制通路：
 只允许 `0x80/0x81/0x88` 三个命令字、必须 `--yes-write`、只发一帧不重发、发完抓 200 ms 回显。
 
