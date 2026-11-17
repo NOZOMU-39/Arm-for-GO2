@@ -52,7 +52,9 @@ class CommNode(Node):
         self.declare_parameter("tag", "ros")
         self.declare_parameter("keep", False)
         self.declare_parameter("imu", False)
+        self.declare_parameter("allow_write", False)
 
+        self.allow_write = bool(self.get_parameter("allow_write").value)
         self.registry = _load_registry(Path(_expand(self.get_parameter("registry").value)))
         self._motor_cfg = {int(e["id"]): e for e in self.registry}
         book = from_registry(self.registry, load_profile(self.get_parameter("profile").value),
@@ -73,7 +75,8 @@ class CommNode(Node):
                 keep=bool(self.get_parameter("keep").value),
                 imu=bool(self.get_parameter("imu").value),
                 blackbox=bool(self.get_parameter("blackbox").value),
-                on_reply=self._on_reply, stop_event=self.stop_event, quiet=True)
+                on_reply=self._on_reply, stop_event=self.stop_event, quiet=True,
+                allow_write=self.allow_write)
         else:
             self.runner = ReadOnlyRunner(
                 book, _dev, None,
@@ -144,8 +147,8 @@ class CommNode(Node):
         now = time.time()
         msg = ArmStatus()
         msg.header = Header(stamp=self.get_clock().now().to_msg(), frame_id="")
-        msg.mode = MODE_LOCKED
-        msg.lock_reason = LOCK_REASON_OTHER
+        msg.mode = MODE_MANUAL if self.allow_write else MODE_LOCKED
+        msg.lock_reason = 0 if self.allow_write else LOCK_REASON_OTHER
         msg.online_ids = [mid for mid, v in self.views.items()
                           if v.last_recv_ts is not None and (now - v.last_recv_ts) < ONLINE_WINDOW_S]
         msg.tx_frames = sum(self.runner._sent.values())

@@ -5,6 +5,7 @@
     python -m pytest Jetson_Orin_NX/ROS2/arm_ws/src/arm_communication/test/test_multi_router.py -q
 """
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -15,6 +16,7 @@ sys.path.insert(0, str(SRC / "arm_protocol"))
 from arm_protocol.capability import from_registry
 from arm_protocol.motor import probe_ex
 from arm_communication.multi import MultiBusRunner
+from arm_communication.safety import SafetySupervisor
 
 
 class FakePool(object):
@@ -133,4 +135,69 @@ def test_silent_motor_is_detected_for_rediscovery():
     assert runner._stale_motors() == []           # 刚探测到，不应算静默
     runner._last_rx[1] = time.perf_counter() - 10.0
     assert runner._stale_motors() == [1]          # 超过 2 s 无回复 → 触发重探测
+
+
+# ---- 第 2 段写路径（离线接线）：默认只读零写帧、允许写才发、静默闩锁 ----------
+
+def test_write_disabled_sends_no_command_frame():
+    book = _book()
+    runner = MultiBusRunner(book, quiet=True)
+    runner.pool = FakePool(reply_ids=(1,))
+    assert not runner.submit_command(1, bytes([0x9C, 0x05, 0, 0, 0, 0, 0, 0]))
+    runner.run(0.02, window_s=0.2, rebalance_s=5.0)
+    bad = [d for _, _cid, d in runner.pool.tx
+           if d and d[0] in (0x9C, 0x92) and len(d) > 1 and d[1] == 0x05]
+    assert bad == [], "只读模式发出了写帧"
+
+
+def test_write_enabled_sends_queued_command():
+    book = _book()
+    runner = MultiBusRunner(book, allow_write=True, quiet=True)
+    runner.pool = FakePool(reply_ids=(1,))
+    assert runner.submit_command(
+        1, bytes([0x9C, 0x05, 0, 0, 0, 0, 0, 0]), ttl_ms=300)
+    runner.run(0.02, window_s=0.2, rebalance_s=5.0)
+    writes = [d for _, cid, d in runner.pool.tx
+              if cid == 0x141 and d and d[0] == 0x9C and d[1] == 0x05]
+    assert writes, "写帧没有通过指令队列发出"
+    assert runner.port.stats()["sent"] >= 1
+
+
+def test_silence_locks_and_sends_stop_frame():
+    book = _book()
+    safety = SafetySupervisor({1: 2.0}, stale_ms=20.0, lock_ms=60.0,
+                              miss_rounds_to_lock=2)
+    runner = MultiBusRunner(book, allow_write=True, safety=safety, quiet=True)
+    pool = FakePool(reply_ids=(1,))
+    runner.pool = pool
+
+    def _cut():
+        time.sleep(0.15)
+        pool.reply_ids.discard(1)
+
+    threading.Thread(target=_cut, daemon=True).start()
+    runner.run(0.02, window_s=0.1, rebalance_s=5.0)
+    assert safety.latched
+    assert [d for _, _cid, d in pool.tx if d and d[0] == 0x81], "闩锁后没有发 0x81"
+    assert not runner.submit_command(1, bytes([0x9C, 0x01, 0, 0, 0, 0, 0, 0]))
+    assert runner.port.latched
+
+
+def test_safety_reset_clears_latch():
+    book = _book()
+    safety = SafetySupervisor({1: 2.0})
+    runner = MultiBusRunner(book, allow_write=True, safety=safety, quiet=True)
+    safety.request_stop(time.perf_counter_ns(), "test")
+    assert safety.latched
+    assert runner.reset_safety()
+    assert not safety.latched
+
+
+def test_blind_discovered_motor_cannot_be_commanded():
+    book = _book()
+    runner = MultiBusRunner(book, allow_write=True, quiet=True)
+    runner.pool = FakePool(reply_ids=(1, 5), v44_ids=(5,))
+    runner._discover()
+    assert runner.cache.known(5)
+    assert not runner.submit_command(5, bytes([0x9C, 0x01, 0, 0, 0, 0, 0, 0]))
 
