@@ -5,8 +5,8 @@
 
 ## 0. 定位与边界
 
-- 目标：不写死台数、型号、速率，换电机或增删电机只改配置与标定；Jetson 本地数据连续、时间戳准确；算法层可空；安全不因提速退化。
-- 分层：`arm_communication` 只做通信优化（总线池、调度、AIMD、录制、状态缓存）；所有设备协议、能力档案、探针/组帧/解析在 `arm_protocol`（不只麦塔电机，新增设备族加适配器，不改通信层）；`arm_controller` 只做算法 `step(快照,dt)→指令`；`can_bridge` 纯 CAN I/O。
+- 目标：不写死台数/型号/速率，换电机只改配置与标定；算法层可空；安全不因提速退化。
+- 分层：`arm_communication` 只做通信优化（总线池、调度、AIMD、录制、状态缓存）；所有设备协议、能力档案、探针/组帧/解析在 `arm_protocol`（新增设备族加适配器，不改通信层）；`arm_controller` 只做算法 `step(快照,dt)→指令`；`can_bridge` 纯 CAN I/O。
 - 接缝：`adapter.py` 定义 `DeviceAdapter` Protocol（scan_ids/probe/default_capability/build_command/reply_ids/parse_reply）；`arm_protocol.motor.MotorDeviceAdapter` 是电机实现；通信层不得出现命令字。
 - 对外三个窄口：状态快照给算法、指令口收算法/遥控/界面、降频遥测给 tcp_gateway。界面、ToDesk、手柄、IMU、摄像头不进本包线程与锁。
 - 第 2 段写路径已接线（台架过）；生产 allow_write=false；全闭环算法未接。结论表外不算事实，过程进 日志/。
@@ -78,7 +78,7 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 | node.py | ROS 只读节点 | /arm/motor_states 30 Hz；/arm/status 1 Hz |
 | tcp_gateway | 8888 只读网关 | allow_can_send=false |
 
-- 记录：ARMREC01 + u32 版本；每条 u64 t_ns | u32 can_id | u8 dlc | u8 flags | 8s data；flags bit0=发送。
+- 记录：ARMREC01 + u32；每条 u64 t_ns|u32 can_id|u8 dlc|u8 flags|8 B data；bit0=发送。
 - 传输：can_bridge/pcan_chardev.py 是纯库；bridge_node.py 是薄节点；同进程只允许一个设备持有者。
 - 自标定：arm_calibrate --registry ... --profile ...；--dry-run 只读。
 - session 目录：<session>/motors.bin、session.json、report.json、imu/<ts>_imu/；_blackbox 为滚动环。
@@ -105,12 +105,13 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 | 电机换到另一条已打开总线后界面 3/4 | 总线集合不变，rescan 看不到 | 已加 2 s 静默重探测；5–7 s 自恢复 |
 | 拔 USB-CAN 后服务 active 但无数据 | 旧 node 异常后继续 spin | 已改 os._exit(1) |
 | 界面红条「整臂锁定」 | 只读 node 的 mode=6 LOCKED | 预期提示；不要点「复位整臂锁定」 |
-| 0x80 回显确认但电机仍有保持力 | 回显只代表应答 | 台架复现；查协议语义；不拿回显当证据 |
+| 0x80 回显确认但电机仍有保持力 | 回显只代表应答 | 台架复现；查协议语义 |
+| Jetson registry 与仓库 registry 不一致（#2 E4/默认位/restDeg） | 以 Jetson 现档案为准；E4/零点不改 | 动作前核 limMaxDeg 与落位，不拿仓库默认位 |
 
 ## 6. 日志与细节
 
 - 日志索引：日志/索引.md；默认不读详情，先查索引再按节取。
-- 旧文：git show ec53fc9:Jetson_Orin_NX/ROS2/arm_ws/src/arm_communication/AGENTS.md；迁移见 日志/2026-11_迁移.md。
+- 旧文：git show ec53fc9:Jetson_Orin_NX/ROS2/arm_ws/src/arm_communication/AGENTS.md。
 - 10 分钟/2 小时/双总线/拔插：日志/2026-11_验收.md、2026-11_双总线.md。
 - 诊断与靶场：Jetson_Orin_NX/tools/diag/README.md、runbook_field.md。
 - IMU base 937.5 Hz：见 Jetson_Orin_NX/AGENTS.md §4.7 与 §5；本包只引用。
