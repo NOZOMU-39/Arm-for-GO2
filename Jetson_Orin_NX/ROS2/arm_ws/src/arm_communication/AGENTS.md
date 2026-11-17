@@ -1,7 +1,7 @@
 # AGENTS.md — arm_communication（AI 使用说明书）
 
 > 最后更新：2026-11-17；体量：≤12 KB/180 行；人类说明见 README.md；细节见 日志/索引.md
-> 本包是 Jetson 内部「读取—计算—控制」循环的通信层；生产只读（allow_write=false）；第 2 段写路径已接线并台架验证。
+> 通信层；生产只读；第 2 段写路径已接线（台架过）。
 
 ## 0. 定位与边界
 
@@ -9,7 +9,7 @@
 - 分层：`arm_communication` 只做通信优化（总线池、调度、AIMD、录制、状态缓存）；所有设备协议、能力档案、探针/组帧/解析在 `arm_protocol`（不只麦塔电机，新增设备族加适配器，不改通信层）；`arm_controller` 只做算法 `step(快照,dt)→指令`；`can_bridge` 纯 CAN I/O。
 - 接缝：`adapter.py` 定义 `DeviceAdapter` Protocol（scan_ids/probe/default_capability/build_command/reply_ids/parse_reply）；`arm_protocol.motor.MotorDeviceAdapter` 是电机实现；通信层不得出现命令字。
 - 对外三个窄口：状态快照给算法、指令口收算法/遥控/界面、降频遥测给 tcp_gateway。界面、ToDesk、手柄、IMU、摄像头不进本包线程与锁。
-- 第 2 段写路径已接线（node 指令口/网关 joint/台架验证）；生产仍 allow_write=false；全闭环算法未接。结论表外不算事实，过程进 日志/。
+- 第 2 段写路径已接线（台架过）；生产 allow_write=false；全闭环算法未接。结论表外不算事实，过程进 日志/。
 
 ## 1. 结论表
 
@@ -20,14 +20,14 @@
 | 有效 | 不许写死 ID、型号、速率、帧间隔；不许给 #3 开特例；配置不存电机↔总线绑定。 | 用户批准 | 2026-11-14/17 用户原话；router.py | 全部阶段 |
 | 有效 | 一次实验一个 session；原始帧落盘、解析值事后重算；总配额 5 GB，满 90% 覆盖最旧；.keep 永不自动删。 | 用户批准 | 2026-11-14 用户定；recorder.py | recorder 运行 |
 | 作废 | 2026-11-15 单总线：10 min 未过（#3 约 30 Hz、0x9C 丢 21.8%）；2 h #3 丢 23.88%。双总线已取代。 | 未批 | 旧文 §六；日志/2026-11_验收.md | 四台同总线 |
-| 有效 | 第 2 段写路径已接线：node 的 joint/remote 指令口、停止/失能/使能/回位/安全复位，网关 allow_joint_cmd=true，multi 指令队列/安全层；台架验证 HOME #4→#3→#2→#1、#2 +1°、停止保持、失能/使能、100° 越限拦截；生产 allow_write=false。 | 未批 | 34 pytest + 2026-11-17 台架 | 台架已过 |
+| 有效 | 第 2 段写路径已接线：node 指令口、网关 allow_joint_cmd=true、multi 指令队列/安全层；台架过。 | 未批 | 34 pytest + 2026-11-17 台架 | 台架已过 |
 | 有效 | 10 min 双总线（2026-11-17 21:08，重构后、当前栈）：1/2/4→32、3→33；四台 0x92/0x9C **145.5 Hz**、0x9A 36.9、**每命令 0 丢**；CPU 50.3%、pcan 0→0、tx_gap max 83.3 ms。判据：0x9C/0x92 ≥100 Hz 且丢 ≤0.1%、0x9A ≤1%、无 100 ms 静默；「台间 ≤5%」作废。 | 未批 | 会话 `2026-11-17T21-08-40_accept_switch_10min` | 两块 PCAN |
 | 有效 | 残丢根因＝1 Hz 边界 5 连发（w0 在 plan 前；gap<0.5 ms 丢 36/49%）；设备底噪 0.025–0.07%。修复：w0 后置、last_tx 硬卡、过期槽丢弃、`_wait_until` 忙等、逐台 AIMD/EWMA、未回包计数、report 快照。2.0 ms 不是 bug。 | 未批 | P1 复算；27 pytest | 双总线 |
 | 有效 | #1 显示 -125.1° 的根因：`MultiBusRunner._pump` 调 `parse_reply(..., None)` 漏传 registry cfg，V3 原始角未除 gear/dir，`v3_apply_92` 又乘回；已改为传 cfg，显示 2.775°。未改任何位置/角度数据。 | 未批 | 2026-11-17 复现/修复；multi.py | V3 电机 |
 | 有效 | 1234 同总线（2026-11-17）：#1/#2 0 丢但 114.3/104.6 Hz；#3 0x9C 29.48%/0x92 20.33%、AIMD 0.4；#4 0x92 72.6；总线 3.5% 丢；未通过。同一台 #3 独占 33 时 145.5/0 → #3 单元/共享总线，非框架；#3 留 33，无特判。 | 未批 | session `2026-11-17T21-..._accept_124_10min` | 该 #3 单元 |
 | 有效 | 电机跨已打开总线热插拔：总线集合不变时旧 rescan 看不到；已改为已落位电机 2 s 无回包即重探测（5 s 重平衡点），探测确认可达的电机先记基准时刻。27 pytest；用户物理拔插验证通过；软件 unbind 32 验证：1/2/4 离线、#3 继续、bind 后 4/4。 | 未批 | multi.py `_stale_motors`；test_multi_router | 每次改线 |
 | 有效 | 开机 CH340 EIO/挂起：root oneshot `imu-hub-reset.service`（Before=imu-daemon）复位父 HUB 1-3.2；daemon(nvidia) 无权 ioctl reset，只做超时 open+批量重试。19:35 手动复位后 1000.1/999.3 Hz。 | 未批 | journal；systemd/imu-hub-reset.service | 每次开机 |
-| 有效 | 已切换：arm-motion disable；`arm-communication`+`arm-gateway` active；`device:=auto`；gateway `allow_can_send=false`（直接 `exec tcp_gateway`）。界面 4/4；#1 2.775/#3 -169.78/#4 -8.39。 | 未批 | 2026-11-17 21:0x；systemctl | 当前栈 |
+| 有效 | 已切换：arm-motion disable；`arm-communication`+`arm-gateway` active；`device:=auto`；gateway `allow_can_send=false`（直接 `exec tcp_gateway`）。界面 4/4。 | 未批 | 2026-11-17 21:0x；systemctl | 当前栈 |
 | 有效 | can_bridge 已库化；device.py 用 flock + 扫 /proc/*/fd 挡第二主；旧栈/新栈同抢一条总线会一起丢帧。 | 未批 | 2026-11-15 设备独占闸 | chardev |
 | 有效 | node.py 发布 /arm/motor_states（四台×30 Hz）与 /arm/status（1 Hz，mode=6 LOCKED/只读）；复用 arm_controller。 | 未批 | 2026-11-17 切换后 | node 运行 |
 | 有效 | 录制格式 ARMREC01 + 版本；每条 22 B：u64 t_ns、u32 can_id、u8 dlc、u8 flags、8 B data；flags bit0=发送。 | 未批 | recorder.py | 格式版本不变 |
@@ -55,7 +55,7 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 
 - 先跑离线测试，再碰真机；真机前确认机械臂处于安全姿态、有人扶/急停可用。
 - 不要手工起第二份 node/runner；device.py 的独占闸会报错，不要绕过。
-- 只读栈不要发写帧；写路径仅 allow_write 台架用（2026-11-17 已验，生产回 false）。gateway 的 `allow_can_send=false` 会丢弃界面的写指令；joint 通道由 `allow_joint_cmd` 控制。
+- 只读栈不要发写帧；写路径仅 allow_write 台架用（已验）。gateway `allow_can_send=false` 丢弃界面写指令；joint 通道由 `allow_joint_cmd` 控制。
 
 ## 3. 接口与数据
 
@@ -105,6 +105,7 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 | 电机换到另一条已打开总线后界面 3/4 | 总线集合不变，rescan 看不到 | 已加 2 s 静默重探测；5–7 s 自恢复 |
 | 拔 USB-CAN 后服务 active 但无数据 | 旧 node 异常后继续 spin | 已改 os._exit(1) |
 | 界面红条「整臂锁定」 | 只读 node 的 mode=6 LOCKED | 预期提示；不要点「复位整臂锁定」 |
+| 0x80 回显确认但电机仍有保持力 | 回显只代表应答 | 台架复现；查协议语义；不拿回显当证据 |
 
 ## 6. 日志与细节
 
