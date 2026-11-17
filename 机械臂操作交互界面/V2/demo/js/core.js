@@ -1512,17 +1512,10 @@ window.APP = window.APP || {};
         if (st && typeof st.estop === "boolean" && st.estop !== mock.estop) {
           mock.setEstop(st.estop, { fromGamepad: true });
         }
-        /* 刷新/重连时 Jetson 的确认门可能正开着：界面必须知道要拦运动、要提示确认，
-           否则刷新一下就把门「忘掉」，用户以为可以直接动。 */
-        if (st && st.restGate === true && !REAL.restGate) {
-          REAL.restGate = true;
-          bus.emit("rest-gate", { lost: [], all: true, status: REAL.status, source: "ctl" });
-        } else if (st && st.restGate === false && REAL.restGate) {
-          /* 反方向也要同步：Jetson 那边门已经关了（可能在屏幕/手柄上确认过、或服务重启恢复），
-             界面不能继续拿旧的门拦运动。 */
-          REAL.restGate = false;
-          bus.emit("rest-gate-cleared", { text: "", passive: true });
-        }
+        /* 2026-11-17：旧控制器的 gamepad-ctl 里还留着 restGate=true 的陈旧状态，
+           新只读节点不再维护这个门；连上/刷新时若照旧拉它，会无条件弹“掉电确认”。
+           掉电门改为只由界面自己从状态流判断（见 status 处理里的 2.5 s 间隔判据），
+           这里只同步急停，不再用 Jetson 的 restGate 开关界面。 */
       }).catch(function () { /* 服务未开时静默；不要干扰真机遥测 */ });
     },
     gamepadCtl: function (obj) {
@@ -1759,7 +1752,14 @@ window.APP = window.APP || {};
            整臂掉电后约 2 s 控制器才进 mode=6，所以必须在 mode 变 6 之前抓住 online→0 那一刻。
            判据不能再读 status.alarm：控制器只保存「最近一次告警」文案，锁定解除后那段字还挂着
            （实测 mode=1 时 alarm 仍是「全失联 ≥2s → 整臂 LOCKED」），拿它判断会变成
-           「每次连上都弹一次、真掉电反而没有状态变化而不弹」。 */
+           「每次连上都弹一次、真掉电反而没有状态变化而不弹」。
+
+           2026-11-17：节点/网关重启（验收、部署、服务重启）会让状态流中断几秒，
+           恢复后的第一帧 online_ids 还是空的，被误判成整臂掉电。状态间隔超过
+           2.5 s 视为“链路重启”，第一帧只重建基线，不弹掉电门；刷新页面同理。 */
+        var _nowMs = Date.now();
+        var _gap = !REAL.statusSeenMs || (_nowMs - REAL.statusSeenMs > 2500);
+        REAL.statusSeenMs = _nowMs;
         var _on = (obj.online_ids || []).map(Number);
         var _prevOn = REAL.onlineIds || [];
         var _lost = _prevOn.filter(function (id) { return _on.indexOf(id) < 0; });
@@ -1767,7 +1767,7 @@ window.APP = window.APP || {};
         var _justLocked = _mode === 6 && Number(REAL.statusMode) !== 6;
         REAL.onlineIds = _on;
         REAL.statusMode = _mode;
-        if (((_lost.length && _mode !== 6) || _justLocked) && !REAL.restGate) {
+        if (!_gap && (((_lost.length && _mode !== 6) || _justLocked) && !REAL.restGate)) {
           REAL.restGate = true;
           bus.emit("rest-gate", {
             lost: _lost.length ? _lost : _prevOn,

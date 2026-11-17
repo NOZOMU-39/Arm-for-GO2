@@ -349,6 +349,9 @@ class CommNode(Node):
     # ---- 写路径：只有 allow_write 才可能真的发帧 -------------------------
     def _send(self, mid: int, data: bytes, *, priority: int = PRIORITY_ALGORITHM,
               source: str = "", kind: str = "") -> bool:
+        # 失能后 0x81 停止保持会重新上力；除显式失能/使能外一律不发。
+        if data and data[0] == 0x81 and self._armed.get(mid) is False:
+            return False
         if not self.allow_write or self._read_only:
             return False
         return bool(self.runner.submit_command(
@@ -534,7 +537,11 @@ class CommNode(Node):
             self._cancel_stop_repeat(mid)
             self._jog_until.pop(mid, None)
             self._last_motion.pop(mid, None)
+            self._move_wake.pop(mid, None)
+            self._moves.cancel(mid)
             self._armed[mid] = False
+            if hasattr(self.runner, "set_disabled"):
+                self.runner.set_disabled(mid, True)
             with self._disable_lock:
                 old = self._disables.start(mid, seq, time.monotonic())
             if old is not None and old != seq:
@@ -547,6 +554,8 @@ class CommNode(Node):
             # 使能: 0x88 无回显; 若还有未完成的失能确认则取消, 防重发把电机重新失能。
             self._cancel_stop_repeat(mid)
             self._armed[mid] = True
+            if hasattr(self.runner, "set_disabled"):
+                self.runner.set_disabled(mid, False)
             with self._disable_lock:
                 old = self._disables.cancel(mid)
             if old is not None:
@@ -614,6 +623,8 @@ class CommNode(Node):
             if old is not None:
                 self._cmd_result(old, mid, 4, False, "停止保持取消了未完成的失能")
             self._armed[mid] = True
+            if hasattr(self.runner, "set_disabled"):
+                self.runner.set_disabled(mid, False)
         self._send(mid, frame, priority=PRIORITY_SAFETY if kind in (3, 4, 7) else PRIORITY_ALGORITHM,
                    source=source, kind=str(kind))
         self._move_wake.pop(mid, None)   # 新命令撤销旧的唤醒补发
