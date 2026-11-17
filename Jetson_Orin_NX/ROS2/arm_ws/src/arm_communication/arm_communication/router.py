@@ -29,10 +29,15 @@ def _reply_motor(can_id: int) -> int | None:
     return None
 
 
-def probe(pool: BusPool, motor_ids: list[int], per_gap_s: float = 0.0025,
-          settle_s: float = 0.04) -> dict[int, set[str]]:
-    """返回 {motor_id: {bus_path, ...}}；探测本身只发 0x92，不发任何写帧。"""
+def probe_ex(pool: BusPool, motor_ids: list[int], per_gap_s: float = 0.0025,
+             settle_s: float = 0.04) -> tuple[dict[int, set[str]], dict[int, str]]:
+    """返回 ({motor_id: {bus_path, ...}}, {motor_id: proto})。
+
+    探测本身只发 0x92，不发任何写帧。盲扫时 `motor_ids` 可以包含 1–32 里没入册的 ID；
+    回复必须是以 0x92 为首字节、至少 4 字节的帧，才认作「这台在总线上」。
+    """
     reach: dict[int, set[str]] = {m: set() for m in motor_ids}
+    protos: dict[int, str] = {}
     for bus in pool.paths():
         for mid in motor_ids:
             try:
@@ -44,9 +49,20 @@ def probe(pool: BusPool, motor_ids: list[int], per_gap_s: float = 0.0025,
         while time.monotonic() < t_end:
             for bus2, cid, data, _t in pool.collect(timeout=0.005):
                 m = _reply_motor(cid)
-                if m is not None and data and data[0] == PROBE_CMD:
-                    reach.setdefault(m, set()).add(bus2)
-    return reach
+                if m is None or not data or data[0] != PROBE_CMD or len(data) < 4:
+                    continue
+                reach.setdefault(m, set()).add(bus2)
+                if 0x140 <= cid <= 0x15F:
+                    protos[m] = "V3"
+                elif 0x240 <= cid <= 0x25F:
+                    protos[m] = "V44"
+    return reach, protos
+
+
+def probe(pool: BusPool, motor_ids: list[int], per_gap_s: float = 0.0025,
+          settle_s: float = 0.04) -> dict[int, set[str]]:
+    """兼容旧调用：只要 {motor_id: {bus_path, ...}}。"""
+    return probe_ex(pool, motor_ids, per_gap_s, settle_s)[0]
 
 
 @dataclass

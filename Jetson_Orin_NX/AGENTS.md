@@ -1,6 +1,6 @@
 # Jetson_Orin_NX — AI 使用说明书
 
-> 最后更新：2026-11-16；体量：≤12 KB/180 行；详细日志：[日志/索引.md](日志/索引.md)
+> 最后更新：2026-11-17；体量：≤12 KB/180 行；详细日志：[日志/索引.md](日志/索引.md)
 > 本文件只写 AI 使用说明；过程/实测/排障进 日志/；完整规范见 AI间交流/AGENTS.md。
 
 ## 0. 定位与边界
@@ -14,8 +14,8 @@
 
 | 状态 | 结论 | 批准状态 | 证据（类型+句柄） | 有效条件 |
 |---|---|---|---|---|
-| 有效 | 当前开机栈是 `arm-motion.service`（motion，read_only=false、allow_joint_cmd=true）；`arm-telemetry` 已 disable。 | 未批 | 状态快照；AI间交流/情报/01_当前状态.md 2026-11-15 | 服务/启动项变更后重查 systemctl |
-| 有效 | `gamepad`、`input-map-sync`、`imu-daemon`、`imu-ros`、`jetson-performance` 均 active；40W 档。 | 未批 | 同上；systemctl is-active | 重启/改 unit 后重测 |
+| 有效 | 当前开机栈是 `arm-motion.service`（motion，read_only=false、allow_joint_cmd=true）；`arm-telemetry` 已 disable。 | 未批 | 01 2026-11-15 | 服务/启动项变更后重查 systemctl |
+| 有效 | `gamepad`、`input-map-sync`、`imu-daemon`、`imu-ros`、`jetson-performance` 均 active；40W 档；imu-hub-reset enabled。 | 未批 | 同上；systemctl is-active | 重启/改 unit 后重测 |
 | 有效 | 单主纪律：同一条 CAN 总线同一时刻只能有一个轮询/命令主；`arm-motion` 与 `arm-telemetry` 互斥。 | 未批 | 旧 AGENTS 2026-11-14；deploy/README.md | 任何新栈/探针启动前 |
 | 有效 | `arm-stack` 已 disable；当前 chardev 下 can0 不存在，启动它只会永远等。 | 未批 | 旧 AGENTS 2026-11-11；systemctl | 换驱动模式后重评 |
 | 有效 | CAN 当前走 chardev `/dev/pcanusb32`，can0 不存在；netdev/can0 只作历史档案，不用于当前部署。 | 未批 | 旧 AGENTS 2026-11-10；/proc/pcan | 换驱动/重启后 |
@@ -36,6 +36,7 @@
 | 有效 | 上电前必须人工摆到参考位；`restDeg` 是参考位显示角，`turnDeg` 按减速比；`rest_calib.py` dry-run 判 N 后再 apply；改结构/换电机后必须重标。 | 未批 | 旧 AGENTS 2026-09-06；arm_controller/rest.py | 每次上电/结构变更 |
 | 有效 | 0x0F REST_FIX 只读写 registry，不发运动、不碰 ROM；`0x20` 无读命令，发 0 帧等于写关闭；别用清多圈当归位。 | 未批 | 旧 AGENTS 2026-11-12/09-06 | 每次使用前 |
 | 有效 | IMU daemon 独占串口；身份只认 UUID，不认 ttyUSB 编号；CH340 楔死先 `ch340_recover.py` 再重启 daemon，禁止 reset 芯片。 | 未批 | 旧 AGENTS 2026-11-12/14；IMU AGENTS | 每次 IMU 故障 |
+| 有效 | 开机由 root oneshot `imu-hub-reset.service`（Before=imu-daemon）先复位父 HUB 1-3.2；daemon(nvidia) 无权 ioctl reset，只 log WARN。 | 未批 | 2026-11-17 EIO；systemd/imu-hub-reset.service | 每次开机 |
 | 有效 | 服务 active ≠ IMU 有数；判死活只看 `imu_ctl status` 的 frames 是否增长/两路 1000 Hz/crc=0。 | 未批 | 旧 AGENTS 2026-11-14 | 每次查 IMU |
 | 有效 | 手柄接收器在 Jetson，js0 在，gamepad 与 input-map-sync 均 active；连上即锁定，按 Start 双击解锁。 | 未批 | 01 2026-11-15；systemctl | 拔插/重启后重查 |
 | 有效 | 运动栈启动前清 tmux ops 残留测试脚本；停栈前确认高势能轴已回落或有人扶住；`arm-motion` 被 kill 后 5 s 自动拉回，必须 systemctl stop。 | 未批 | 旧 AGENTS 2026-11-14；01 安全边界 | 每次起停 |
@@ -46,7 +47,7 @@
 
 ~~~sh
 ssh -i ~/.ssh/id_ed25519_jetson_go2 nvidia@192.168.31.114
-# 密码 1；实验室 DHCP 或热点 192.168.137.x；连不上先 arm-ip
+# 密码 1；实验室 DHCP 或热点 192.168.137.x
 tmux attach -t ops
 source /opt/ros/humble/setup.bash && source ~/ROS2/arm_ws/install/setup.bash
 systemctl is-active arm-motion arm-telemetry imu-daemon imu-ros gamepad input-map-sync jetson-performance
@@ -76,7 +77,7 @@ imu_ctl status
 4. 同步/构建：`scp -i ~/.ssh/id_ed25519_jetson_go2 -r ROS2/arm_ws/src/<包> nvidia@...:~/ROS2/arm_ws/src/`；`colcon build --packages-select <包>`；`source install/setup.bash`。
 5. 运动/停止：起栈前查 tmux ops 无残留测试脚本；确认高势能轴有人扶/回低势能；`kill arm-motion` 会被 5 s 拉回，必须 `systemctl stop`；失能逐台等回显，急停锁存。
 6. 上电参考位/V4：人先把臂摆到参考位 → `tools/rest_calib.py` dry-run 判 N → `--apply` → 同步三处 registry；改结构/换电机后重标 `restDeg`；不要用 0x20 读/清多圈。
-7. IMU：只通过 `imu_ctl`；服务 active 不等于有数，看 frames 增长/两路 1000 Hz/crc=0；CH340 楔死先 `~/imu_probe/baseline/ch340_recover.py` 再 `systemctl restart imu-daemon`，禁止 reset 芯片/直接 open 串口。
+7. IMU：只通过 `imu_ctl`；服务 active 不等于有数，看 frames 增长/两路 1000 Hz/crc=0；CH340 楔死先 `~/imu_probe/baseline/ch340_recover.py` 再 `systemctl restart imu-daemon`，禁止 reset 芯片/直接 open 串口；开机由 imu-hub-reset（root oneshot）先复位 1-3.2。
 8. 远程：需要 ToDesk 时由 AI 启动，用完退出；ToDesk 进程与界面满速轮询不可长期共存。
 
 ## 5. 坑与验证判据
@@ -93,7 +94,7 @@ imu_ctl status
 | 上电角度跳整圈 | V4 甩动丢圈/restDeg 过期 | 人工摆参考位；rest_calib dry-run→apply；重标 |
 | 设零后角度仍不对/显示偏移 | 圈数/E4/restDeg | 用 0x0F REST_FIX/rest_calib；不要用 0x20 清多圈 |
 | IMU 两路帧冻结 | 服务 active 但 frames 不涨 | `imu_ctl status`；CH340 recover；restart daemon |
-| IMU base 长跑后约 937.5 Hz | 重启 daemon 恢复 1000；60 min 监视未复现 | 不判硬件坏；记录 uptime/速率；按 imu_ctl 恢复 |
+| IMU base 长跑后约 937.5 Hz | 重启 daemon 恢复 1000 | 记录 uptime/速率；按 imu_ctl 恢复 |
 | 直接 `stty/cat /dev/ttyUSB*` | 抢 daemon 串口/死锁 | 禁止；只用 imu_ctl |
 | ToDesk + 界面 | 内核 hang/oops | 不共存；ToDesk 用完退出 |
 | `tmux send-keys` 丢空格 | 远端 source 命令被拆 | `-l` + 整串单引号 + 单独 Enter |
@@ -104,7 +105,7 @@ imu_ctl status
 ## 6. 日志与细节
 
 - 当前运行证据/迁移：[日志索引](日志/索引.md)；默认不读，先索引，再按关键词 rg；只读命中节 ±20 行/≤4 KB。
-- 本次覆写前旧文：`git show 757c8d7:Jetson_Orin_NX/AGENTS.md`；旧文 70 KB 全文仅归档，不复制。
+- 旧文：`git show 757c8d7:Jetson_Orin_NX/AGENTS.md`。
 - 查日志入口：`python AI间交流/log_query.py --module Jetson_Orin_NX --keyword CAN`。
 - 现场状态：AI间交流/情报/01_当前状态.md（角度/服务/待办以它和 systemctl 为准）。
 

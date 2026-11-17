@@ -76,6 +76,7 @@ class BusPool:
                 d = CanDevice(p)
                 d.open()
                 self._devs[p] = d
+                self._down.pop(p, None)   # 重新打开成功后清掉旧的失败记录
                 opened.append(p)
             except Exception as exc:
                 self._down[p] = f"{type(exc).__name__}: {exc}"

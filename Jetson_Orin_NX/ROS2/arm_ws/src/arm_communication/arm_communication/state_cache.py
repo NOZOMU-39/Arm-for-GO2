@@ -89,6 +89,13 @@ class StateCache:
     def known(self, motor_id: int) -> bool:
         return motor_id in self._values
 
+    def add_motor(self, motor_id: int, offline_after_s: float = 2.0) -> None:
+        """盲发现的新电机：补一个空槽，之后 update() 才会收它的回包。"""
+        if motor_id in self._values:
+            return
+        self._values[motor_id] = {}
+        self._last_rx[motor_id] = 0
+
     # ---- 读 -------------------------------------------------------------
     def snapshot(self, at_ns: int | None = None) -> Snapshot:
         at_ns = now_ns() if at_ns is None else at_ns

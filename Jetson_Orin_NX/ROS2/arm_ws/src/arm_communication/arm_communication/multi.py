@@ -20,10 +20,11 @@ from arm_protocol.parse import parse_reply
 
 from .blackbox import BlackBox
 from .bus import BusPool
-from .capability import CapabilityBook, from_registry, load_profile
+from .capability import (CapabilityBook, MotorCapability, PROTOCOL_DEFAULT_GAP_MS,
+                         default_commands, from_registry, load_profile)
 from .imu_link import ImuSession
 from .recorder import SessionRecorder
-from .router import Assignment, assign, probe
+from .router import Assignment, assign, probe_ex
 from .runner import _load_registry, _stats
 from .scheduler import AdaptiveScale, Scheduler
 from .state_cache import StateCache
@@ -63,13 +64,20 @@ class MultiBusRunner:
 
         self.assigned = Assignment()
         self.pool = BusPool(self.devices or None)
-        self.aimd: dict[str, AdaptiveScale] = {}
+        # 逐台 AIMD（用户 2026-11-17 定）：退让只降某一台，不再让整条总线陪跑。
+        self.aimd: dict[int, AdaptiveScale] = {}
         self.sent: dict[tuple[int, int], int] = {}
         self.recv: dict[tuple[int, int], int] = {}
         self.tx_ns: dict[int, list[int]] = {}
+        self._last_tx: dict[int, float] = {}   # 每台最近一次「实际发出」的 perf_counter
         self._subbook: dict[str, CapabilityBook] = {}
         self._sched: dict[str, Scheduler] = {}
         self._last_probe = 0.0
+        self._last_bus_stats: dict = {}
+        self._cpu_pct: float | None = None
+        # 写帧白名单：只认 registry 里已有的 ID。盲发现只入只读轮询，永不进写路径
+        # （第 2 段接写帧时，必须用这个集合做最后一道闸）。
+        self.write_allowed = {m.motor_id for m in book.motors}
 
     # ---- 与单总线 runner 兼容的计数视图（node.py 用 _sent/_recv）---------
     @property
@@ -84,8 +92,13 @@ class MultiBusRunner:
     def _discover(self) -> Assignment:
         self.pool.set_devices(self.devices or None)
         self.pool.open_all()
-        ids = [m.motor_id for m in self.book.motors]
-        reach = probe(self.pool, ids)
+        known = [m.motor_id for m in self.book.motors]
+        # 盲扫 1–32：不只问 registry 里那几台。只发 0x92（只读），回复做帧形校验；
+        # 新 ID 只进只读轮询，写帧白名单仍是 registry（用户 2026-11-17 定）。
+        scan = sorted(set(known) | set(range(1, 33)))
+        reach, protos = probe_ex(self.pool, scan)
+        for mid in sorted(m for m in set(reach) - set(known) if reach.get(m)):
+            self._add_discovered(mid, protos.get(mid, "V3"))
         self.assigned = assign(self.book, reach, prev=self.assigned.mapping)
         self._rebuild()
         if not self.quiet:
@@ -93,6 +106,23 @@ class MultiBusRunner:
                   f"未落位 {self.assigned.unmapped}", flush=True)
         self._last_probe = time.perf_counter()
         return self.assigned
+
+    def _add_discovered(self, mid: int, proto: str) -> None:
+        """盲扫到的电机：按协议默认档案接入只读轮询（不落盘、不进写白名单）。"""
+        if any(m.motor_id == mid for m in self.book.motors):
+            return
+        cmds = default_commands(proto, self.book.dynamic_hz,
+                                self.book.slow_factor, self.book.slow_min_hz)
+        self.book.motors.append(MotorCapability(
+            motor_id=mid, name=f"#{mid}", proto=proto, commands=cmds,
+            min_self_gap_ms=PROTOCOL_DEFAULT_GAP_MS.get(proto, 2.0),
+            model="auto"))
+        self._proto[mid] = proto
+        self.cache.add_motor(mid)
+        self.aimd.setdefault(mid, AdaptiveScale(min_factor=0.4))
+        if not self.quiet:
+            print(f"[multi] 盲发现电机 #{mid}（{proto}），按默认档案接入只读轮询",
+                  flush=True)
 
     def _rebuild(self) -> None:
         from dataclasses import replace
@@ -111,7 +141,8 @@ class MultiBusRunner:
         for b in self._subbook:
             self._sched.setdefault(b, Scheduler(window_s=1.0,
                                                 max_bus_frames_per_s=self.budget))
-            self.aimd.setdefault(b, AdaptiveScale())
+        for m in self.book.motors:
+            self.aimd.setdefault(m.motor_id, AdaptiveScale(min_factor=0.4))
 
     # ---- 收发 -----------------------------------------------------------
     def _pump(self) -> int:
@@ -153,6 +184,22 @@ class MultiBusRunner:
         if self.blackbox:
             self.blackbox.record(t_ns, QUERY_PREFIX + mid, payload, tx=True)
 
+    @staticmethod
+    def _wait_until(t: float) -> None:
+        """等到 perf_counter 的 t；最后 ~0.5 ms 忙等。
+
+        1 s 窗口里有 1000+ 帧，全局间隔只有 0.2 ms；若每帧都 time.sleep(0.2 ms)，
+        内核睡眠粒度（~0.5 ms）会把有效帧率压到 120 Hz 以下。忙等只发生在最后 0.5 ms，
+        整机 4 核、实测内核进程 CPU 仍 <70%。
+        """
+        while True:
+            now = time.perf_counter()
+            d = t - now
+            if d <= 0:
+                return
+            if d > 0.0008:
+                time.sleep(d - 0.0005)
+
     # ---- 主循环 ---------------------------------------------------------
     def run(self, minutes: float, window_s: float = 1.0,
             rebalance_s: float = 5.0) -> dict:
@@ -164,6 +211,11 @@ class MultiBusRunner:
                 self.imu.start(str(self.recorder.dir), tag="imu")
         self._discover()
         t_start = time.perf_counter()
+        try:
+            import resource
+            _ru0 = resource.getrusage(resource.RUSAGE_SELF)
+        except Exception:                       # Windows 单测环境没有可用的 resource
+            _ru0 = None
         t_end = t_start + minutes * 60.0
         reports = []
         try:
@@ -178,13 +230,19 @@ class MultiBusRunner:
                             print(f"[multi] 总线变化 +{opened} -{removed}", flush=True)
                         self._discover()
 
+                win_book = dict(self._subbook)
+                plan = {b: self._sched[b].plan(
+                            book, scale=1.0,
+                            motor_scale={m.motor_id: self.aimd[m.motor_id].factor
+                                         for m in book.motors})
+                        for b, book in win_book.items()}
+                # 计划算完再取窗口起点：plan() 要 5–10 ms，先取 w0 会让前几个槽
+                # “出生即过期”，被连续补发成 1 Hz 一次的突发（2026-11-17 P1 实测
+                # 每台约 600 段 5 连发，X6-40 在这些帧上丢 36–49%）。
                 w0 = time.perf_counter()
-                plan = {b: self._sched[b].plan(book, scale=self.aimd[b].factor)
-                        for b, book in self._subbook.items()}
                 idx = {b: 0 for b in plan}
                 sent0 = dict(self.sent)
                 recv0 = dict(self.recv)
-                tx_log = []          # (发送时刻, 电机, 命令)：窗口末尾留 grace，避免把“还在路上”的回包算成丢
                 win_end = w0 + window_s
                 aborted = False
                 while time.perf_counter() < win_end:
@@ -199,69 +257,94 @@ class MultiBusRunner:
                     at, bus = best
                     now = time.perf_counter()
                     if now < at:
-                        self._pump()
-                        time.sleep(min(at - now, 0.0004))
-                        continue
+                        self._wait_until(at)
+                        now = time.perf_counter()
                     slot = plan[bus].slots[idx[bus]]
+                    mid = slot.motor_id
+                    # 用本窗口 subbook 的档案（独占总线时 reply_window 已被 _rebuild 置 0），
+                    # 不能用原始 book：否则 #3 独占总线也会被 3.5 ms 窗口卡在 ~285 帧/s。
+                    motor = win_book[bus].by_id(mid)
+                    # 实际同台间隔硬约束：计划槽晚到时宁可等，也不把同一台的帧连发出去。
+                    gap_s = max(motor.min_self_gap_ms,
+                                motor.reply_window_ms) / 1000.0
+                    earliest = self._last_tx.get(mid, -1e9) + gap_s
+                    if now < earliest:
+                        if earliest >= win_end:
+                            idx[bus] += 1       # 这一槽已来不及；丢掉，不补发
+                            continue
+                        self._wait_until(earliest)
+                        now = time.perf_counter()
                     idx[bus] += 1
                     try:
-                        self._send(bus, slot.motor_id, slot.command)
+                        self._send(bus, mid, slot.command)
                     except Exception as exc:
                         if not self.quiet:
                             print(f"[multi] {bus} 发送失败，重新发现：{exc}", flush=True)
                         self._discover()
                         aborted = True
                         break
+                    self._last_tx[mid] = time.perf_counter()
                     self._pump()
-                    tx_log.append((time.perf_counter(), slot.motor_id,
-                                   slot.command))
 
+                # 窗口末尾留 20 ms 让在途回包落地，再用「未回包数」的增量判丢：
+                # 不再用 sent_ok/recv 差值——那会把上一窗的迟到回包算成本窗丢包，
+                # 出现负丢包（2026-11-17 P1 实锤）。
                 GRACE_S = 0.02
-                cutoff = time.perf_counter() - GRACE_S
-                sent_ok = {}
-                for t_tx, mid_tx, cmd_tx in tx_log:
-                    if t_tx <= cutoff:
-                        key = (mid_tx, cmd_tx)
-                        sent_ok[key] = sent_ok.get(key, 0) + 1
-                for bus in plan:
-                    lost = got = 0
-                    for (mid, cmd), d_sent in sent_ok.items():
-                        if self.assigned.mapping.get(mid) != bus:
+                t_grace = time.perf_counter() + GRACE_S
+                while time.perf_counter() < t_grace:
+                    self._pump()
+                    time.sleep(0.0005)
+                for bus, subbook in win_book.items():
+                    for motor in subbook.motors:
+                        mid = motor.motor_id
+                        cmds = [c.command for c in motor.commands]
+                        sent_now = sum(self.sent.get((mid, c), 0) for c in cmds)
+                        recv_now = sum(self.recv.get((mid, c), 0) for c in cmds)
+                        sent_prev = sum(sent0.get((mid, c), 0) for c in cmds)
+                        recv_prev = sum(recv0.get((mid, c), 0) for c in cmds)
+                        d_sent = sent_now - sent_prev
+                        lost = max(0, (sent_now - recv_now) - (sent_prev - recv_prev))
+                        if d_sent > 0:
+                            self.aimd[mid].on_window(lost, d_sent)
+                        if not (d_sent or lost or aborted):
                             continue
-                        d_recv = (self.recv.get((mid, cmd), 0)
-                                  - recv0.get((mid, cmd), 0))
-                        got += max(0, d_recv)
-                        lost += max(0, d_sent - d_recv)
-                    if got + lost > 0:
-                        self.aimd[bus].on_window(lost, got + lost)
-                    reports.append({
-                        "t": round(time.perf_counter() - t_start, 1), "bus": bus,
-                        "plan_hz": round(plan[bus].bus_frames_per_s, 1),
-                        "sent": got + lost, "lost": lost,
-                        "scale": round(self.aimd[bus].factor, 3),
-                        "aborted": aborted,
-                    })
-                    # 诊断钩子：ARM_WINDOW_LOG=<path> 时逐窗写每台每命令的发送/回收数。
-                    if os.environ.get("ARM_WINDOW_LOG"):
-                        per = {}
-                        for (mid, cmd), ds in sent_ok.items():
-                            if self.assigned.mapping.get(mid) != bus:
-                                continue
-                            dr = (self.recv.get((mid, cmd), 0)
-                                  - recv0.get((mid, cmd), 0))
-                            if ds or dr:
-                                per[f"{mid}:{cmd:#04x}"] = [ds, dr]
-                        try:
-                            with open(os.environ["ARM_WINDOW_LOG"], "a",
-                                      encoding="utf-8") as fh:
-                                fh.write(json.dumps({
-                                    "t": reports[-1]["t"], "bus": bus,
-                                    "scale": reports[-1]["scale"],
-                                    "per": per}, ensure_ascii=False) + "\n")
-                        except OSError:
-                            pass
+                        reports.append({
+                            "t": round(time.perf_counter() - t_start, 1),
+                            "bus": bus, "motor": mid,
+                            "plan_hz": round(plan[bus].per_motor_hz.get(mid, 0.0), 1),
+                            "sent": d_sent, "lost": lost,
+                            "scale": round(self.aimd[mid].factor, 3),
+                            "aborted": aborted,
+                        })
+                        # 诊断钩子：ARM_WINDOW_LOG=<path> 时逐窗写每台每命令的发送/回收数。
+                        if os.environ.get("ARM_WINDOW_LOG"):
+                            per = {}
+                            for c in cmds:
+                                ds = self.sent.get((mid, c), 0) - sent0.get((mid, c), 0)
+                                dr = self.recv.get((mid, c), 0) - recv0.get((mid, c), 0)
+                                if ds or dr:
+                                    per[f"{mid}:{c:#04x}"] = [ds, dr]
+                            try:
+                                with open(os.environ["ARM_WINDOW_LOG"], "a",
+                                          encoding="utf-8") as fh:
+                                    fh.write(json.dumps({
+                                        "t": reports[-1]["t"], "bus": bus,
+                                        "motor": mid,
+                                        "scale": reports[-1]["scale"],
+                                        "per": per}, ensure_ascii=False) + "\n")
+                            except OSError:
+                                pass
         finally:
             el = max(1e-9, time.perf_counter() - t_start)
+            if _ru0 is not None:
+                try:
+                    import resource
+                    _ru1 = resource.getrusage(resource.RUSAGE_SELF)
+                    cpu_s = ((_ru1.ru_utime - _ru0.ru_utime)
+                             + (_ru1.ru_stime - _ru0.ru_stime))
+                    self._cpu_pct = round(100.0 * cpu_s / el, 1)
+                except Exception:
+                    self._cpu_pct = None
             if self.imu:
                 try:
                     self.imu.stop()
@@ -271,6 +354,8 @@ class MultiBusRunner:
                 self.recorder.stop()
             if self.blackbox:
                 self.blackbox.stop()
+            # stats() 依赖打开的 fd；必须在 close() 之前快照，否则 report 里的 buses 永远是空。
+            self._last_bus_stats = self.pool.stats()
             self.pool.close()
         return self._summary(reports, el)
 
@@ -290,14 +375,16 @@ class MultiBusRunner:
             gaps = [(b - a) / 1e6 for a, b in zip(ts, ts[1:])]
             per[mid] = {"bus": self.assigned.mapping.get(mid), "name": m.name,
                         "model": m.model, "proto": m.proto,
+                        "aimd_scale": round(self.aimd[mid].factor, 3),
                         "commands": cmds, "tx_gap_ms": _stats(gaps)}
         return {
             "mode": "multi-bus-readonly",
             "elapsed_s": round(elapsed, 1),
-            "buses": self.pool.stats(),
+            "cpu_pct": self._cpu_pct,
+            "buses": self._last_bus_stats,
             "assignment": self.assigned.to_dict(),
             "per_motor": per,
-            "windows": reports[-4:],
+            "windows": reports[-8:],
         }
 
 
@@ -326,9 +413,12 @@ def main(argv=None) -> int:
                             session_root=args.session_root, tag=args.tag, imu=args.imu)
     summary = runner.run(args.minutes, args.window)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
+    text = json.dumps(summary, ensure_ascii=False, indent=2) + "\n"
+    if runner.recorder is not None and runner.recorder.dir is not None:
+        (Path(runner.recorder.dir) / "report.json").write_text(text, encoding="utf-8")
     out = Path(args.session_root).expanduser() / "last_report.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    out.write_text(text, encoding="utf-8")
     return 0
 
 
