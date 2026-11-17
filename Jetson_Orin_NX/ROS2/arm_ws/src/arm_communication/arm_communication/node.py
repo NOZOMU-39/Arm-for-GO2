@@ -37,6 +37,9 @@ from arm_controller.remote_gate import MOTION_KINDS, SAFETY_KINDS, RemoteMotionQ
 from arm_controller.state import MotorView, update_from_parse
 from arm_controller.stop_guard import StopRepeater
 from arm_controller.supervisor import MODE_LOCKED, MODE_MANUAL, ArmSupervisor
+from arm_controller.algorithm import (
+    KIND_HOLD, KIND_POSITION, KIND_SPEED, KIND_STOP, KIND_TORQUE, Command, Passthrough,
+)
 from arm_controller.track import V3Tracks
 from arm_interfaces.msg import ArmStatus, JointCmd, MotorState
 from arm_interfaces.srv import SafetyReset
@@ -69,6 +72,8 @@ class CommNode(Node):
         self.declare_parameter("keep", False)
         self.declare_parameter("imu", False)
         self.declare_parameter("allow_write", False)
+        self.declare_parameter("algorithm", "passthrough")
+        self.declare_parameter("algorithm_hz", 10.0)
         self.declare_parameter("remote_topic", "/arm/remote_cmd")
         self.declare_parameter("remote_rate_hz", 20.0)
         self.declare_parameter("remote_max_age_ms", 250.0)
@@ -125,6 +130,10 @@ class CommNode(Node):
         self._last_motion: dict[int, float] = {}
         self._jog_until: dict[int, tuple[float, int]] = {}
         self._last_alarm = ""
+        # 第 3 段「算」：默认 Passthrough（无输入就返回空，不猜不补）；接口契约见 arm_controller/algorithm.py
+        self.algorithm = Passthrough()
+        self._algorithm_hz = max(1.0, min(50.0, float(self.get_parameter("algorithm_hz").value)))
+        self._last_algo_t = time.monotonic()
         self._remote_queue = RemoteMotionQueue(max_age_s=self._remote_max_age)
         self._remote_lock = threading.Lock()
 
@@ -142,6 +151,7 @@ class CommNode(Node):
         self.create_timer(0.02, self._tick_stops, callback_group=self._cmd_group)
         self.create_timer(0.1, self._tick_moves, callback_group=self._cmd_group)
         self.create_timer(1.0 / self._remote_hz, self._tick_remote, callback_group=self._cmd_group)
+        self.create_timer(1.0 / self._algorithm_hz, self._tick_algorithm, callback_group=self._cmd_group)
 
         self.state_timer = self.create_timer(
             1.0 / float(self.get_parameter("state_hz").value), self._publish_states)
@@ -199,6 +209,91 @@ class CommNode(Node):
             else:
                 self._last_alarm = f"#{m['name']} 反馈{first}越限(无近期运动命令, 未发 0x81)"
             self.get_logger().warn(self._last_alarm)
+
+    # ---- 第 3 段「算」：step(snapshot, dt) → 意图，执行侧仍由限幅/使能/0x81 把关 ----
+    def _tick_algorithm(self) -> None:
+        if self.stop_event.is_set() or not rclpy.ok():
+            return
+        now = time.monotonic()
+        dt_s = now - self._last_algo_t
+        self._last_algo_t = now
+        snap = {}
+        for mid, view in self.views.items():
+            if view.last_angle is None:
+                continue
+            snap[int(mid)] = {
+                "deg": float(view.last_angle),
+                "vel_dps": float(view.last_spd) if view.last_spd is not None else 0.0,
+                "current_a": float(view.last_iq) if view.last_iq is not None else 0.0,
+                "t_ns": int(view.last_recv_ts * 1e9) if view.last_recv_ts else 0,
+                "angle_src": int(view.angle_src),
+            }
+        try:
+            cmds = self.algorithm.step(snap, dt_s)
+        except Exception as exc:  # noqa: BLE001  算法异常不能拖垮总线
+            self.get_logger().error(f"算法 step 异常：{type(exc).__name__}: {exc}")
+            return
+        if not self.allow_write or self._read_only:
+            return   # 「算」照跑，但只读栈绝不把意图变成写帧
+        for cmd in cmds or []:
+            self._exec_algorithm_command(cmd)
+
+    def _exec_algorithm_command(self, cmd: Command) -> None:
+        mid = int(cmd.motor_id)
+        m = self._motor(mid)
+        if m is None:
+            return
+        kind = cmd.kind
+        if kind == KIND_HOLD:
+            return
+        if kind == KIND_STOP:
+            self._send_stop_and_repeat(mid)
+            return
+        if kind == KIND_POSITION:
+            v = self.views.get(mid)
+            cur_angle = float(v.last_angle) if (v is not None and v.last_angle is not None) else None
+            cur_spd = float(v.last_spd) if (v is not None and v.last_spd is not None) else None
+            v3_ready = self.tracks.of(mid).lastEnc is not None if m["proto"] == "V3" else True
+            ok, why, frame = plan_command(
+                m, v.alarm if v else None, 1, float(cmd.value), 0.0,
+                cur_angle, cur_spd, v3_ready)
+            if not ok:
+                self._last_alarm = f"算法拦截 #{m['name']}: {why}"
+                self.get_logger().warn(self._last_alarm)
+                return
+            self._send(mid, frame, priority=PRIORITY_ALGORITHM, source="algorithm", kind="position")
+            tgt = float(cmd.value)
+            if cur_angle is not None and math.isfinite(tgt) and math.isfinite(cur_angle):
+                self._moves.arm(mid, tgt, cur_angle, time.monotonic(), frame, -1)
+            self._last_motion[mid] = time.monotonic()
+            return
+        if kind == KIND_SPEED:
+            v = self.views.get(mid)
+            cur_angle = float(v.last_angle) if (v is not None and v.last_angle is not None) else None
+            if cur_angle is None or not math.isfinite(cur_angle):
+                return
+            lim = m.get("limMaxSpd")
+            lim = float(lim) if isinstance(lim, (int, float)) and math.isfinite(float(lim)) and lim > 0 else 50.0
+            spd = max(-lim, min(lim, float(cmd.value)))
+            if abs(spd) < 1e-6:
+                return
+            lo, hi = m.get("limMinDeg"), m.get("limMaxDeg")
+            if spd > 0 and isinstance(hi, (int, float)) and math.isfinite(float(hi)) and cur_angle >= float(hi) - 1.0:
+                return
+            if spd < 0 and isinstance(lo, (int, float)) and math.isfinite(float(lo)) and cur_angle <= float(lo) + 1.0:
+                return
+            rot = arm_angles.out2rot(spd, m)
+            frame = (arm_build.BUILD_V3["SPEED"](rot) if m["proto"] == "V3"
+                     else arm_build.BUILD_V44["SPEED"](50, rot))
+            self._cancel_stop_repeat(mid)
+            self._send(mid, frame, priority=PRIORITY_ALGORITHM, source="algorithm", kind="jog")
+            self._last_motion[mid] = time.monotonic()
+            self._jog_until[mid] = (time.monotonic() + 0.35, -1)
+            return
+        if kind == KIND_TORQUE:
+            self.get_logger().warn(f"算法 torque #{m['name']} 未接执行侧，已忽略")
+            return
+        self.get_logger().warn(f"算法未知指令 {kind!r}，已忽略")
 
     # ---- 发布 -----------------------------------------------------------
     def _publish_states(self) -> None:
