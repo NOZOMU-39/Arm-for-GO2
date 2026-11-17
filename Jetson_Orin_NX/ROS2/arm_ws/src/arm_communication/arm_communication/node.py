@@ -39,7 +39,7 @@ class CommNode(Node):
         super().__init__("arm_communication")
         self.declare_parameter("registry", "~/ROS2/arm_ws/config/registry.json")
         self.declare_parameter("profile", "~/ROS2/arm_ws/config/profile.json")
-        self.declare_parameter("device", "/dev/pcanusb32")
+        self.declare_parameter("device", "auto")
         self.declare_parameter("dynamic_hz", 150.0)
         self.declare_parameter("state_hz", 30.0)
         self.declare_parameter("status_hz", 1.0)
@@ -59,15 +59,29 @@ class CommNode(Node):
         self.views = {m.motor_id: MotorView(m.motor_id) for m in book.motors}
         self.tracks = V3Tracks()
         self.stop_event = threading.Event()
-        self.runner = ReadOnlyRunner(
-            book, self.get_parameter("device").value, None,
-            record=bool(self.get_parameter("record").value),
-            session_root=_expand(self.get_parameter("session_root").value),
-            tag=str(self.get_parameter("tag").value),
-            keep=bool(self.get_parameter("keep").value),
-            imu=bool(self.get_parameter("imu").value),
-            blackbox=bool(self.get_parameter("blackbox").value),
-            on_reply=self._on_reply, stop_event=self.stop_event, quiet=True)
+        _dev = str(self.get_parameter("device").value)
+        _auto = _dev.strip().lower() in ("auto", "")
+        if _auto:
+            from .multi import MultiBusRunner
+            self.runner = MultiBusRunner(
+                book, None, None,
+                record=bool(self.get_parameter("record").value),
+                session_root=_expand(self.get_parameter("session_root").value),
+                tag=str(self.get_parameter("tag").value),
+                keep=bool(self.get_parameter("keep").value),
+                imu=bool(self.get_parameter("imu").value),
+                blackbox=bool(self.get_parameter("blackbox").value),
+                on_reply=self._on_reply, stop_event=self.stop_event, quiet=True)
+        else:
+            self.runner = ReadOnlyRunner(
+                book, _dev, None,
+                record=bool(self.get_parameter("record").value),
+                session_root=_expand(self.get_parameter("session_root").value),
+                tag=str(self.get_parameter("tag").value),
+                keep=bool(self.get_parameter("keep").value),
+                imu=bool(self.get_parameter("imu").value),
+                blackbox=bool(self.get_parameter("blackbox").value),
+                on_reply=self._on_reply, stop_event=self.stop_event, quiet=True)
         self.runner._motor_cfg = self._motor_cfg
 
         self.pub_state = self.create_publisher(MotorState, "/arm/motor_states", 20)
