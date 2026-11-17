@@ -23,7 +23,8 @@
 | 有效 | 2 小时长稳（2026-11-15 17:44–19:44）除 #3 外无劣化；#1/#2/#4 丢包 0.00/0.13/0.00%，#3 为 23.88%。 | 未批 | soak_2h_c；旧文 §六 | 该次会话 |
 | 有效 | 四项安全演练已做：杀进程、软件注入掉线、物理拔 USB-CAN 11 s、#4 一键失能 0x80；0x81 从启动到四台发出 0.293 s，0x80 回显 1.312 ms。 | 未批 | 2026-11-15 演练记录；旧文 §六 | 对应对象/条件 |
 | 待定 | 第 2 段「读→算→写」闭环未实现、写帧未上总线；command.py 仅离线测试，未接 runner。 | 未批 | 旧文 §六；旧文 §七 | 第 2 段开工后 |
-| 待定 | 第二块 USB-CAN 未到位；#3 需第二路才能达标，第二路收益为每台 239→323–338 帧/s（+35–41%）。 | 未批 | 2026-11-15 离线 what-if；旧文 §六 | 硬件到位后 |
+| 有效 | 第二块 USB-CAN 已到位（2026-11-17，`/dev/pcanusb33` 独接 #3）：自动分配下四台每命令 148–150 Hz、丢包 ≤1.9%；#3 由 30 Hz 恢复到 149 Hz。旧 what-if（239→323–338 帧/s）不再是待办基线。 | 未批 | [双总线](日志/2026-11_双总线.md#证据)；60 s 实测 | 两块 PCAN |
+| 有效 | 配置不存电机↔总线绑定（用户 2026-11-17 红线）：落位由 `router.probe()` 当场探测、`assign()` 均衡；总线增减自动重扫重分配。 | 用户批准 | 2026-11-17 用户原话；bus.py/router.py | 架构不变 |
 | 有效 | 第 0 段离线自测、调度/缓存/设备/录制/只读内核/保留回复槽已通过；pytest 23 项 + 4 个脚本全 PASS。 | 未批 | test/run_all.sh；旧文 §六 | 当前代码 |
 | 有效 | can_bridge 已库化；device.py 用 flock + 扫 /proc/*/fd 挡第二主；旧栈在跑时直接报 pid。 | 未批 | 2026-11-15 设备独占闸；旧文 §六 | chardev |
 | 有效 | node.py 只读发布 /arm/motor_states（四台×30 Hz，实测 108.97 Hz）与 /arm/status（1 Hz）；复用 arm_controller 的解析。 | 未批 | 2026-11-15 60 s 验证；旧文 §六 | node 运行 |
@@ -63,6 +64,9 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 | state_cache.py | 值+接收时刻+来源命令；snapshot 冻结 | 时钟 monotonic_ns |
 | command.py | 优先级（安全<算法<遥控）+时限+一台一条+闩锁 | 不含命令字；闩锁拒绝非停止帧；当前仅离线 |
 | device.py | chardev 收发 + 时间戳 + 独占闸 | 只做 I/O；Linux import 延迟到 open |
+| bus.py | 总线池：扫描 /dev/pcan*、热插拔重扫、多路 select 收发 | 路径不写死；发送失败即摘除该总线 |
+| router.py | probe() 探测电机在哪条总线；assign() 在可达约束下负载均衡 | 配置不存总线绑定；先可达、再均衡 |
+| multi.py | 多总线只读内核（自动分配 + 周期重扫 + 逐总线排表） | 只发查询；单电机独占的总线取消回复窗口 |
 | recorder.py | 22 B/条原始帧 + session.json + 配额 | 写盘线程与总线解耦；队列满丢帧计数，不反压 |
 | imu_link.py | IMU 两路挂进同一 session | 走 imu-daemon ctl.sock；失败只告警，不阻断电机 |
 | session_tool.py | arm_session list/keep/quota/prune | 与 recorder 共用 .keep+90% 规则 |
