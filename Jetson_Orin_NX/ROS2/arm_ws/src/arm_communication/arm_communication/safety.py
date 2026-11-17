@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""安全层（C 段）：谁该停、什么时候停、停完怎么复位。
+"""安全层：谁该停、什么时候停、停完怎么复位。
 
 这一层的职责很窄：**只看通信健康与指令时限，不碰电机语义**。
 它产出的只有两类东西：`Event`（落记录 + 界面红字）与「待发停止帧」（0x81）。
@@ -12,10 +12,11 @@
   5. 所有安全动作落记录 + 界面红字，不许静默。
 
 本模块不打开设备、不发帧：`poll()` 只返回建议，由 `runner`/节点决定何时发。
-这样离线测试可以完全脱离硬件。
+这样离线测试可以完全脱离硬件。线程安全（RLock）：总线线程 poll/note_*，ROS 回调线程 reset。
 """
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 
 # 事件种类（写进记录与界面）
@@ -58,6 +59,7 @@ class SafetySupervisor:
                  lock_ms: float = 250.0, miss_rounds_to_lock: int = 3,
                  stop_repeat_ms: float = 100.0):
         """motors: {motor_id: min_self_gap_ms}；阈值都可从档案覆盖。"""
+        self._lock = threading.RLock()
         self.min_gap_ns = {mid: int(gap * 1e6) for mid, gap in motors.items()}
         self.stale_ns = int(stale_ms * 1e6)
         self.lock_ns = int(lock_ms * 1e6)
@@ -72,35 +74,39 @@ class SafetySupervisor:
     # ---- 输入 ---------------------------------------------------------
     def note_query(self, motor_id: int, t_ns: int) -> None:
         """这台刚被问过；只有「本来没在等」时才起算，连续追问不会把计时器清零。"""
-        h = self.health.get(motor_id)
-        if h is not None and h.waiting_since_ns is None:
-            h.waiting_since_ns = t_ns
+        with self._lock:
+            h = self.health.get(motor_id)
+            if h is not None and h.waiting_since_ns is None:
+                h.waiting_since_ns = t_ns
 
     def note_rx(self, motor_id: int, t_ns: int) -> None:
-        h = self.health.get(motor_id)
-        if h is None:
-            return
-        recovered = h.stale
-        h.last_rx_ns = t_ns
-        h.miss_rounds = 0
-        h.stale = False
-        h.waiting_since_ns = None
-        if recovered:
-            self._emit(RECOVERED, t_ns, motor_id, "恢复心跳")
+        with self._lock:
+            h = self.health.get(motor_id)
+            if h is None:
+                return
+            recovered = h.stale
+            h.last_rx_ns = t_ns
+            h.miss_rounds = 0
+            h.stale = False
+            h.waiting_since_ns = None
+            if recovered:
+                self._emit(RECOVERED, t_ns, motor_id, "恢复心跳")
 
     def note_round(self, motor_id: int, replied: bool, t_ns: int) -> None:
         """一轮结束：该台这轮有没有过任何回复。"""
-        h = self.health.get(motor_id)
-        if h is None or replied:
-            return
-        h.miss_rounds += 1
-        if h.miss_rounds >= self.miss_rounds_to_lock and not self.latched:
-            self._lock(t_ns, f"# {motor_id} 连续 {h.miss_rounds} 轮无回复")
+        with self._lock:
+            h = self.health.get(motor_id)
+            if h is None or replied:
+                return
+            h.miss_rounds += 1
+            if h.miss_rounds >= self.miss_rounds_to_lock and not self.latched:
+                self._lock_locked(t_ns, f"# {motor_id} 连续 {h.miss_rounds} 轮无回复")
 
     def request_stop(self, t_ns: int, reason: str) -> None:
         """外部（界面急停/算法/收尾）请求全局停止保持。"""
-        if not self.latched:
-            self._lock(t_ns, reason)
+        with self._lock:
+            if not self.latched:
+                self._lock_locked(t_ns, reason)
 
     def reset(self, t_ns: int) -> bool:
         """人工复位：只清闩锁，不假装电机已经恢复。
@@ -108,47 +114,50 @@ class SafetySupervisor:
         复位后第一轮就会重新查询；若那台仍无回复，2~3 轮内会再次闩锁——
         所以「复位」是操作者的决定，不是系统替电机作保。
         """
-        self.latched = False
-        self.lock_reason = ""
-        for h in self.health.values():
-            h.stale = False
-            h.miss_rounds = 0
-        self._last_stop_ns.clear()
-        self._emit(RESET, t_ns, 0, "人工复位")
-        return True
+        with self._lock:
+            self.latched = False
+            self.lock_reason = ""
+            for h in self.health.values():
+                h.stale = False
+                h.miss_rounds = 0
+            self._last_stop_ns.clear()
+            self._emit(RESET, t_ns, 0, "人工复位")
+            return True
 
     # ---- 输出 ---------------------------------------------------------
     def poll(self, now_ns: int) -> list[Event]:
         """周期检查：更新 stale 判定，必要时闩锁。返回本次新事件。"""
-        fresh: list[Event] = []
-        for mid, h in self.health.items():
-            ref = h.waiting_since_ns if h.waiting_since_ns is not None else h.last_rx_ns
-            if ref is None:
-                continue
-            silence = now_ns - ref
-            if not h.stale and silence > self.stale_ns:
-                h.stale = True
-                fresh.append(self._emit(STALE, now_ns, mid,
-                                        f"静默 {silence / 1e6:.0f} ms"))
-            if silence > self.lock_ns and not self.latched:
-                self._lock(now_ns, f"# {mid} 静默 {silence / 1e6:.0f} ms 超过 {self.lock_ns / 1e6:.0f} ms")
-                break
-        return fresh
+        with self._lock:
+            fresh: list[Event] = []
+            for mid, h in self.health.items():
+                ref = h.waiting_since_ns if h.waiting_since_ns is not None else h.last_rx_ns
+                if ref is None:
+                    continue
+                silence = now_ns - ref
+                if not h.stale and silence > self.stale_ns:
+                    h.stale = True
+                    fresh.append(self._emit(STALE, now_ns, mid,
+                                            f"静默 {silence / 1e6:.0f} ms"))
+                if silence > self.lock_ns and not self.latched:
+                    self._lock_locked(now_ns, f"# {mid} 静默 {silence / 1e6:.0f} ms 超过 {self.lock_ns / 1e6:.0f} ms")
+                    break
+            return fresh
 
     def stop_frames(self, now_ns: int) -> list[StopFrame]:
         """闩锁期间：按重复周期、守自身帧间隔，给出下一批停止帧。"""
-        if not self.latched:
-            return []
-        out = []
-        for mid, gap in self.min_gap_ns.items():
-            last = self._last_stop_ns.get(mid, 0)
-            at = max(now_ns, last + max(gap, self.repeat_ns))
-            out.append(StopFrame(mid, at))
-            self._last_stop_ns[mid] = at
-        return out
+        with self._lock:
+            if not self.latched:
+                return []
+            out = []
+            for mid, gap in self.min_gap_ns.items():
+                last = self._last_stop_ns.get(mid, 0)
+                at = max(now_ns, last + max(gap, self.repeat_ns))
+                out.append(StopFrame(mid, at))
+                self._last_stop_ns[mid] = at
+            return out
 
     # ---- 内部 ---------------------------------------------------------
-    def _lock(self, t_ns: int, reason: str) -> None:
+    def _lock_locked(self, t_ns: int, reason: str) -> None:
         self.latched = True
         self.lock_reason = reason
         self._emit(LOCKED, t_ns, 0, reason)
@@ -160,11 +169,12 @@ class SafetySupervisor:
 
     # ---- 查询 ---------------------------------------------------------
     def snapshot(self) -> dict:
-        return {
-            "latched": self.latched,
-            "lock_reason": self.lock_reason,
-            "motors": {mid: {"stale": h.stale, "miss_rounds": h.miss_rounds,
-                             "last_rx_ns": h.last_rx_ns}
-                       for mid, h in self.health.items()},
-            "events": [e.as_dict() for e in self.events[-32:]],
-        }
+        with self._lock:
+            return {
+                "latched": self.latched,
+                "lock_reason": self.lock_reason,
+                "motors": {mid: {"stale": h.stale, "miss_rounds": h.miss_rounds,
+                                 "last_rx_ns": h.last_rx_ns}
+                           for mid, h in self.health.items()},
+                "events": [e.as_dict() for e in self.events[-32:]],
+            }

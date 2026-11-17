@@ -12,7 +12,7 @@ User=nvidia
 Group=nvidia
 WorkingDirectory=/home/nvidia/ROS2/arm_ws
 # ROS 环境不能靠 Environment= 完整复现，用登录 shell source 一次最稳
-ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source install/setup.bash && export PYTHONPATH=$PWD/src/arm_communication:$PWD/src/arm_protocol:$PWD/src/arm_controller:$PWD/src/can_bridge:${PYTHONPATH:-} && exec python3 -m arm_communication.node --ros-args -p device:=auto -p blackbox:=false'
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source install/setup.bash && export PYTHONPATH=$PWD/src/arm_communication:$PWD/src/arm_protocol:$PWD/src/arm_controller:$PWD/src/can_bridge:${PYTHONPATH:-} && exec python3 -m arm_communication.node --ros-args -p device:=auto -p blackbox:=false -p allow_write:=false'
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGINT

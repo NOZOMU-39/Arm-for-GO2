@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import heapq
+import threading
 import time
 
 # 优先级数值越小越先发
@@ -47,9 +48,10 @@ class _Item:
 
 
 class CommandPort:
-    """线程不安全：只在总线循环线程里用（与调度器同线程）。"""
+    """线程安全（RLock）：ROS 回调线程可 `submit`，总线线程 `due`/`note_sent`。"""
 
     def __init__(self, min_gap_s: dict[int, float], default_ttl_ms: float = 50.0):
+        self._lock = threading.RLock()
         self._gap_s = dict(min_gap_s)
         self._ttl_ns = int(default_ttl_ms * 1e6)
         self._heap: list[tuple[tuple[int, int], _Item]] = []
@@ -65,93 +67,100 @@ class CommandPort:
     # ---- 状态 -------------------------------------------------------
     @property
     def latched(self) -> bool:
-        return self._latched
+        with self._lock:
+            return self._latched
 
     def latch(self, on: bool = True) -> None:
-        self._latched = bool(on)
+        with self._lock:
+            self._latched = bool(on)
 
     def stats(self) -> dict:
-        return {
-            "queued": len(self._heap),
-            "sent": self._sent,
-            "expired": self._expired,
-            "replaced": self._replaced,
-            "rejected_latched": self._rejected,
-        }
+        with self._lock:
+            return {
+                "queued": len(self._heap),
+                "sent": self._sent,
+                "expired": self._expired,
+                "replaced": self._replaced,
+                "rejected_latched": self._rejected,
+            }
 
     # ---- 提交 -------------------------------------------------------
     def submit(self, motor_id: int, frame: bytes, priority: int = PRIORITY_ALGORITHM,
                ttl_ms: float | None = None, source: str = "", kind: str = "",
                now_ns: int | None = None) -> bool:
         """入队一条指令。闩锁期间或参数非法返回 False（并计数）。"""
-        if self._latched:
-            self._rejected += 1
-            return False
-        if motor_id not in self._gap_s or not frame:
-            return False
-        now_ns = time.monotonic_ns() if now_ns is None else now_ns
-        ttl = self._ttl_ns if ttl_ms is None else int(ttl_ms * 1e6)
-        item = _Item(int(priority), 0, int(motor_id), bytes(frame),
-                     now_ns + ttl, source, kind)
+        with self._lock:
+            if self._latched:
+                self._rejected += 1
+                return False
+            if motor_id not in self._gap_s or not frame:
+                return False
+            now_ns = time.monotonic_ns() if now_ns is None else now_ns
+            ttl = self._ttl_ns if ttl_ms is None else int(ttl_ms * 1e6)
+            item = _Item(int(priority), 0, int(motor_id), bytes(frame),
+                         now_ns + ttl, source, kind)
 
-        # 一台一条：已有待发指令时按优先级替换（同级后来者胜）
-        old = self._by_motor.get(item.motor_id)
-        if old is not None:
-            old_item = next((it for key, it in self._heap if key == old), None)
-            if old_item is not None:
-                if item.priority <= old_item.priority:
-                    # 新指令更急（或同级更新）：替换掉队列里的旧指令
-                    self._replaced += 1
-                    self._heap = [(k, it) for k, it in self._heap if k != old]
-                    heapq.heapify(self._heap)
-                    self._by_motor.pop(item.motor_id, None)
-                else:
-                    # 队列里那条更急，新的直接丢掉
-                    self._replaced += 1
-                    return False
+            # 一台一条：已有待发指令时按优先级替换（同级后来者胜）
+            old = self._by_motor.get(item.motor_id)
+            if old is not None:
+                old_item = next((it for key, it in self._heap if key == old), None)
+                if old_item is not None:
+                    if item.priority <= old_item.priority:
+                        # 新指令更急（或同级更新）：替换掉队列里的旧指令
+                        self._replaced += 1
+                        self._heap = [(k, it) for k, it in self._heap if k != old]
+                        heapq.heapify(self._heap)
+                        self._by_motor.pop(item.motor_id, None)
+                    else:
+                        # 队列里那条更急，新的直接丢掉
+                        self._replaced += 1
+                        return False
 
-        self._seq += 1
-        item.seq = self._seq
-        key = item.order_key()
-        heapq.heappush(self._heap, (key, item))
-        self._by_motor[item.motor_id] = key
-        return True
+            self._seq += 1
+            item.seq = self._seq
+            key = item.order_key()
+            heapq.heappush(self._heap, (key, item))
+            self._by_motor[item.motor_id] = key
+            return True
 
     # ---- 取到期指令 ---------------------------------------------------
     def due(self, now_ns: int | None = None) -> list[_Item]:
         """取出此刻允许发送的指令（优先级序），并清掉过期项。"""
-        now_ns = time.monotonic_ns() if now_ns is None else now_ns
-        # 先清过期
-        alive: list[tuple[tuple[int, int], _Item]] = []
-        for key, it in self._heap:
-            if it.expires_ns < now_ns:
-                self._expired += 1
-                self._by_motor.pop(it.motor_id, None)
-            else:
-                alive.append((key, it))
-        if len(alive) != len(self._heap):
-            self._heap = alive
-            heapq.heapify(self._heap)
+        with self._lock:
+            now_ns = time.monotonic_ns() if now_ns is None else now_ns
+            # 先清过期
+            alive: list[tuple[tuple[int, int], _Item]] = []
+            for key, it in self._heap:
+                if it.expires_ns < now_ns:
+                    self._expired += 1
+                    self._by_motor.pop(it.motor_id, None)
+                else:
+                    alive.append((key, it))
+            if len(alive) != len(self._heap):
+                self._heap = alive
+                heapq.heapify(self._heap)
 
-        out: list[_Item] = []
-        deferred: list[tuple[tuple[int, int], _Item]] = []
-        while self._heap:
-            key, it = heapq.heappop(self._heap)
-            gap_ns = int(self._gap_s.get(it.motor_id, 0.0) * 1e9)
-            last = self._last_tx_ns.get(it.motor_id)
-            if last is not None and now_ns - last < gap_ns:
-                deferred.append((key, it))   # 还没到这台的最小间隔，留到下一拍
-                continue
-            out.append(it)
-            self._by_motor.pop(it.motor_id, None)
-        for key, it in deferred:
-            heapq.heappush(self._heap, (key, it))
-        return out
+            out: list[_Item] = []
+            deferred: list[tuple[tuple[int, int], _Item]] = []
+            while self._heap:
+                key, it = heapq.heappop(self._heap)
+                gap_ns = int(self._gap_s.get(it.motor_id, 0.0) * 1e9)
+                last = self._last_tx_ns.get(it.motor_id)
+                if last is not None and now_ns - last < gap_ns:
+                    deferred.append((key, it))   # 还没到这台的最小间隔，留到下一拍
+                    continue
+                out.append(it)
+                self._by_motor.pop(it.motor_id, None)
+            for key, it in deferred:
+                heapq.heappush(self._heap, (key, it))
+            return out
 
     def note_sent(self, motor_id: int, now_ns: int | None = None) -> None:
-        self._last_tx_ns[int(motor_id)] = time.monotonic_ns() if now_ns is None else now_ns
-        self._sent += 1
+        with self._lock:
+            self._last_tx_ns[int(motor_id)] = time.monotonic_ns() if now_ns is None else now_ns
+            self._sent += 1
 
     def clear(self) -> None:
-        self._heap.clear()
-        self._by_motor.clear()
+        with self._lock:
+            self._heap.clear()
+            self._by_motor.clear()

@@ -1,39 +1,55 @@
 # -*- coding: utf-8 -*-
-"""ROS 节点壳（B 段）：把只读内核的状态发布成界面已经在用的话题。
+"""ROS 节点壳：只读内核 + 第 2 段写路径（默认只读零写帧）。
 
 话题契约（与旧 arm_controller 完全一致，tcp_gateway 不用改）：
   - `/arm/motor_states` (arm_interfaces/MotorState)  30 Hz，每台一条
   - `/arm/status`       (arm_interfaces/ArmStatus)    1 Hz，一条
+  - `/arm/joint_cmd` / `/arm/remote_cmd` (JointCmd)  算法/遥控/界面的意图
+  - `/arm/cmd_result`   (String)                      控制器级最终结果
+  - `/safety_reset`     (SafetyReset)                 人工复位全局锁
 
-本阶段（B）是**只读**：只发 0x9A/0x9C/0x92，不发任何控制帧；指令口要等 C 段安全链
-演练通过后再接。设备被旧栈占用时节点直接报错退出（绝不抢设备）。
+`allow_write=false`（生产默认）时不构造写路径，也不可能发 0x80/0x81/0x88 等写帧；
+`allow_write=true` 时才把意图交给 `MultiBusRunner.submit_command`，由总线线程按
+优先级/时限/同台间隔发送。设备被旧栈占用时节点直接报错退出（绝不抢设备）。
 
 角度/速度/电流的显示语义换算复用 `arm_controller.state.update_from_parse`——全项目
 只有这一处换算（V3 走相位/多圈双轨、V4 加 E4），不在本包复制第二份。
 """
 from __future__ import annotations
 
+import json
+import math
 import os
 import threading
 import time
 from pathlib import Path
 
 import rclpy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from std_msgs.msg import Header
+from std_msgs.msg import Header, String
 
+from arm_controller.commands import plan_command
+from arm_controller.enable_guard import DisableTracker, command_allowed
+from arm_controller.move_confirm import MoveConfirm
+from arm_controller.remote_gate import MOTION_KINDS, SAFETY_KINDS, RemoteMotionQueue
 from arm_controller.state import MotorView, update_from_parse
+from arm_controller.stop_guard import StopRepeater
+from arm_controller.supervisor import MODE_LOCKED, MODE_MANUAL, ArmSupervisor
 from arm_controller.track import V3Tracks
-from arm_interfaces.msg import ArmStatus, MotorState
-
+from arm_interfaces.msg import ArmStatus, JointCmd, MotorState
+from arm_interfaces.srv import SafetyReset
+from arm_protocol import angles as arm_angles
+from arm_protocol import build as arm_build
+from arm_protocol.bytes_ops import pad8
 from arm_protocol.capability import from_registry, load_profile
+
+from .command import PRIORITY_ALGORITHM, PRIORITY_SAFETY
 from .runner import ReadOnlyRunner, _load_registry
 
 ONLINE_WINDOW_S = 0.6          # 超过这么久没收到该台任何回复，判离线
-MODE_MANUAL = 1                # 与旧栈一致的档位：手动待机（只读）
-MODE_LOCKED = 6                # 只读节点没有写通道，必须报 LOCKED，不能伪装成可运动的 MANUAL
-LOCK_REASON_OTHER = 3          # 只读/未接管写路径
+LOCK_REASON_OTHER = 3          # 只读/安全层闩锁，未接管写路径
 
 
 class CommNode(Node):
@@ -53,8 +69,13 @@ class CommNode(Node):
         self.declare_parameter("keep", False)
         self.declare_parameter("imu", False)
         self.declare_parameter("allow_write", False)
+        self.declare_parameter("remote_topic", "/arm/remote_cmd")
+        self.declare_parameter("remote_rate_hz", 20.0)
+        self.declare_parameter("remote_max_age_ms", 250.0)
+        self.declare_parameter("remote_motion_enabled", True)
 
         self.allow_write = bool(self.get_parameter("allow_write").value)
+        self._read_only = not self.allow_write
         self.registry = _load_registry(Path(_expand(self.get_parameter("registry").value)))
         self._motor_cfg = {int(e["id"]): e for e in self.registry}
         book = from_registry(self.registry, load_profile(self.get_parameter("profile").value),
@@ -89,8 +110,39 @@ class CommNode(Node):
                 on_reply=self._on_reply, stop_event=self.stop_event, quiet=True)
         self.runner._motor_cfg = self._motor_cfg
 
+        # ---- 第 2 段：指令口 + 安全状态（allow_write=false 时 handler 一律拒绝） ----
+        self._remote_topic = str(self.get_parameter("remote_topic").value)
+        self._remote_hz = max(5.0, min(50.0, float(self.get_parameter("remote_rate_hz").value)))
+        self._remote_max_age = max(0.0, float(self.get_parameter("remote_max_age_ms").value) / 1000.0)
+        self.supervisor = ArmSupervisor(has_motors=bool(self._motor_cfg))
+        self._stops = StopRepeater()
+        self._stop_lock = threading.Lock()
+        self._disables = DisableTracker()
+        self._disable_lock = threading.Lock()
+        self._moves = MoveConfirm(max_resends=4)
+        self._move_wake: dict[int, tuple[float, bytes, int]] = {}
+        self._armed: dict[int, bool] = {}
+        self._last_motion: dict[int, float] = {}
+        self._jog_until: dict[int, tuple[float, int]] = {}
+        self._last_alarm = ""
+        self._remote_queue = RemoteMotionQueue(max_age_s=self._remote_max_age)
+        self._remote_lock = threading.Lock()
+
         self.pub_state = self.create_publisher(MotorState, "/arm/motor_states", 20)
         self.pub_status = self.create_publisher(ArmStatus, "/arm/status", 10)
+        self.pub_cmd_result = self.create_publisher(String, "/arm/cmd_result", 10)
+        self._cmd_group = MutuallyExclusiveCallbackGroup()
+        self.create_subscription(JointCmd, "/arm/joint_cmd", self._on_joint_cmd, 20,
+                                 callback_group=self._cmd_group)
+        self.create_subscription(JointCmd, self._remote_topic, self._on_remote_cmd, 20,
+                                 callback_group=self._cmd_group)
+        self.create_service(SafetyReset, "safety_reset", self._on_safety_reset)
+        self.create_timer(0.05, self._jog_watchdog, callback_group=self._cmd_group)
+        self.create_timer(0.02, self._tick_disables, callback_group=self._cmd_group)
+        self.create_timer(0.02, self._tick_stops, callback_group=self._cmd_group)
+        self.create_timer(0.1, self._tick_moves, callback_group=self._cmd_group)
+        self.create_timer(1.0 / self._remote_hz, self._tick_remote, callback_group=self._cmd_group)
+
         self.state_timer = self.create_timer(
             1.0 / float(self.get_parameter("state_hz").value), self._publish_states)
         self.status_timer = self.create_timer(
@@ -99,14 +151,15 @@ class CommNode(Node):
         self.thread = threading.Thread(target=self._run, name="bus", daemon=True)
         self.thread.start()
         self.get_logger().info(
-            f"只读通信节点启动：{len(book.motors)} 台，{book.total_requested_hz():.0f} 帧/s 计划")
+            f"通信节点启动：{len(book.motors)} 台，{book.total_requested_hz():.0f} 帧/s 计划，"
+            f"allow_write={self.allow_write}")
 
     # ---- 总线线程 -------------------------------------------------------
     def _run(self) -> None:
         try:
             self.runner.run(minutes=1e9, window_s=1.0)
         except Exception as exc:  # 设备占用/驱动错误：报出来，别静默
-            self.get_logger().error(f"只读内核退出：{type(exc).__name__}: {exc}")
+            self.get_logger().error(f"通信内核退出：{type(exc).__name__}: {exc}")
             self.stop_event.set()
             # 2026-11-15 实测教训：USB-CAN 被拔掉后这里如果只是"记录 + 继续 spin"，
             # systemd 会认为进程还活着，**永远不重启**；插回去也没人重新打开设备，
@@ -119,7 +172,33 @@ class CommNode(Node):
         view = self.views.get(mid)
         if not m or view is None:
             return
-        update_from_parse(m, view, parsed, self.tracks, time.time())
+        if parsed.get("cmd") == 0x80:
+            # 失能回显: 与发出去的 0x80 对应(全零回显帧), 用于确认失能真的落地。
+            with self._disable_lock:
+                ack_seq = self._disables.on_echo(mid)
+            if ack_seq is not None:
+                self.get_logger().info(f"DISABLE #{m['name']} 回显确认")
+                self._cmd_result(ack_seq, mid, 4, True, "失能回显确认")
+        first = update_from_parse(m, view, parsed, self.tracks, time.time())
+        if first:
+            # 越限新触发: 只读模式只报警不发 0x81(用户要求绝不写电机)
+            if self._read_only:
+                self._last_alarm = f"#{m['name']} 反馈{first}越限(只读模式, 未发停止帧)"
+                self.get_logger().warn(self._last_alarm)
+                return
+            # 越限新触发: 只有 2s 内刚发过运动命令才补 0x81；失能/上电初始化时
+            # 不能因反馈越限把 0x80 的电机重新施力（2026-11-11 主动力事故教训）。
+            if self._armed.get(mid) is False:
+                self._last_alarm = f"#{m['name']} 反馈{first}越限(已失能, 未发 0x81)"
+                self.get_logger().warn(self._last_alarm)
+                return
+            last = self._last_motion.get(mid)
+            if last is not None and time.monotonic() - last <= 2.0:
+                self._send_stop_and_repeat(mid)
+                self._last_alarm = f"#{m['name']} 反馈{first}越限, 已发 0x81 停止保持并重发"
+            else:
+                self._last_alarm = f"#{m['name']} 反馈{first}越限(无近期运动命令, 未发 0x81)"
+            self.get_logger().warn(self._last_alarm)
 
     # ---- 发布 -----------------------------------------------------------
     def _publish_states(self) -> None:
@@ -145,16 +224,350 @@ class CommNode(Node):
         if self.stop_event.is_set() or not rclpy.ok():
             return
         now = time.time()
+        online_ids = [mid for mid, v in self.views.items()
+                      if v.last_recv_ts is not None and (now - v.last_recv_ts) < ONLINE_WINDOW_S]
+        ev = self.supervisor.on_poll(now, online_ids)
+        if ev == "LOCKED":
+            self._last_alarm = "全失联 ≥2s → 整臂 LOCKED, 需 SafetyReset 复位"
+            self.get_logger().error(self._last_alarm)
+        safety = getattr(self.runner, "safety", None)
+        mode = self.supervisor.mode
+        lock_reason = self.supervisor.lock_reason
+        if safety is not None and safety.latched and mode != MODE_LOCKED:
+            mode = MODE_LOCKED
+            lock_reason = LOCK_REASON_OTHER
+        if self._read_only:
+            mode = MODE_LOCKED
+            lock_reason = LOCK_REASON_OTHER
         msg = ArmStatus()
         msg.header = Header(stamp=self.get_clock().now().to_msg(), frame_id="")
-        msg.mode = MODE_MANUAL if self.allow_write else MODE_LOCKED
-        msg.lock_reason = 0 if self.allow_write else LOCK_REASON_OTHER
-        msg.online_ids = [mid for mid, v in self.views.items()
-                          if v.last_recv_ts is not None and (now - v.last_recv_ts) < ONLINE_WINDOW_S]
-        msg.tx_frames = sum(self.runner._sent.values())
-        msg.rx_frames = sum(self.runner._recv.values())
-        msg.last_alarm = ""
+        msg.mode = mode
+        msg.lock_reason = lock_reason
+        msg.online_ids = online_ids
+        msg.tx_frames = sum(getattr(self.runner, "_sent", {}).values())
+        msg.rx_frames = sum(getattr(self.runner, "_recv", {}).values())
+        msg.last_alarm = self._last_alarm
         self.pub_status.publish(msg)
+
+    # ---- 写路径：只有 allow_write 才可能真的发帧 -------------------------
+    def _send(self, mid: int, data: bytes, *, priority: int = PRIORITY_ALGORITHM,
+              source: str = "", kind: str = "") -> bool:
+        if not self.allow_write or self._read_only:
+            return False
+        return bool(self.runner.submit_command(
+            int(mid), bytes(data), priority=priority, source=source, kind=kind))
+
+    def _send_stop_and_repeat(self, mid: int) -> None:
+        """立即发一帧 0x81，并登记 controller 侧重发。"""
+        with self._stop_lock:
+            self._send(mid, pad8(bytes([0x81])), priority=PRIORITY_SAFETY, kind="stop")
+            self._stops.start(mid, time.monotonic())
+
+    def _begin_stop_repeat(self, mid: int) -> None:
+        """stop 帧已经发出，只登记后续重发。"""
+        with self._stop_lock:
+            self._stops.start(mid, time.monotonic())
+
+    def _cancel_stop_repeat(self, mid: int) -> None:
+        with self._stop_lock:
+            self._stops.cancel(mid)
+
+    def _jog_watchdog(self) -> None:
+        """速度点动看门狗：超过 350ms 没刷新就发 0x81。"""
+        now = time.monotonic()
+        for mid, (deadline, _seq) in list(self._jog_until.items()):
+            if self._armed.get(mid) is False:
+                self._jog_until.pop(mid, None)
+                continue
+            if now < deadline:
+                continue
+            self._jog_until.pop(mid, None)
+            try:
+                self._send_stop_and_repeat(mid)
+                self.get_logger().error(f"JOG 看门狗 #{mid}: 350ms 无刷新，已发 0x81 并重发")
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().error(f"JOG 看门狗 #{mid} 停车失败: {exc}")
+
+    def _tick_stops(self) -> None:
+        """补发 0x81: 单帧可能被电机忽略，客户端重发不可依赖。"""
+        with self._stop_lock:
+            due = self._stops.tick(time.monotonic())
+        for mid in due:
+            try:
+                self._send(mid, pad8(bytes([0x81])), priority=PRIORITY_SAFETY, kind="stop")
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().error(f"STOP 重发 #{mid} 失败: {exc}")
+            else:
+                self.get_logger().warn(f"STOP 重发 #{mid}: 0x81")
+
+    def _tick_moves(self) -> None:
+        """位置帧确认: 电机偶发收下 0xA4 却不执行（2026-11-12 真机 #3）。
+
+        判据在 arm_controller/move_confirm.py：到位（0.5° 内）就撤计划；还在动就
+        刷新截止时间；0.45 s 毫无进展才算丢帧。真机实测单纯重发不够（有时连续
+        三条都无视），但先发一帧停止保持(0x81)把它叫醒、隔 80 ms 再补同一条位置帧，
+        多数情况立刻执行，所以每一轮都是「0x81 唤醒 → 补发」。最多 4 轮，仍不动
+        才报警（那已经是驱动器/机械层面的问题）。
+        只覆盖绝对定位（kind=1）与回默认（kind=5）——相对移动没有绝对目标可比。
+        """
+        now = time.monotonic()
+
+        def angle_of(mid):
+            v = self.views.get(int(mid))
+            a = v.last_angle if v is not None else None
+            return float(a) if isinstance(a, (int, float)) and math.isfinite(float(a)) else None
+
+        # 先补发上一轮唤醒后挂起的帧
+        for mid, (due, frame, tries) in list(self._move_wake.items()):
+            if now < due:
+                continue
+            self._move_wake.pop(mid, None)
+            name = self._name(mid)
+            try:
+                self._send(mid, frame)
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().error(f"MOVE 唤醒后重发 #{name} 失败: {exc}")
+            else:
+                self.get_logger().warn(
+                    f"MOVE 唤醒后重发 #{name}: 第 {tries} 次(0x81 之后补发位置帧)")
+
+        for act, mid, tries, _seq, frame in self._moves.tick(now, angle_of):
+            name = self._name(mid)
+            if act == "resend":
+                try:
+                    self._send(mid, pad8(bytes([0x81])), priority=PRIORITY_SAFETY, kind="stop")
+                except Exception as exc:  # noqa: BLE001
+                    self.get_logger().error(f"MOVE 唤醒 #{name} 失败: {exc}")
+                    continue
+                self._move_wake[mid] = (now + 0.08, frame, tries)
+            else:
+                # 不写 _last_alarm：它会被状态发布带到界面并一直挂着，而这一台
+                # 往往在下一条命令就恢复（实测 2 s 后又听使唤），挂着只会制造误报。
+                self.get_logger().error(f"#{name} 位置帧唤醒 {tries} 轮仍无动作（等下一条命令重试）")
+
+    def _tick_disables(self) -> None:
+        """0x80 回显确认: 超时重发(≤3 次); 仍无回显则向界面报失败并置 last_alarm。"""
+        with self._disable_lock:
+            actions = self._disables.tick(time.monotonic())
+        for act, mid, tries, seq in actions:
+            name = self._name(mid)
+            if act == "retry":
+                self._send(mid, bytes([0x80, 0, 0, 0, 0, 0, 0, 0]), priority=PRIORITY_SAFETY,
+                           kind="disable_retry")
+                self.get_logger().warn(
+                    f"DISABLE #{name} 未回显，重发 {tries}/{self._disables.max_tries}")
+            else:
+                self._last_alarm = f"#{name} 失能未回显（已重发 {tries} 次）"
+                self.get_logger().error(self._last_alarm)
+                self._cmd_result(seq, mid, 4, False, f"失能未回显（已重发 {tries} 次）")
+
+    # ---- 命令通道 -------------------------------------------------------
+    def _on_remote_cmd(self, msg: JointCmd) -> None:
+        """外部映射通道: 安全类直通, 运动类只入最新一条队列。"""
+        mid, kind, seq = int(msg.motor_id), int(msg.kind), int(msg.seq)
+        if kind in SAFETY_KINDS:
+            with self._remote_lock:
+                self._remote_queue.clear(mid)
+            self._handle_joint_cmd(msg, source="remote")
+            return
+        if kind not in MOTION_KINDS:
+            self._cmd_result(seq, mid, kind, False, "未知遥控指令")
+            return
+        if not bool(self.get_parameter("remote_motion_enabled").value):
+            self._cmd_result(seq, mid, kind, False, "算法控制中，遥控已禁用")
+            return
+        with self._remote_lock:
+            old = self._remote_queue.put(msg)
+        if old is not None and int(old.seq) != seq:
+            self._cmd_result(int(old.seq), int(old.motor_id), int(old.kind), False,
+                             "被更新的遥控指令取代")
+
+    def _tick_remote(self) -> None:
+        """固定低频槽: 每台只发最新一条；过期的丢弃并回报，避免延迟运动。"""
+        with self._remote_lock:
+            fresh, stale = self._remote_queue.pop_ready()
+        for msg in stale:
+            self._cmd_result(int(msg.seq), int(msg.motor_id), int(msg.kind), False,
+                             "遥控指令过期（控制周期拥塞）")
+        if not fresh:
+            return
+        if not bool(self.get_parameter("remote_motion_enabled").value):
+            for msg in fresh:
+                self._cmd_result(int(msg.seq), int(msg.motor_id), int(msg.kind), False,
+                                 "算法控制中，遥控已禁用")
+            return
+        for msg in fresh:
+            self._handle_joint_cmd(msg, source="remote")
+
+    def _on_joint_cmd(self, msg: JointCmd) -> None:
+        """高优先级通道(算法/原生): 直接处理，并取消尚未下发的遥控运动帧。"""
+        with self._remote_lock:
+            self._remote_queue.clear()
+        self._handle_joint_cmd(msg, source="joint")
+
+    def _handle_joint_cmd(self, msg: JointCmd, source: str = "joint") -> None:
+        mid, kind, seq = int(msg.motor_id), int(msg.kind), int(msg.seq)
+        if self._read_only:
+            self.get_logger().warn(f"只读模式: 拒绝 JointCmd #{mid} kind={kind}")
+            self._cmd_result(seq, mid, kind, False, "read_only=true")
+            return
+        m = self._motor(mid)
+        if m is None:
+            self._cmd_result(seq, mid, kind, False, "不在注册表")
+            return
+        v = self.views.get(mid)
+        cur_angle = v.last_angle if v and isinstance(v.last_angle, (int, float)) else None
+        cur_spd = v.last_spd if v and isinstance(v.last_spd, (int, float)) else None
+        safety = getattr(self.runner, "safety", None)
+        latched = bool(safety is not None and safety.latched)
+        if kind in (1, 2, 5, 6) and (self.supervisor.mode == MODE_LOCKED or latched):
+            why = "整臂 LOCKED，运动指令不放行" if self.supervisor.mode == MODE_LOCKED \
+                else "安全层已闩锁，需 SafetyReset 复位"
+            self.get_logger().error(f"JointCmd 拒绝: {why}, #{m['name']}")
+            self._cmd_result(seq, mid, kind, False, why)
+            return
+        if not command_allowed(kind, self._armed.get(mid)):
+            # 失能后只放行 kind=3(停止保持, 会恢复上力)/4(幂等失能)/7(显式使能)。
+            why = "已失能，需先停止保持或使能"
+            self.get_logger().warn(f"JointCmd 拒绝 #{m['name']}: {why}")
+            self._cmd_result(seq, mid, kind, False, why)
+            return
+        if kind == 4:
+            # 失能: 单发 0x80 后等回显, 由 _tick_disables 重发/报失败; 结果不立即报成功。
+            self._cancel_stop_repeat(mid)
+            self._jog_until.pop(mid, None)
+            self._last_motion.pop(mid, None)
+            self._armed[mid] = False
+            with self._disable_lock:
+                old = self._disables.start(mid, seq, time.monotonic())
+            if old is not None and old != seq:
+                self._cmd_result(old, mid, 4, False, "被新的失能命令取代")
+            self._send(mid, bytes([0x80, 0, 0, 0, 0, 0, 0, 0]),
+                       priority=PRIORITY_SAFETY, kind="disable")
+            self.get_logger().info(f"DISABLE #{m['name']} 0x80 已发，等待回显")
+            return
+        if kind == 7:
+            # 使能: 0x88 无回显; 若还有未完成的失能确认则取消, 防重发把电机重新失能。
+            self._cancel_stop_repeat(mid)
+            self._armed[mid] = True
+            with self._disable_lock:
+                old = self._disables.cancel(mid)
+            if old is not None:
+                self._cmd_result(old, mid, 4, False, "使能命令取消了未完成的失能")
+            self._send(mid, bytes([0x88, 0, 0, 0, 0, 0, 0, 0]),
+                       priority=PRIORITY_SAFETY, kind="enable")
+            self.get_logger().info(f"ENABLE #{m['name']} 0x88 已发(无回显)")
+            self._cmd_result(seq, mid, kind, True, "使能")
+            return
+        if kind == 6:
+            # 连续速度点动：与旧界面 0xA2 同语义；刷新只维持速度，松手由 kind=3 发 0x81。
+            # 看门狗：350ms 没收到刷新就自动 0x81，防浏览器卡死/松手事件丢失后一直转。
+            if cur_angle is None or not math.isfinite(float(cur_angle)):
+                self._cmd_result(seq, mid, kind, False, "角度未知，不能进入速度模式")
+                return
+            lim = m.get("limMaxSpd")
+            # 未设注册表限速时的默认上限：2026-11-12 由 30 提到 50，
+            # 与界面「基础 10°/s × 倍率 1–5 = 最高 50°/s」对齐，不再静默截断倍率。
+            lim = float(lim) if isinstance(lim, (int, float)) and math.isfinite(float(lim)) and lim > 0 else 50.0
+            spd = max(-lim, min(lim, float(msg.spd_dps)))
+            if abs(spd) < 1e-6:
+                self._cmd_result(seq, mid, kind, False, "速度 0，应使用 STOP_HOLD(kind=3)")
+                return
+            # 越限锁定态把同向拦截余量从 1° 放大到 2°(与 monitor_limit 的回差一致),
+            # 让控制器在报警未解除前更硬地拦住继续往限位里推；反向退出仍放行。
+            lo, hi = m.get("limMinDeg"), m.get("limMaxDeg")
+            margin = 2.0 if (v is not None and v.alarm.get("ang")) else 1.0
+            if spd > 0 and isinstance(hi, (int, float)) and math.isfinite(float(hi)) and float(cur_angle) >= float(hi) - margin:
+                self._cmd_result(seq, mid, kind, False, f"已到上限 {hi}°，正向点动拦截")
+                return
+            if spd < 0 and isinstance(lo, (int, float)) and math.isfinite(float(lo)) and float(cur_angle) <= float(lo) + margin:
+                self._cmd_result(seq, mid, kind, False, f"已到下限 {lo}°，反向点动拦截")
+                return
+            rot = arm_angles.out2rot(spd, m)
+            frame = arm_build.BUILD_V3["SPEED"](rot) if m["proto"] == "V3" else arm_build.BUILD_V44["SPEED"](50, rot)
+            self._cancel_stop_repeat(mid)   # 新点动覆盖旧停止重发, 避免互相打架
+            self._send(mid, frame, source=source, kind="jog")
+            self._last_motion[mid] = time.monotonic()
+            self._jog_until[mid] = (time.monotonic() + 0.35, seq)
+            self.get_logger().info(f"JOG #{m['name']} {spd:+.2f}°/s")
+            self._cmd_result(seq, mid, kind, True, f"jog {spd:+.2f}°/s")
+            return
+        self._jog_until.pop(mid, None)   # 位置/停止/失能/回位命令都撤销速度看门狗
+        if kind in (1, 2, 5):
+            self._cancel_stop_repeat(mid)
+        if kind in (3, 4, 7):
+            self._last_motion.pop(mid, None)   # 停止/失能/使能后，限幅反馈不得再补 0x81
+
+        v3_ready = self.tracks.of(mid).lastEnc is not None if m["proto"] == "V3" else True
+        ok, why, frame = plan_command(m, v.alarm if v else None, int(msg.kind),
+                                      float(msg.deg), float(msg.spd_dps),
+                                      cur_angle, cur_spd, v3_ready)
+        if not ok:
+            self._last_alarm = f"JointCmd 拦截 #{m['name']}: {why}"
+            self.get_logger().warn(self._last_alarm)
+            self._cmd_result(seq, mid, kind, False, why)
+            return
+        if kind == 3:
+            # 停止保持即恢复上力: 取消未完成的失能回显重发, 并清掉失能闩锁;
+            # 界面不再提供「使能」按钮, 下一次运动由客户端先发 kind=3 或直接按停止保持。
+            with self._disable_lock:
+                old = self._disables.cancel(mid)
+            if old is not None:
+                self._cmd_result(old, mid, 4, False, "停止保持取消了未完成的失能")
+            self._armed[mid] = True
+        self._send(mid, frame, priority=PRIORITY_SAFETY if kind in (3, 4, 7) else PRIORITY_ALGORITHM,
+                   source=source, kind=str(kind))
+        self._move_wake.pop(mid, None)   # 新命令撤销旧的唤醒补发
+        if kind in (1, 5):
+            # 绝对定位/回默认：登记确认计划，丢帧由 _tick_moves 唤醒后补发。
+            # kind=5 的目标是控制器档案里的默认位置；相对移动(kind=2)没有绝对目标可比。
+            tgt = float(msg.deg) if kind == 1 else m.get("defaultPosDeg")
+            if (cur_angle is not None and isinstance(tgt, (int, float))
+                    and math.isfinite(float(tgt)) and math.isfinite(float(cur_angle))):
+                self._moves.arm(mid, float(tgt), float(cur_angle), time.monotonic(), frame, seq)
+            else:
+                self._moves.cancel(mid)
+        else:
+            self._moves.cancel(mid)   # 相对移动/停止/失能/点动/使能都撤掉旧计划
+        if kind == 3:
+            # 停止保持: 首帧已发, controller 自己再补 10 帧(50ms, 约0.5s); 不依赖客户端重发。
+            self._begin_stop_repeat(mid)
+        if kind in (1, 2, 5):
+            self._last_motion[mid] = time.monotonic()
+        self.get_logger().info(f"JointCmd #{m['name']} kind={kind}: {why}")
+        self._cmd_result(seq, mid, kind, True, why)
+
+    def _cmd_result(self, seq: int, motor_id: int, kind: int, ok: bool, why: str) -> None:
+        """controller 级最终结果：0x08 网关 ACK 之外，真正说明是否放行/落总线。"""
+        body = {"seq": int(seq), "motor_id": int(motor_id), "kind": int(kind),
+                "ok": bool(ok), "reason": str(why)}
+        out = String()
+        out.data = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+        self.pub_cmd_result.publish(out)
+
+    def _motor(self, mid: int):
+        return self._motor_cfg.get(int(mid))
+
+    def _name(self, mid: int) -> str:
+        m = self._motor(mid)
+        return m["name"] if m else f"#{mid}"
+
+    # ---- 人工复位 -------------------------------------------------------
+    def _on_safety_reset(self, request, response):
+        online_ids = [mid for mid, v in self.views.items()
+                      if v.last_recv_ts is not None and
+                      (time.time() - v.last_recv_ts) < ONLINE_WINDOW_S]
+        if self._read_only:
+            response.ok = False
+            response.msg = "只读栈不能复位；写路径未开启"
+            return response
+        ok, msg = self.supervisor.reset(online_ids)
+        if ok:
+            self.runner.reset_safety()
+            self._last_alarm = ""
+        response.ok = bool(ok)
+        response.msg = msg
+        return response
 
     # ---- 退出 -----------------------------------------------------------
     def shutdown(self) -> None:
@@ -168,7 +581,6 @@ class CommNode(Node):
 
 
 def _expand(p: str) -> str:
-    import os
     return os.path.expanduser(p)
 
 
