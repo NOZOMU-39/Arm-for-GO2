@@ -170,8 +170,10 @@ class MultiBusRunner:
                     self.stop_event is not None and self.stop_event.is_set()):
                 if time.perf_counter() - self._last_probe >= rebalance_s:
                     opened, removed = self.pool.rescan()
-                    if opened or removed:
-                        if not self.quiet:
+                    # 总线增减要重探测；**有电机暂时没落位时也要再探测**——
+                    # 否则「总线刚回来、电机还没答话」的那一次探测失败会被永久记住。
+                    if opened or removed or self.assigned.unmapped:
+                        if not self.quiet and (opened or removed):
                             print(f"[multi] 总线变化 +{opened} -{removed}", flush=True)
                         self._discover()
 
