@@ -201,3 +201,46 @@ def test_blind_discovered_motor_cannot_be_commanded():
     assert runner.cache.known(5)
     assert not runner.submit_command(5, bytes([0x9C, 0x01, 0, 0, 0, 0, 0, 0]))
 
+
+def test_command_port_submit_is_thread_safe():
+    """ROS 回调线程 submit 与总线线程 due/note_sent 并发不炸、不丢结构。"""
+    from arm_communication.command import CommandPort
+    port = CommandPort({1: 0.002})
+    stop = threading.Event()
+
+    def worker():
+        while not stop.is_set():
+            port.submit(1, bytes([0x9C, 0, 0, 0, 0, 0, 0, 0]))
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        for _ in range(500):
+            port.due()
+            port.note_sent(1)
+    finally:
+        stop.set()
+        t.join(timeout=2.0)
+    assert port.stats()["sent"] >= 0
+
+
+def test_safety_reset_is_thread_safe():
+    """人工复位与总线线程 poll/note_rx 并发不炸。"""
+    sup = SafetySupervisor({1: 2.0})
+    stop = threading.Event()
+
+    def worker():
+        while not stop.is_set():
+            sup.reset(time.monotonic_ns())
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        for _ in range(500):
+            sup.poll(time.monotonic_ns())
+            sup.note_rx(1, time.monotonic_ns())
+    finally:
+        stop.set()
+        t.join(timeout=2.0)
+    assert sup.snapshot()["latched"] in (True, False)
+

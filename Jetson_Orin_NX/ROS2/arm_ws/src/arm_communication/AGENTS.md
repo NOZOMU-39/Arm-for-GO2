@@ -1,7 +1,7 @@
 # AGENTS.md — arm_communication（AI 使用说明书）
 
 > 最后更新：2026-11-17；体量：≤12 KB/180 行；人类说明见 README.md；细节见 日志/索引.md
-> 本包是 Jetson 内部「读取—计算—控制」循环的通信层；生产只读；第 2 段写路径已离线接线。
+> 本包是 Jetson 内部「读取—计算—控制」循环的通信层；生产只读（allow_write=false）；第 2 段写路径已接线并台架验证。
 
 ## 0. 定位与边界
 
@@ -9,7 +9,7 @@
 - 分层：`arm_communication` 只做通信优化（总线池、调度、AIMD、录制、状态缓存）；所有设备协议、能力档案、探针/组帧/解析在 `arm_protocol`（不只麦塔电机，新增设备族加适配器，不改通信层）；`arm_controller` 只做算法 `step(快照,dt)→指令`；`can_bridge` 纯 CAN I/O。
 - 接缝：`adapter.py` 定义 `DeviceAdapter` Protocol（scan_ids/probe/default_capability/build_command/reply_ids/parse_reply）；`arm_protocol.motor.MotorDeviceAdapter` 是电机实现；通信层不得出现命令字。
 - 对外三个窄口：状态快照给算法、指令口收算法/遥控/界面、降频遥测给 tcp_gateway。界面、ToDesk、手柄、IMU、摄像头不进本包线程与锁。
-- 第 2 段写路径已离线接线；控制语义/网关/台架未接。结论表外不算事实，过程进 日志/。
+- 第 2 段写路径已接线（node 指令口/网关 joint/台架验证）；生产仍 allow_write=false；全闭环算法未接。结论表外不算事实，过程进 日志/。
 
 ## 1. 结论表
 
@@ -20,7 +20,7 @@
 | 有效 | 不许写死 ID、型号、速率、帧间隔；不许给 #3 开特例；配置不存电机↔总线绑定。 | 用户批准 | 2026-11-14/17 用户原话；router.py | 全部阶段 |
 | 有效 | 一次实验一个 session；原始帧落盘、解析值事后重算；总配额 5 GB，满 90% 覆盖最旧；.keep 永不自动删。 | 用户批准 | 2026-11-14 用户定；recorder.py | recorder 运行 |
 | 作废 | 2026-11-15 单总线：10 min 未过（#3 约 30 Hz、0x9C 丢 21.8%）；2 h #3 丢 23.88%。双总线已取代。 | 未批 | 旧文 §六；日志/2026-11_验收.md | 四台同总线 |
-| 有效 | 第 2 段写路径已离线接线：multi 接指令队列/安全层，静默闩锁/0x81 已单测；控制语义/网关/台架未接。 | 未批 | 32 pytest | 台架前 |
+| 有效 | 第 2 段写路径已接线：node 的 joint/remote 指令口、停止/失能/使能/回位/安全复位，网关 allow_joint_cmd=true，multi 指令队列/安全层；台架验证 HOME #4→#3→#2→#1、#2 +1°、停止保持、失能/使能、100° 越限拦截；生产 allow_write=false。 | 未批 | 34 pytest + 2026-11-17 台架 | 台架已过 |
 | 有效 | 10 min 双总线（2026-11-17 21:08，重构后、当前栈）：1/2/4→32、3→33；四台 0x92/0x9C **145.5 Hz**、0x9A 36.9、**每命令 0 丢**；CPU 50.3%、pcan 0→0、tx_gap max 83.3 ms。判据：0x9C/0x92 ≥100 Hz 且丢 ≤0.1%、0x9A ≤1%、无 100 ms 静默；「台间 ≤5%」作废。 | 未批 | 会话 `2026-11-17T21-08-40_accept_switch_10min` | 两块 PCAN |
 | 有效 | 残丢根因＝1 Hz 边界 5 连发（w0 在 plan 前；gap<0.5 ms 丢 36/49%）；设备底噪 0.025–0.07%。修复：w0 后置、last_tx 硬卡、过期槽丢弃、`_wait_until` 忙等、逐台 AIMD/EWMA、未回包计数、report 快照。2.0 ms 不是 bug。 | 未批 | P1 复算；27 pytest | 双总线 |
 | 有效 | #1 显示 -125.1° 的根因：`MultiBusRunner._pump` 调 `parse_reply(..., None)` 漏传 registry cfg，V3 原始角未除 gear/dir，`v3_apply_92` 又乘回；已改为传 cfg，显示 2.775°。未改任何位置/角度数据。 | 未批 | 2026-11-17 复现/修复；multi.py | V3 电机 |
@@ -55,7 +55,7 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 
 - 先跑离线测试，再碰真机；真机前确认机械臂处于安全姿态、有人扶/急停可用。
 - 不要手工起第二份 node/runner；device.py 的独占闸会报错，不要绕过。
-- 只读栈不要发写帧；写路径仅 allow_write 台架用。gateway 的 `allow_can_send=false` 会丢弃界面的写指令。
+- 只读栈不要发写帧；写路径仅 allow_write 台架用（2026-11-17 已验，生产回 false）。gateway 的 `allow_can_send=false` 会丢弃界面的写指令；joint 通道由 `allow_joint_cmd` 控制。
 
 ## 3. 接口与数据
 
