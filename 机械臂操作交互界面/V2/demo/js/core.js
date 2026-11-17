@@ -348,7 +348,7 @@ window.APP = window.APP || {};
   function Motor(cfg) {
     Object.assign(this, cfg);
     this.raw = this.initialRaw();
-    this.online = cfg.online !== false;
+    this.online = cfg.online === true;   // 新加/新载入的电机先离线，等真机状态或遥测到达再置在线
     this.disabled = false;   // 0x80 后为 true；首次运动自动发 stop-hold 恢复，不再要求点「使能」
     this.current = 0;
     this.velDps = 0;
@@ -1512,10 +1512,20 @@ window.APP = window.APP || {};
         if (st && typeof st.estop === "boolean" && st.estop !== mock.estop) {
           mock.setEstop(st.estop, { fromGamepad: true });
         }
-        /* 2026-11-17：旧控制器的 gamepad-ctl 里还留着 restGate=true 的陈旧状态，
-           新只读节点不再维护这个门；连上/刷新时若照旧拉它，会无条件弹“掉电确认”。
-           掉电门改为只由界面自己从状态流判断（见 status 处理里的 2.5 s 间隔判据），
-           这里只同步急停，不再用 Jetson 的 restGate 开关界面。 */
+        /* 2026-11-18：生产路径回到旧栈，restGate 是手柄节点的真状态；刷新/重连必须
+           把它拉回界面，否则门开着而新页面会静默放行运动（11-18 事故后的安全缺口）。
+           新只读栈用 mode=6 + lock_reason=3 标识，它不维护这个门，命中时跳过同步。 */
+        var _readOnlyStack = REAL.status && Number(REAL.status.mode) === 6
+          && Number(REAL.status.lock_reason) === 3;
+        if (st && typeof st.restGate === "boolean" && !_readOnlyStack) {
+          if (st.restGate && !REAL.restGate) {
+            REAL.restGate = true;
+            bus.emit("rest-gate", { lost: [], all: true, status: REAL.status, source: "ctl" });
+          } else if (!st.restGate && REAL.restGate) {
+            REAL.restGate = false;
+            bus.emit("rest-gate-cleared", { text: "", passive: true });
+          }
+        }
       }).catch(function () { /* 服务未开时静默；不要干扰真机遥测 */ });
     },
     gamepadCtl: function (obj) {
