@@ -6,14 +6,22 @@
 
 热插拔语义（用户 2026-11-17 要求）：
 - 总线清单周期性重扫；新增总线立刻纳入，消失的总线其电机重新探测落位；
-- 电机在哪条总线由 `router.probe()` 当场问出来，配置里**不存总线绑定**。
+- 电机在哪条总线由适配器当场问出来，配置里**不存总线绑定**。
+
+2026-11-18 P0（总线/探针）：
+- 探测先判总线是否回灌 TX（PCAN 自收），避免把盲扫范围内的 ID 全部当成在线；
+  判别用的 canary 是一条只读查询（0x9C 读数，发往未登记/未占用地址），由适配器组帧；
+- 重探测拆成窗口末尾的小分片，只探候选总线/候选 ID，其它总线不再停 ≥100 ms；
+- 瞬时 EAGAIN 只丢单帧并计数；bus-off 才摘总线并闩锁，单次错误不触发整栈重探。
 """
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import time
+from collections import deque
 from pathlib import Path
 
 from arm_protocol.capability import CapabilityBook, from_registry, load_profile
@@ -21,7 +29,7 @@ from arm_protocol.motor import MotorDeviceAdapter
 
 from .adapter import DeviceAdapter
 from .blackbox import BlackBox
-from .bus import BusPool
+from .bus import BusFaultError, BusPool, BusTransientError
 from .command import CommandPort, PRIORITY_ALGORITHM, PRIORITY_SAFETY, SubmitResult
 from .imu_link import ImuSession
 from .recorder import SessionRecorder
@@ -30,6 +38,51 @@ from .runner import _load_registry, _stats
 from .safety import SafetySupervisor
 from .scheduler import AdaptiveScale, Scheduler
 from .state_cache import StateCache
+
+
+# 与 bus.py 同一口径：这些 errno 只代表这一帧没挤进发送队列，不代表总线坏了。
+_TRANSIENT_ERRNOS = frozenset({
+    errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR, errno.ENOBUFS,
+})
+
+
+def _is_transient_tx(exc: BaseException) -> bool:
+    return isinstance(exc, BusTransientError) or \
+        getattr(exc, "errno", None) in _TRANSIENT_ERRNOS
+
+
+class _BusProbeView:
+    """把总线池收窄成「一条总线 + 一个探测者」的视图。
+
+    探测必须**只碰候选总线**：其它总线的帧仍由 runner 正常抽包/解析，不能因为
+    一条总线在探测就把别的总线晾着（2026-11-18：其它总线不得出现 ≥100 ms 空洞）。
+    """
+
+    def __init__(self, runner: "MultiBusRunner", bus: str):
+        self.runner = runner
+        self.bus = bus
+
+    def paths(self) -> list[str]:
+        return [self.bus]
+
+    def send(self, path: str, can_id: int, data: bytes) -> int:
+        return self.runner.pool.send(path, can_id, data)
+
+    def collect(self, timeout: float = 0.0):
+        frames = self.runner.pool.collect(timeout=timeout)
+        if frames:
+            self.runner._ingest(frames)
+        # 安全帧不因探测而延迟；普通指令保持排队，由窗口内的正常路径发。
+        if self.runner.allow_write and self.runner.safety is not None:
+            try:
+                self.runner._service_write_path(
+                    time.perf_counter_ns(), poll_silence=False)
+            except Exception:
+                pass
+        return [f for f in frames if f[0] == self.bus]
+
+    def down(self) -> dict:
+        return self.runner.pool.down()
 
 
 class MultiBusRunner:
@@ -43,7 +96,9 @@ class MultiBusRunner:
                  stop_event=None, adapter: DeviceAdapter | None = None,
                  allow_write: bool = False,
                  port: CommandPort | None = None,
-                 safety: SafetySupervisor | None = None):
+                 safety: SafetySupervisor | None = None,
+                 probe_chunk_ids: int = 8, motor_timeout_s: float = 2.0,
+                 probe_retry_s: float = 5.0):
         self.book = book
         # 设备协议由应用层注入；默认是麦塔电机适配器。通信层不认识任何命令字。
         self.adapter: DeviceAdapter = adapter or MotorDeviceAdapter()
@@ -93,9 +148,27 @@ class MultiBusRunner:
         # 每台最近一次回复的 perf_counter。用于「电机换到另一条已打开的总线」时
         # 触发重探测：总线集合没变，rescan 看不出来，只能靠回复超时发现。
         self._last_rx: dict[int, float] = {}
-        self._motor_timeout_s = 2.0
+        self._motor_timeout_s = float(motor_timeout_s)
         self._last_bus_stats: dict = {}
         self._cpu_pct: float | None = None
+
+        # ---- 协作式重探测（2026-11-18 P0）---------------------------------
+        # 旧实现一发现掉线/新增/静默就在窗口之间调阻塞式 _discover()，整栈一起停
+        # 1 s 以上；现在只把候选 ID 排队，每个窗口末尾只探一个 chunk（≤8 个 ID），
+        # 其它总线只被推迟一个 chunk 的时间（约 60 ms，< 100 ms）。
+        self._probe_requests: list[dict] = []
+        self._probe_blind_buses: set[str] = set()
+        # 已落位但总线掉线/拔掉的电机；总线再出现时要绕过冷却立刻重探，
+        # 否则「唯一一条总线拔掉再插回」会永远找不到原来的电机。
+        self._lost_ids: set[int] = set()
+        self._probe_task: dict | None = None
+        self._probe_chunk_ids = max(1, int(probe_chunk_ids))
+        self._probe_retry_s = max(0.0, float(probe_retry_s))
+        self._last_probe_cycle_end = 0.0
+        self._probe_cycles = 0
+        self._probe_chunks = 0
+        self._probe_chunk_failures = 0
+        self._probe_last_error = ""
         # 写帧白名单：只认 registry 里已有的 ID。盲发现只入只读轮询，永不进写路径
         # （第 2 段接写帧时，必须用这个集合做最后一道闸）。
         self.write_allowed = {m.motor_id for m in book.motors}
@@ -176,11 +249,65 @@ class MultiBusRunner:
             self.disabled.discard(int(mid))
 
     # ---- 发现与分配 -----------------------------------------------------
+    def _canary_frame(self, known) -> tuple[int, bytes] | None:
+        """让适配器给一条只读查询 canary，地址选未登记/未占用的 ID。
+
+        通信层不写死命令字与地址换算：候选 ID 来自适配器给的扫描集合，
+        canary 的 CAN ID/payload 由适配器的 canary_frame() 组；已登记电机的
+        ID 一律跳过——canary 绝不发往任何一台真实登记的电机。
+        """
+        builder = getattr(self.adapter, "canary_frame", None)
+        if builder is None:
+            return None
+        try:
+            scan = self.adapter.scan_ids(known)
+        except Exception:
+            scan = list(known)
+        occupied = {int(m) for m in known}
+        for mid in scan:
+            try:
+                mid = int(mid)
+            except (TypeError, ValueError):
+                continue
+            if mid in occupied:
+                continue
+            try:
+                frame = builder(mid)
+                return int(frame[0]), bytes(frame[1])
+            except Exception:
+                continue
+        return None
+
+    def _detect_self_echo(self, paths: list[str] | None = None) -> None:
+        """让总线池判断自己是否回灌 TX；旧假池/WritePool 没有该方法就跳过。
+
+        canary 必须是**只读协议查询**（0x9C 读数），CAN ID/payload 由适配器给，
+        地址选一个未登记/未占用的 ID；本层不造帧、不发往已登记电机。
+        """
+        detect = getattr(self.pool, "detect_self_echo", None)
+        if detect is None:
+            return
+        canary = self._canary_frame([m.motor_id for m in self.book.motors])
+        if canary is None:
+            return
+        try:
+            out = detect(canary, paths=paths) if paths is not None else detect(canary)
+        except Exception as exc:
+            self._probe_last_error = f"echo:{type(exc).__name__}: {exc}"
+            return
+        if not self.quiet:
+            echo_buses = [p for p, v in out.items() if v]
+            if echo_buses:
+                print(f"[multi] 检测到自收回灌 {echo_buses}，已启用逐字节回显过滤",
+                      flush=True)
+
     def _discover(self) -> Assignment:
         self.pool.set_devices(self.devices or None)
         self.pool.open_all()
+        # 先判自收，再探测：PCAN 若把 TX 回灌到 RX，盲扫会把全部 ID 都当成在线。
+        self._detect_self_echo()
         known = [m.motor_id for m in self.book.motors]
-        # 盲扫范围由适配器给（当前 1–32）。只发适配器的探针命令（只读），
+        # 盲扫范围由适配器给（通信层不写死台数/ID）。只发适配器的探针命令（只读），
         # 回复做帧形校验；新 ID 只进只读轮询，写帧白名单仍是 registry。
         scan = self.adapter.scan_ids(known)
         reach, protos = self.adapter.probe(self.pool, scan)
@@ -196,7 +323,12 @@ class MultiBusRunner:
         if not self.quiet:
             print(f"[multi] 总线 {self.pool.paths()}；分配 {self.assigned.to_dict()}；"
                   f"未落位 {self.assigned.unmapped}", flush=True)
-        self._last_probe = time.perf_counter()
+        self._last_probe = now
+        self._last_probe_cycle_end = now
+        self._probe_requests = []
+        self._probe_blind_buses = set()
+        self._probe_task = None
+        self._lost_ids = set(self.assigned.unmapped)
         return self.assigned
 
     def _add_discovered(self, mid: int, proto: str) -> None:
@@ -238,17 +370,213 @@ class MultiBusRunner:
         """已落位但超过 _motor_timeout_s 没有回复的电机。
 
         电机从一条已打开的总线换到另一条时，总线集合不变、rescan 无变化；
-        只能靠回复超时发现，然后重探测（_discover 会扫所有总线并重分配）。
+        只能靠回复超时发现，然后只把这些候选 ID 排队重探（不扫全栈）。
         """
         now = time.perf_counter() if now is None else now
         return sorted(
             mid for mid in self.assigned.mapping
             if now - self._last_rx.get(mid, 0.0) > self._motor_timeout_s)
 
+    def _queue_probe(self, ids, reason: str, buses=None) -> None:
+        """只把候选 ID 排进队列；真正的探测在窗口末尾分片执行。"""
+        ids = sorted({int(m) for m in ids})
+        if not ids:
+            return
+        self._probe_requests.append({
+            "ids": ids,
+            "buses": sorted(buses) if buses is not None else None,
+            "reason": reason,
+        })
+
+    def _detach_bus(self, bus: str) -> list[int]:
+        """把一条故障/拔掉的总线从分配里摘掉，返回需要重找落位的电机。"""
+        lost = sorted(mid for mid, b in list(self.assigned.mapping.items())
+                      if b == bus)
+        for mid in lost:
+            self.assigned.mapping.pop(mid, None)
+        self._lost_ids.update(lost)
+        if lost:
+            self._rebuild()
+        return lost
+
+    def _build_probe_task(self) -> dict | None:
+        """把排队请求合并成 (候选总线, ID 片) 队列；重复 ID 只探一次。"""
+        live = self.pool.paths()
+        if not live or not (self._probe_requests or self._probe_blind_buses):
+            return None
+        known = {m.motor_id for m in self.book.motors}
+        per_bus: dict[str, set[int]] = {}
+        blind = sorted(self._probe_blind_buses & set(live))
+        if blind:
+            try:
+                blind_ids = [m for m in self.adapter.scan_ids(sorted(known))
+                             if m not in known]
+            except Exception:
+                blind_ids = []
+            for b in blind:
+                per_bus.setdefault(b, set()).update(blind_ids)
+        reasons = []
+        for req in self._probe_requests:
+            reasons.append(req.get("reason", ""))
+            buses = req["buses"] if req["buses"] is not None else live
+            for b in buses:
+                if b in live:
+                    per_bus.setdefault(b, set()).update(req["ids"])
+        self._probe_requests = []
+        self._probe_blind_buses = set()
+        parts = {}
+        for b, ids in per_bus.items():
+            sids = sorted(ids)
+            parts[b] = [sids[i:i + self._probe_chunk_ids]
+                        for i in range(0, len(sids), self._probe_chunk_ids)]
+        # 轮转：A 的第一片、B 的第一片、A 的第二片…… 后一条总线不会被前一条的
+        # 盲扫（多片）饿到最后。
+        chunks = deque()
+        for i in range(max((len(v) for v in parts.values()), default=0)):
+            for b, pp in parts.items():
+                if i < len(pp):
+                    chunks.append((b, pp[i]))
+        if not chunks:
+            return None
+        return {"chunks": chunks, "reach": {}, "protos": {}, "targets": set(),
+                "started": time.perf_counter(), "chunks_done": 0,
+                "reasons": sorted(set(r for r in reasons if r))}
+
+    def _probe_step(self) -> bool:
+        """执行一个探测分片（≤ probe_chunk_ids 个 ID），返回是否处理了任务。"""
+        task = self._probe_task
+        if task is None:
+            return False
+        live = set(self.pool.paths())
+        while task["chunks"]:
+            bus, ids = task["chunks"].popleft()
+            if bus not in live:
+                continue
+            view = _BusProbeView(self, bus)
+            try:
+                reach, protos = self.adapter.probe(view, ids)
+            except Exception as exc:
+                self._probe_chunk_failures += 1
+                self._probe_last_error = f"{type(exc).__name__}: {exc}"
+                live = set(self.pool.paths())
+                if isinstance(exc, BusFaultError) or bus not in live:
+                    lost = self._detach_bus(bus)
+                    if lost:
+                        self._queue_probe(lost, "bus_fault",
+                                          buses=sorted(live))
+                continue
+            self._probe_chunks += 1
+            task["chunks_done"] += 1
+            # 只有真正问过（无论回没回）才把 ID 计入 targets：探测抛异常时保留
+            # 旧映射，避免一次 EAGAIN 把整台电机判成未落位。
+            task["targets"].update(ids)
+            for mid, buses in reach.items():
+                if buses:
+                    task["reach"].setdefault(int(mid), set()).update(buses)
+            task["protos"].update(protos)
+            if not task["chunks"]:
+                self._finish_probe(task)
+            return True
+        # 队列里全是已消失的总线：直接收尾，别让任务永远挂着。
+        self._finish_probe(task)
+        return True
+
+    def _finish_probe(self, task: dict) -> None:
+        """把探测结果合并进分配：保留未涉及且仍活着的映射，其余按本次结果重排。"""
+        live = set(self.pool.paths())
+        targets = set(task["targets"])
+        prev = dict(self.assigned.mapping)
+        reach: dict[int, set[str]] = {}
+        for mid, bus in prev.items():
+            if mid not in targets and bus in live:
+                reach[mid] = {bus}
+        for mid, buses in task["reach"].items():
+            reach.setdefault(int(mid), set()).update(
+                b for b in buses if b in live)
+        known = {m.motor_id for m in self.book.motors}
+        for mid in sorted(m for m, bs in reach.items() if bs and m not in known):
+            self._add_discovered(mid, task["protos"].get(mid, "V3"))
+        self.assigned = assign(self.book, reach, prev=prev)
+        self._lost_ids.difference_update(self.assigned.mapping)
+        self._lost_ids.update(self.assigned.unmapped)
+        now = time.perf_counter()
+        for mid in self.assigned.mapping:
+            # 探测刚确认可达的电机重新记基准；不能让它继承“静默了 10 s”的旧基准。
+            if mid in targets or mid not in self._last_rx:
+                self._last_rx[mid] = now
+        self._rebuild()
+        self._probe_task = None
+        self._last_probe_cycle_end = now
+        self._probe_cycles += 1
+        if not self.quiet:
+            print(f"[multi] 重探测 {sorted(targets)} 完成；分配 "
+                  f"{self.assigned.to_dict()}；未落位 {self.assigned.unmapped}",
+                  flush=True)
+
+    def _service_probe(self) -> bool:
+        """窗口末尾最多执行一个探测分片；暂停/安全闩锁期间不探测。"""
+        if self.paused:
+            return False
+        if self.safety is not None and self.safety.latched:
+            return False
+        if self.stop_event is not None and self.stop_event.is_set():
+            return False
+        if self._probe_task is None:
+            self._probe_task = self._build_probe_task()
+            if self._probe_task is None:
+                return False
+        return self._probe_step()
+
+    def _rebalance(self, now: float) -> None:
+        """周期对账：总线增减、掉线迁移、静默/未落位重探；全部后台化。"""
+        opened, removed = self.pool.rescan()
+        live = self.pool.paths()
+        live_set = set(live)
+        if opened:
+            if not self.quiet:
+                print(f"[multi] 总线新增 {opened}", flush=True)
+            # 新总线先判自收，并盲扫一次未知 ID（同样分片，不阻塞其它总线）。
+            self._detect_self_echo(paths=opened)
+            self._probe_blind_buses.update(opened)
+            # 重插/新增的总线：掉线/未落位的电机要立刻在这条新总线上重探，
+            # 不受 5 s 冷却限制，否则「唯一总线拔插」永远回不来。仍在别的活总线上
+            # 的已知电机不在这里扫，交给 2 s 静默检测（避免把 A 上的电机误摘）。
+            missing = sorted(self._lost_ids | set(self.assigned.unmapped))
+            if missing:
+                self._queue_probe(missing, "bus_open", buses=opened)
+        down = self.pool.down()
+        for bus in sorted(set(down) | set(removed)):
+            if bus in live_set:
+                continue
+            lost = self._detach_bus(bus)
+            if lost:
+                if not self.quiet:
+                    print(f"[multi] 总线 {bus} 不可用，{lost} 待重落位", flush=True)
+                self._queue_probe(lost, "bus_down", buses=sorted(live_set))
+        due = (now - self._last_probe_cycle_end) >= self._probe_retry_s
+        stale = self._stale_motors(now)
+        candidates = sorted(set(stale) | self._lost_ids
+                            | set(self.assigned.unmapped))
+        if candidates and due:
+            if not self.quiet:
+                print(f"[multi] 电机静默/未落位 {candidates}，排队重探", flush=True)
+            self._queue_probe(candidates,
+                              "stale" if stale else "unmapped",
+                              buses=sorted(live_set))
+
+    def probe_stats(self) -> dict:
+        return {"cycles": self._probe_cycles, "chunks": self._probe_chunks,
+                "chunk_failures": self._probe_chunk_failures,
+                "active": self._probe_task is not None,
+                "queued": len(self._probe_requests),
+                "blind_buses": sorted(self._probe_blind_buses),
+                "last_error": self._probe_last_error}
+
     # ---- 收发 -----------------------------------------------------------
-    def _pump(self) -> int:
+    def _ingest(self, frames) -> int:
+        """解析一批原始帧；正常轮询与探测视图共用，探测时其它总线的帧也照常入缓存。"""
         n = 0
-        for bus, can_id, data, t_ns in self.pool.collect(timeout=0):
+        for bus, can_id, data, t_ns in frames:
             if self.recorder:
                 self.recorder.record(t_ns, can_id, data, tx=False)
             if self.blackbox:
@@ -279,6 +607,9 @@ class MultiBusRunner:
                         print(f"[multi] on_reply 异常：{type(exc).__name__}: {exc}", flush=True)
             n += 1
         return n
+
+    def _pump(self) -> int:
+        return self._ingest(self.pool.collect(timeout=0))
 
     def pause(self, seconds: float) -> None:
         """暂停总线调度（设零等独占流程）；0 表示立即恢复。
@@ -320,7 +651,10 @@ class MultiBusRunner:
         }
 
     def _send(self, bus: str, mid: int, cmd: int) -> bool:
-        """发一帧查询；失败要计数后**继续抛**（调用方据此重新发现总线）。"""
+        """发一帧查询；失败计数后**继续抛**，由调用方按瞬时/故障分流。
+
+        瞬时（EAGAIN 等）只丢这一帧、本窗口继续；故障才摘该总线并排队重探。
+        """
         if self.paused:
             self._note_tx_fail(mid, cmd, "paused")
             return False
@@ -328,8 +662,18 @@ class MultiBusRunner:
             mid, cmd, self._proto.get(mid, "V44"))
         try:
             t_ns = self.pool.send(bus, can_id, payload)
+        except BusTransientError as exc:
+            # 瞬时 EAGAIN：只丢这一帧，总线不摘、不重探；调用方本窗口继续。
+            self._note_tx_fail(mid, cmd, "bus_transient")
+            raise
+        except BusFaultError as exc:
+            self._note_tx_fail(mid, cmd, f"bus_fault:{type(exc).__name__}")
+            raise
         except Exception as exc:
-            self._note_tx_fail(mid, cmd, f"bus_error:{type(exc).__name__}")
+            if _is_transient_tx(exc):
+                self._note_tx_fail(mid, cmd, "bus_transient")
+            else:
+                self._note_tx_fail(mid, cmd, f"bus_error:{type(exc).__name__}")
             raise
         self.sent[(mid, cmd)] = self.sent.get((mid, cmd), 0) + 1
         self.tx_ns.setdefault(mid, []).append(t_ns)
@@ -468,16 +812,10 @@ class MultiBusRunner:
                     self.stop_event is not None and self.stop_event.is_set()):
                 now = time.perf_counter()
                 if now - self._last_probe >= rebalance_s:
-                    opened, removed = self.pool.rescan()
-                    stale = self._stale_motors(now)
-                    # 总线增减要重探测；有电机暂时没落位、或有已落位电机静默
-                    # （可能换到另一条已打开的总线）时也要再探测。
-                    if opened or removed or self.assigned.unmapped or stale:
-                        if not self.quiet and (opened or removed):
-                            print(f"[multi] 总线变化 +{opened} -{removed}", flush=True)
-                        if not self.quiet and stale:
-                            print(f"[multi] 电机静默 {stale}，重探测总线", flush=True)
-                        self._discover()
+                    # 只做对账并把候选 ID 排队；真正的探测在窗口末尾分片执行，
+                    # 不再在窗口之间阻塞式重扫整栈（2026-11-18：其它总线 ≥100 ms 空洞）。
+                    self._rebalance(now)
+                    self._last_probe = now
 
                 win_book = dict(self._subbook)
                 plan = {b: self._sched[b].plan(
@@ -494,6 +832,7 @@ class MultiBusRunner:
                 recv0 = dict(self.recv)
                 win_end = w0 + window_s
                 aborted = False
+                dead: set[str] = set()
                 while time.perf_counter() < win_end:
                     if self.paused:
                         # 暂停（设零/复位等独占流程）：不排查询、不做静默判定，
@@ -507,6 +846,8 @@ class MultiBusRunner:
                     self._service_write_path(time.perf_counter_ns())
                     best = None
                     for bus, p in plan.items():
+                        if bus in dead:
+                            continue
                         if idx[bus] < len(p.slots):
                             at = w0 + p.slots[idx[bus]].at_s
                             if best is None or at < best[0]:
@@ -537,20 +878,35 @@ class MultiBusRunner:
                     try:
                         self._send(bus, mid, slot.command)
                     except Exception as exc:
+                        if _is_transient_tx(exc):
+                            # 单帧 EAGAIN：丢这一帧，本窗口继续；不摘总线、不重探。
+                            continue
                         if not self.quiet:
-                            print(f"[multi] {bus} 发送失败，重新发现：{exc}", flush=True)
-                        self._discover()
-                        aborted = True
-                        break
+                            print(f"[multi] {bus} 发送失败，摘除该总线：{exc}",
+                                  flush=True)
+                        dead.add(bus)
+                        lost = self._detach_bus(bus)
+                        if lost:
+                            self._queue_probe(lost, "bus_fault",
+                                              buses=self.pool.paths())
+                        if all(b in dead for b in plan):
+                            aborted = True
+                            break
+                        continue
                     self._last_tx[mid] = time.perf_counter()
                     self._pump()
 
-                # 窗口末尾留 20 ms 让在途回包落地，再用「未回包数」的增量判丢：
+                # 窗口末尾：先执行一个探测分片（≤8 个 ID，约 60 ms），把重探测
+                # 摊到多个窗口；其它总线只被推迟这一片，不会停整栈。没有分片要做时
+                # 仍留 20 ms 让在途回包落地，再用「未回包数」的增量判丢：
                 # 不再用 sent_ok/recv 差值——那会把上一窗的迟到回包算成本窗丢包，
                 # 出现负丢包（2026-11-17 P1 实锤）。
-                GRACE_S = 0.02
-                t_grace = time.perf_counter() + GRACE_S
-                while time.perf_counter() < t_grace:
+                did_probe = False
+                if (self._probe_task is not None or self._probe_requests
+                        or self._probe_blind_buses):
+                    did_probe = self._service_probe()
+                t_after = time.perf_counter() + (0.002 if did_probe else 0.02)
+                while time.perf_counter() < t_after:
                     self._pump()
                     time.sleep(0.0005)
                 for bus, subbook in win_book.items():
@@ -651,6 +1007,7 @@ class MultiBusRunner:
             "command_port": self.port.stats() if self.port is not None else None,
             "write_path": self.write_stats(),
             "buses": self._last_bus_stats,
+            "probe": self.probe_stats(),
             "assignment": self.assigned.to_dict(),
             "per_motor": per,
             "windows": reports[-8:],

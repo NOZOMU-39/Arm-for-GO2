@@ -31,7 +31,7 @@ from rclpy.node import Node
 from std_msgs.msg import Header, String
 
 from arm_controller.calib import apply_calibration
-from arm_controller.commands import plan_command
+from arm_controller.commands import plan_command, plan_hold_frame
 from arm_controller.enable_guard import DisableTracker, command_allowed
 from arm_controller.move_confirm import MoveConfirm
 from arm_controller.registry import RegistryStore, load_list
@@ -54,10 +54,13 @@ from arm_protocol.bytes_ops import pad8
 from arm_protocol.capability import from_registry, load_profile
 from arm_protocol.errors import err_text
 
-from .command import PRIORITY_ALGORITHM, PRIORITY_SAFETY
-from .recovery import QUERY_70, RecoveryGate
+from .command import PRIORITY_ALGORITHM, PRIORITY_SAFETY, STOP_KIND
+from .recovery import (
+    HOLD_NONE, HOLD_STOPPED, HOLD_TIMEOUT, MODE_POSITION, QUERY_70, STATE_FAILED,
+    STATE_OK, ModeProbe, StopHoldTracker,
+)
 from .runner import ReadOnlyRunner, _load_registry
-from .write_stats import TxStats, error_flag
+from .write_stats import TxStats, drive_err_block, error_flag
 
 ONLINE_WINDOW_S = 0.6          # 超过这么久没收到该台任何回复，判离线
 LOCK_REASON_OTHER = 3          # 只读/安全层闩锁，未接管写路径
@@ -148,12 +151,17 @@ class CommNode(Node):
         # 0x9A 的 err 位与 0x70 的运行模式：MotorState.error 与 /arm/write_stats 都要用。
         self._drive_err: dict[int, int] = {}
         self._drive_mode: dict[int, int] = {}
-        # 0x70 runmode 恢复门（task-11）：kind=3 发出 0x81 只代表"停止保持"，
-        # task-10 实测 #2 在 0x80 之后 0x70 回 runmode=0；此时若把 armed 置真，
-        # 下一条 kind=1 的 0xA4 会被驱动静默忽略（2026-11-18 事故同型）。
-        # 只有 begin 之后读到 runmode=3 且 0x9A err=0 才恢复 armed/放行运动帧。
-        self._recovery = RecoveryGate()
-        self._recovery_seq: dict[int, int] = {}   # 等待确认的 kind=3 seq
+        # 0x70/0x9A **只做诊断**（2026-11-18 P0，日志/2026-11-18_新栈转产方案.md §1）：
+        # 不再用 runmode=3 阻断 preArm/位置帧。诊断结论只写日志与 /arm/write_stats，
+        # 不改变 armed、不延迟 cmd_result、不拦运动帧。
+        self._probe = ModeProbe()
+        # 停止保持确认（0x81 / V3 的 0xA4 到底停没停住）+ 失能顺序门槛：
+        # 无抱闸的臂上 0x80 = 自由落体，必须先确认停住再失能。
+        self._hold = StopHoldTracker()
+        self._disable_wait: dict[int, tuple[int, float, str]] = {}  # mid -> (seq, 起始, 描述)
+        self._hold_escalated: dict[int, float] = {}   # mid -> 已升级整臂停止的时刻
+        # 角度帧到达时刻（0x9C/0x92）：停止确认只认新的角度帧，0x9A/0x70 心跳不算证据
+        self._angle_recv: dict[int, float] = {}
         # 第 3 段「算」：默认 Passthrough（无输入就返回空，不猜不补）；接口契约见 arm_controller/algorithm.py
         self.algorithm = Passthrough()
         self._algorithm_hz = max(1.0, min(50.0, float(self.get_parameter("algorithm_hz").value)))
@@ -188,12 +196,14 @@ class CommNode(Node):
         self.create_timer(0.05, self._jog_watchdog, callback_group=self._cmd_group)
         self.create_timer(0.02, self._tick_disables, callback_group=self._cmd_group)
         self.create_timer(0.02, self._tick_stops, callback_group=self._cmd_group)
+        # 停止保持验收 + 失能顺序（50 Hz，纯内存比较，不占总线）
+        self.create_timer(0.02, self._tick_hold, callback_group=self._cmd_group)
         self.create_timer(0.1, self._tick_moves, callback_group=self._cmd_group)
         self.create_timer(1.0 / self._remote_hz, self._tick_remote, callback_group=self._cmd_group)
         self.create_timer(1.0 / self._algorithm_hz, self._tick_algorithm, callback_group=self._cmd_group)
-        # 恢复门 10 Hz：发 0x70 查询并结算（不阻塞 executor，不 wait 回包）
-        self.recover_timer = self.create_timer(0.1, self._tick_recovery,
-                                               callback_group=self._cmd_group)
+        # 诊断探针 10 Hz：发 0x70 只读查询并记录驱动的运行模式（不阻塞、不 gate）
+        self.probe_timer = self.create_timer(0.1, self._tick_probe,
+                                             callback_group=self._cmd_group)
 
         self.state_timer = self.create_timer(
             1.0 / float(self.get_parameter("state_hz").value), self._publish_states)
@@ -233,8 +243,8 @@ class CommNode(Node):
             _err = int(_vals.get("err") or 0)
             _prev = self._drive_err.get(mid)
             self._drive_err[mid] = _err
-            # 喂给 0x70 恢复门：err 非 0 立即判失败（只认 begin 之后的回包）
-            self._recovery.observe_err(mid, _err, time.monotonic())
+            # 喂给 0x70 诊断探针（只记录；不改变 armed/不拦运动帧）
+            self._probe.observe_err(mid, _err, time.monotonic())
             if _err and _err != _prev:
                 self._last_alarm = (f"#{m['name']} 驱动报错: "
                                     + err_text(_err, m.get("proto", "V44")))
@@ -243,8 +253,8 @@ class CommNode(Node):
             _mode = _vals.get("mode")
             if _mode is not None:
                 self._drive_mode[mid] = int(_mode)
-                # 恢复门只认"驱动自己报的位置环"，不认 node 的推断
-                self._recovery.observe_mode(mid, int(_mode), time.monotonic())
+                # 诊断探针只记"驱动自己报的运行模式"，不作为放行条件
+                self._probe.observe_mode(mid, int(_mode), time.monotonic())
         if _cmd == 0x80:
             # 失能回显: 与发出去的 0x80 对应(全零回显帧), 用于确认失能真的落地。
             with self._disable_lock:
@@ -252,6 +262,9 @@ class CommNode(Node):
             if ack_seq is not None:
                 self.get_logger().info(f"DISABLE #{m['name']} 回显确认")
                 self._cmd_result(ack_seq, mid, 4, True, "失能回显确认")
+        if _cmd in (0x9C, 0x92):
+            # 停止保持验收只认"新的角度帧"：0x9A/0x70 只刷新心跳，不能证明角度新鲜
+            self._angle_recv[mid] = time.monotonic()
         first = update_from_parse(m, view, parsed, self.tracks, time.time())
         if first:
             # 越限新触发: 只读模式只报警不发 0x81(用户要求绝不写电机)
@@ -311,6 +324,16 @@ class CommNode(Node):
             return
         if kind == KIND_STOP:
             self._send_stop_and_repeat(mid)
+            return
+        # 0x9A 驱动保护位接入运动联锁（2026-11-18 转产方案 §1）：过流/过压/堵转等
+        # 关键位没清之前，算法位置/速度帧一律不发（停止保持不受影响，必须还能停）。
+        _blocked, _err_why = drive_err_block(int(self._drive_err.get(mid, 0)),
+                                             m.get("proto", "V44"))
+        if _blocked:
+            self._last_alarm = (f"算法 {_err_why} #{m['name']}："
+                                + err_text(int(self._drive_err.get(mid, 0)),
+                                           m.get("proto", "V44")))
+            self.get_logger().warn(self._last_alarm)
             return
         if kind == KIND_POSITION:
             v = self.views.get(mid)
@@ -426,12 +449,18 @@ class CommNode(Node):
             return
         now = time.time()
         runner_stats = getattr(self.runner, "write_stats", None)
+        # 真正在线的电机（"按真正上线电机计数"：离线台的停止等待不算没停住）
+        online_ids = [mid for mid, v in self.views.items()
+                      if v.last_recv_ts is not None and (now - v.last_recv_ts) < ONLINE_WINDOW_S]
         body = {
             "allow_write": bool(self.allow_write),
             "read_only": bool(self._read_only),
             "arm": self.tx.snapshot(),
             "runner": runner_stats() if callable(runner_stats) else None,
-            "recovery": self._recovery.snapshot(time.monotonic()),
+            # 0x70/0x9A 只做诊断，不参与放行（2026-11-18 P0）
+            "probe": self._probe.snapshot(time.monotonic()),
+            # 停止保持验收（停止帧发了几次、角度/速度是否已停住、超时升级）
+            "stop_hold": self._hold.snapshot(time.monotonic(), online=online_ids),
             "motors": {},
         }
         for mid, view in self.views.items():
@@ -467,7 +496,6 @@ class CommNode(Node):
         "paused": "总线暂停中(设零/复位)，普通写帧暂不发",
         "arm_disabled_0x81": "已失能：0x81 会重新上力，已拦下",
         "unmapped_bus": "该台没有落位总线(离线/未发现)",
-        "recovering": "recovering：0x70 恢复确认中(runmode≠3)，运动帧暂不放行",
     }
 
     @classmethod
@@ -494,19 +522,11 @@ class CommNode(Node):
         事后无法回答"这帧到底发没发"。现在逐台逐命令记 tx_ok/tx_fail。
         """
         cmd = int(data[0]) if data else 0
-        # 恢复窗口内只放安全帧（0x80/0x81）：kind=1/2/5/6、算法位置帧、位置确认
-        # 重发全部要拦住——驱动可能仍在 runmode=0，位置帧发出去只会被静默忽略。
-        if data and not reading and cmd not in (0x80, 0x81) \
-                and self._recovery.active(mid):
-            self.tx.fail(mid, cmd, "recovering", kind)
-            self._report_send_fail(seq, mid, kind_num, cmd, kind, "recovering")
-            return False
         # 失能后 0x81 停止保持会重新上力；除显式失能/使能外一律不发。
-        # allow_stop_when_disabled：kind=3 的恢复尝试本身就是"用 0x81 重新上力"，
-        # 但此时不能先把 armed 置真（那是事故同型），所以显式放行这一帧。
+        # allow_stop_when_disabled：kind=3 的停止保持本身就是"用 0x81 重新上力"，
+        # 属于操作者显式动作，放行这一帧（但不等于"已使能"）。
         if data and cmd == 0x81 and self._armed.get(mid) is False \
-                and not allow_stop_when_disabled \
-                and not self._recovery.active(mid):
+                and not allow_stop_when_disabled:
             self.tx.fail(mid, cmd, "arm_disabled_0x81", kind)
             self._report_send_fail(seq, mid, kind_num, cmd, kind, "arm_disabled_0x81")
             return False
@@ -543,16 +563,49 @@ class CommNode(Node):
         self.get_logger().warn(
             f"SEND-FAIL #{self._name(mid)} kind={kind or '-'} 0x{cmd:02X}: {text}")
 
-    def _send_stop_and_repeat(self, mid: int) -> None:
-        """立即发一帧 0x81，并登记 controller 侧重发。"""
-        with self._stop_lock:
-            self._send(mid, pad8(bytes([0x81])), priority=PRIORITY_SAFETY, kind="stop")
-            self._stops.start(mid, time.monotonic())
+    def _hold_frame_for(self, mid: int) -> bytes | None:
+        """V3 停止保持要补的 0xA4 保持帧；非 V3/角度未知/相位未开张 → None（只发 0x81）。
 
-    def _begin_stop_repeat(self, mid: int) -> None:
-        """stop 帧已经发出，只登记后续重发。"""
+        2026-11-18 真机 #1：0x81 只"停"不保持，手能推得动；补一帧 0xA4 到当前显示角
+        才顶得住。判据按**协议能力**（V3 的位置环拿不到保持，必须显式给目标），
+        不按 motor_id —— 换台、换型号只改注册表，不改这里。
+        """
+        m = self._motor(mid)
+        if m is None:
+            return None
+        v = self.views.get(mid)
+        cur = v.last_angle if v is not None else None
+        ready = self.tracks.of(mid).lastEnc is not None
+        hold, why = plan_hold_frame(m, cur, ready)
+        if hold is None and m.get("proto") == "V3":
+            self.get_logger().error(f"V3 保持帧未生成 #{self._name(mid)}: {why}")
+        return hold
+
+    def _send_stop_and_repeat(self, mid: int) -> bool:
+        """立即发一帧 0x81（V3 另带 0xA4 保持帧），登记重发，并开始"停住没有"的确认。
+
+        返回首帧是否进了停止通道。首帧没进也照样开始确认：否则失能顺序会永远等不到
+        结论，问题只会更晚暴露；确认超时由 _tick_hold 升级报警。
+        """
+        hold = self._hold_frame_for(mid)
+        v = self.views.get(mid)
+        now = time.monotonic()
+        self._hold_escalated.pop(mid, None)
+        self._hold.begin(mid, now, v.last_angle if v is not None else None)
+        sent = self._send(mid, pad8(bytes([0x81])), priority=PRIORITY_SAFETY,
+                          kind=STOP_KIND, allow_stop_when_disabled=True)
+        self._hold.note_frame(mid, sent)
         with self._stop_lock:
-            self._stops.start(mid, time.monotonic())
+            self._stops.start(mid, now, hold_frame=hold)
+        if not sent:
+            self.get_logger().error(
+                f"STOP 首帧 #{self._name(mid)} 未发出（见 tx_fail/入队原因）")
+        return sent
+
+    def _begin_stop_repeat(self, mid: int, hold_frame: bytes | None = None) -> None:
+        """首帧 0x81 已由调用方发出，只登记重发（V3 传保持帧 → 重发改发 0xA4）。"""
+        with self._stop_lock:
+            self._stops.start(mid, time.monotonic(), hold_frame=hold_frame)
 
     def _cancel_stop_repeat(self, mid: int) -> None:
         with self._stop_lock:
@@ -575,16 +628,109 @@ class CommNode(Node):
                 self.get_logger().error(f"JOG 看门狗 #{mid} 停车失败: {exc}")
 
     def _tick_stops(self) -> None:
-        """补发 0x81: 单帧可能被电机忽略，客户端重发不可依赖。"""
+        """补发停止帧: 单帧可能被电机忽略，客户端重发不可依赖。
+
+        V3 登记了保持帧时重发的是同一条 0xA4 保持帧而不是 0x81——再发 0x81 会把
+        位置环打掉，锁住后又变成"停在哪算哪"。**每次重发的回执都要检查**：没进停止
+        通道的次数记进 StopHoldTracker，超时由 _tick_hold 升级报警。
+        """
+        if self.stop_event.is_set() or not rclpy.ok():
+            return
+        now = time.monotonic()
         with self._stop_lock:
-            due = self._stops.tick(time.monotonic())
-        for mid in due:
-            try:
-                self._send(mid, pad8(bytes([0x81])), priority=PRIORITY_SAFETY, kind="stop")
-            except Exception as exc:  # noqa: BLE001
-                self.get_logger().error(f"STOP 重发 #{mid} 失败: {exc}")
+            due = self._stops.tick(now)
+            plans = [(mid, self._stops.hold_of(mid)) for mid in due]
+        for mid, hold in plans:
+            frame = hold if hold is not None else pad8(bytes([0x81]))
+            sent = self._send(mid, frame, priority=PRIORITY_SAFETY, kind=STOP_KIND,
+                              allow_stop_when_disabled=True)
+            self._hold.note_frame(mid, sent)
+            if not sent:
+                self.get_logger().error(
+                    f"STOP 重发 #{self._name(mid)} 未发出（见 tx_fail/入队原因）")
             else:
-                self.get_logger().warn(f"STOP 重发 #{mid}: 0x81")
+                self.get_logger().warn(
+                    f"STOP 重发 #{self._name(mid)}: "
+                    + ("0xA4 位置保持帧" if hold is not None else "0x81"))
+
+    def _tick_hold(self) -> None:
+        """停止保持验收 + 失能顺序推进 + 超时升级（50 Hz，纯内存）。
+
+        1) 把最新反馈（角度/速度）喂给 StopHoldTracker，按真正在线电机结算；
+        2) 等确认的失能：确认停住 → 才发 0x80；超时 → 报警并**拒绝失能**
+           （无抱闸的臂上 0x80 = 自由落体，宁可不失能）；
+        3) 停止超时且该台在线 → 报警 + 升级整臂停止（SafetySupervisor.request_stop，
+           闩锁后由安全层持续补发 0x81），并提示物理断电/急停。
+        """
+        if self.stop_event.is_set() or not rclpy.ok():
+            return
+        now = time.monotonic()
+        for mid in self._hold.pending_ids():
+            v = self.views.get(mid)
+            if v is not None:
+                self._hold.observe(mid, now, v.last_angle, v.last_spd,
+                                   recv_ts=self._angle_recv.get(mid))
+        for mid, (seq, _t0, _desc) in list(self._disable_wait.items()):
+            st = self._hold.poll(mid, now)
+            if st == HOLD_STOPPED:
+                self._disable_wait.pop(mid, None)
+                self._finish_disable(mid, seq)
+            elif st == HOLD_TIMEOUT:
+                self._disable_wait.pop(mid, None)
+                why = (f"停止未确认（{self._hold.reason(mid)}），拒绝失能："
+                       "无抱闸的臂失能会自由下落")
+                self._last_alarm = f"#{self._name(mid)} {why}"
+                self.get_logger().error(self._last_alarm)
+                self._cmd_result(seq, mid, 4, False, why)
+            elif st == HOLD_NONE:
+                # 跟踪记录被别的路径撤掉（新的 kind=3/使能抢先）：按未确认处理。
+                self._disable_wait.pop(mid, None)
+                self._cmd_result(seq, mid, 4, False, "停止确认被撤，未失能（请重试）")
+        for mid in list(self._hold.pending_ids()):
+            if self._hold.poll(mid, now) != HOLD_TIMEOUT:
+                continue
+            if mid in self._hold_escalated:
+                continue
+            v = self.views.get(mid)
+            online = bool(v is not None and v.last_recv_ts is not None
+                          and (time.time() - v.last_recv_ts) < ONLINE_WINDOW_S)
+            if not online:
+                # 离线台的等待不算"还没停住"：没有反馈就没有证据，取消等待、不升级。
+                self._hold.cancel(mid)
+                continue
+            self._hold_escalated[mid] = now
+            why = f"#{self._name(mid)} 停止保持未确认: {self._hold.reason(mid)}"
+            self._last_alarm = why + "；已升级整臂停止（请物理断电/急停）"
+            self.get_logger().error(self._last_alarm)
+            safety = getattr(self.runner, "safety", None)
+            if safety is not None and hasattr(safety, "request_stop"):
+                safety.request_stop(time.perf_counter_ns(), why)
+            self._hold.cancel(mid)
+
+    def _finish_disable(self, mid: int, seq: int) -> None:
+        """停止已确认 → 发 0x80 并等回显（失败不许静默，由 DisableTracker 重发/报错）。"""
+        self._cancel_stop_repeat(mid)   # 0x80 之后不能再补 0x81（会把电机重新上力）
+        self._jog_until.pop(mid, None)
+        self._last_motion.pop(mid, None)
+        self._move_wake.pop(mid, None)
+        self._moves.cancel(mid)
+        self._probe.cancel(mid)
+        self._armed[mid] = False
+        if hasattr(self.runner, "set_disabled"):
+            self.runner.set_disabled(mid, True)
+        with self._disable_lock:
+            old = self._disables.start(mid, seq, time.monotonic())
+        if old is not None and old != seq:
+            self._cmd_result(old, mid, 4, False, "被新的失能命令取代")
+        sent = self._send(mid, bytes([0x80, 0, 0, 0, 0, 0, 0, 0]),
+                          priority=PRIORITY_SAFETY, kind="disable",
+                          seq=seq, kind_num=4)
+        if sent:
+            self.get_logger().info(
+                f"DISABLE #{self._name(mid)} 停止已确认，0x80 已发，等待回显")
+        else:
+            self.get_logger().error(
+                f"DISABLE #{self._name(mid)} 0x80 未发出，等重发窗口")
 
     def _tick_moves(self) -> None:
         """位置帧确认: 电机偶发收下 0xA4 却不执行（2026-11-12 真机 #3）。
@@ -620,10 +766,18 @@ class CommNode(Node):
         for act, mid, tries, _seq, frame in self._moves.tick(now, angle_of):
             name = self._name(mid)
             if act == "resend":
+                # 唤醒帧也是 0x81：走停止帧独立通道（不受 TTL、不被顶掉），并且
+                # **检查回执**——没进队列就不要再补发位置帧，否则等于盲发。
                 try:
-                    self._send(mid, pad8(bytes([0x81])), priority=PRIORITY_SAFETY, kind="stop")
+                    woke = self._send(mid, pad8(bytes([0x81])), priority=PRIORITY_SAFETY,
+                                      kind=STOP_KIND)
                 except Exception as exc:  # noqa: BLE001
                     self.get_logger().error(f"MOVE 唤醒 #{name} 失败: {exc}")
+                    continue
+                if not woke:
+                    self._moves.cancel(mid)
+                    self.get_logger().error(
+                        f"MOVE 唤醒 #{name} 0x81 未发出，取消本轮位置帧补发")
                     continue
                 self._move_wake[mid] = (now + 0.08, frame, tries)
             else:
@@ -631,44 +785,33 @@ class CommNode(Node):
                 # 往往在下一条命令就恢复（实测 2 s 后又听使唤），挂着只会制造误报。
                 self.get_logger().error(f"#{name} 位置帧唤醒 {tries} 轮仍无动作（等下一条命令重试）")
 
-    def _tick_recovery(self) -> None:
-        """0x70 runmode 恢复门：只有驱动自报回到位置环才放行运动帧。
+    def _tick_probe(self) -> None:
+        """0x70/0x9A 诊断探针：只记录驱动自报的运行模式，**不作为放行条件**。
 
-        task-10 实测：0x80 之后 #2 的 0x70 回 `70 00 00 00 00 00 00 00`（runmode=0），
-        0x81 没有把它带回位置环。所以 kind=3 不再自己把 armed 置真，而是按 10 Hz
-        发 0x70 查询，并用 0x9A 的 err 交叉判故障；2 s 内读不到 runmode=3（或 err≠0、
-        或无回包）就判失败：armed=False、runner 失能闸闭合、回 cmd_result ok=false，
-        不发 0x88、不发位置帧。查询帧用 reading=True 提交，不受失能闸影响。
+        2026-11-18 P0：此前这里读到 runmode=3 才 armed=True、读不到就置失能并回
+        ok=false，等于让 0x70 判决把整台电机锁死（kind=3 的结果还延迟 2 s）。
+        现在只发只读查询（reading=True）、只写日志与 /arm/write_stats；armed、
+        cmd_result、运动放行都不由它决定。
         """
+        if self.stop_event.is_set() or not rclpy.ok():
+            return
         now = time.monotonic()
-        for mid in self._recovery.pending_ids():
-            if self._recovery.due(mid, now):
-                self._recovery.note_query(mid, now)
-                # 帧没进队列也不静默：_send 会记账并在 2 s 节流后落日志；
-                # 门到期时查询次数会出现在失败原因里。
-                self._send(mid, QUERY_70, kind="recover_query", reading=True)
-            st = self._recovery.poll(mid, now)
-            if st == "ok":
-                self._armed[mid] = True
-                if hasattr(self.runner, "set_disabled"):
-                    self.runner.set_disabled(mid, False)
-                seq = self._recovery_seq.pop(mid, -1)
-                why = self._recovery.reason(mid) or "0x70 runmode=3"
-                self.get_logger().info(f"RECOVER #{self._name(mid)} 位置环已确认: {why}")
-                if seq >= 0:
-                    self._cmd_result(seq, mid, 3, True, f"恢复确认：{why}")
-            elif st == "failed":
-                self._armed[mid] = False
-                if hasattr(self.runner, "set_disabled"):
-                    self.runner.set_disabled(mid, True)
-                seq = self._recovery_seq.pop(mid, -1)
-                why = self._recovery.reason(mid) or "0x70 恢复超时"
-                self._last_alarm = f"#{self._name(mid)} 恢复失败: {why}"
-                self.get_logger().error(
-                    f"RECOVER #{self._name(mid)} 失败: {why}（保持禁行，未发 0x88/位置帧）")
-                if seq >= 0:
-                    self._cmd_result(seq, mid, 3, False,
-                                     f"recovering failed：{why}；电机保持禁行(不发 0x88/位置帧)")
+        for mid in self._probe.pending_ids():
+            if self._probe.due(mid, now):
+                self._probe.note_query(mid, now)
+                # 查询帧进不了队列也不静默：_send 会记账（失败会出现在 tx_fail 里）。
+                self._send(mid, QUERY_70, kind="probe_query", reading=True)
+            st = self._probe.poll(mid, now)
+            if st == STATE_OK:
+                self.get_logger().info(
+                    f"PROBE #{self._name(mid)} 驱动自报位置环"
+                    f"(runmode={MODE_POSITION}, err=0)（仅诊断，不参与放行）")
+                self._probe.cancel(mid)
+            elif st == STATE_FAILED:
+                self.get_logger().warn(
+                    f"PROBE #{self._name(mid)} 未读到位置环: {self._probe.reason(mid)}"
+                    "（仅诊断；正常 preArm/位置帧不受影响）")
+                self._probe.cancel(mid)
 
     def _tick_disables(self) -> None:
         """0x80 回显确认: 超时重发(≤3 次); 仍无回显则向界面报失败并置 last_alarm。"""
@@ -751,10 +894,23 @@ class CommNode(Node):
             self.get_logger().error(f"JointCmd 拒绝: {why}, #{m['name']}")
             self._cmd_result(seq, mid, kind, False, why)
             return
-        if kind in (1, 2, 5, 6) and self._recovery.active(mid):
-            # 0x81 已发但驱动还没自报 runmode=3：位置/速度帧发出去只会被静默忽略
-            # （事故同型），所以入口先拒绝，原因带 recovering 供界面/日志识别。
-            why = "recovering：0x81 已发，0x70 尚未读到 runmode=3，运动指令暂不放行"
+        # 0x70 恢复门已删（2026-11-18 P0）：0x81/0x70 的 runmode 不再阻断 preArm/
+        # 位置帧。0x70/0x9A 只做诊断（_tick_probe 写日志与 /arm/write_stats）。
+        # 真正会拦运动的是驱动保护位联锁（下面这段）与失能/限位/闩锁。
+        if kind in (1, 2, 5, 6):
+            _err = int(self._drive_err.get(mid, 0))
+            _blocked, _why = drive_err_block(_err, m.get("proto", "V44"))
+            if _blocked:
+                why = (f"{_why}：{err_text(_err, m.get('proto', 'V44'))}，"
+                       "拒绝运动（先排除驱动故障）")
+                self._last_alarm = f"#{m['name']} {why}"
+                self.get_logger().error(self._last_alarm)
+                self._cmd_result(seq, mid, kind, False, why)
+                return
+        if kind in (1, 2, 5, 6) and mid in self._disable_wait:
+            # 失能流程还没走完（正在先停止并确认）：这时放行位置帧会抢在 0x80 前面
+            # 执行一次运动，然后马上又被失能，等于把臂甩一下再放开。
+            why = "失能流程进行中（先停止并确认），运动指令暂不放行"
             self.get_logger().warn(f"JointCmd 拒绝 #{m['name']}: {why}")
             self._cmd_result(seq, mid, kind, False, why)
             return
@@ -774,33 +930,45 @@ class CommNode(Node):
             self._cmd_result(seq, mid, kind, False, why)
             return
         if kind == 4:
-            # 失能: 单发 0x80 后等回显, 由 _tick_disables 重发/报失败; 结果不立即报成功。
-            self._cancel_stop_repeat(mid)
+            # 失能顺序（2026-11-18 P0）：**先停止并确认，再发 0x80**。
+            # 无抱闸的臂上 0x80 = 自由落体，所以不再像旧实现那样"取消停止重发、
+            # 立刻发 0x80"：先发停止保持（V3 另补 0xA4），由 _tick_hold 用角度/速度
+            # 确认停住后才真正失能。0x80 也顶不掉已排队的停止帧（CommandPort 的
+            # 停止帧独立通道：停止帧先发、同台本拍只放一条）。
             self._jog_until.pop(mid, None)
             self._last_motion.pop(mid, None)
             self._move_wake.pop(mid, None)
             self._moves.cancel(mid)
-            # 恢复门一并撤销：失能后不再等 runmode=3，未完成的 kind=3 回 ok=false。
-            _old_rec = self._recovery_seq.pop(mid, None)
-            self._recovery.cancel(mid)
-            if _old_rec is not None:
-                self._cmd_result(_old_rec, mid, 3, False, "失能取消了未完成的恢复确认")
-            self._armed[mid] = False
-            if hasattr(self.runner, "set_disabled"):
-                self.runner.set_disabled(mid, True)
+            self._probe.cancel(mid)
+            # 旧的失能等待/回显先撤（新序列接管，避免两条路各发一帧 0x80）。
+            _prev_wait = self._disable_wait.pop(mid, None)
+            if _prev_wait is not None and _prev_wait[0] != seq:
+                self._cmd_result(_prev_wait[0], mid, 4, False, "被新的失能命令取代")
             with self._disable_lock:
-                old = self._disables.start(mid, seq, time.monotonic())
+                old = self._disables.cancel(mid)
             if old is not None and old != seq:
                 self._cmd_result(old, mid, 4, False, "被新的失能命令取代")
-            sent = self._send(mid, bytes([0x80, 0, 0, 0, 0, 0, 0, 0]),
-                              priority=PRIORITY_SAFETY, kind="disable",
-                              seq=seq, kind_num=4)
-            if sent:
-                self.get_logger().info(f"DISABLE #{m['name']} 0x80 已发，等待回显")
-            else:
-                # 连失能帧都没进队列：立即报失败（_send 已回 ok=false），
-                # 失能回显重发窗口继续跑，队列恢复后仍会自动重试。
-                self.get_logger().error(f"DISABLE #{m['name']} 0x80 未发出，等重发窗口")
+            if self._armed.get(mid) is False:
+                # 已经失能：0x81 停止保持会被 runner 失能闸拦下（它会重新上力），
+                # 直接按**幂等失能**发 0x80（可重发、等回显），不假装"先停再失能"。
+                self._finish_disable(mid, seq)
+                return
+            online = bool(v is not None and v.last_recv_ts is not None
+                          and (time.time() - v.last_recv_ts) < ONLINE_WINDOW_S)
+            if not online:
+                # 没有反馈就确认不了"停住"：回失败并大声报警（fail-closed）。
+                # 先把停止保持发出去（有可能还能停下），但不假装失能已生效。
+                self._send_stop_and_repeat(mid)
+                why = "停止未确认（离线/无反馈），拒绝失能：无抱闸的臂失能会自由下落"
+                self._last_alarm = f"#{m['name']} {why}"
+                self.get_logger().error(self._last_alarm)
+                self._cmd_result(seq, mid, 4, False, why)
+                return
+            self._send_stop_and_repeat(mid)          # 先停：首帧 0x81，V3 之后补 0xA4
+            self._disable_wait[mid] = (seq, time.monotonic(), "stop-then-disable")
+            self.get_logger().info(
+                f"DISABLE #{m['name']} 先停止保持并等确认"
+                f"（≤{self._hold.timeout_s:.1f}s），确认后才发 0x80")
             return
         if kind == 7:
             # 使能帧由控制器 plan_command(kind=7) 给出（本层不写死命令字）。
@@ -827,10 +995,11 @@ class CommNode(Node):
                 old = self._disables.cancel(mid)
             if old is not None:
                 self._cmd_result(old, mid, 4, False, "使能命令取消了未完成的失能")
-            _old_rec = self._recovery_seq.pop(mid, None)
-            self._recovery.cancel(mid)
-            if _old_rec is not None:
-                self._cmd_result(_old_rec, mid, 3, False, "使能命令取代了恢复确认")
+            _prev_wait = self._disable_wait.pop(mid, None)
+            if _prev_wait is not None:
+                self._cmd_result(_prev_wait[0], mid, 4, False,
+                                 "使能命令取代了未完成的失能")
+            self._probe.cancel(mid)
             self.get_logger().info(f"ENABLE #{m['name']} 使能帧已发(档案已声明)")
             self._cmd_result(seq, mid, kind, True, "使能")
             return
@@ -888,27 +1057,31 @@ class CommNode(Node):
             self._cmd_result(seq, mid, kind, False, why)
             return
         if kind == 3:
-            # 停止保持即恢复上力: 取消未完成的失能回显重发, 清掉失能闩锁。
+            # 停止保持即恢复上力: 取消未完成的失能回显重发、清掉失能闩锁。
             # 2026-11-18 事故复盘: 这里原来还会先补一帧 0x88 再发 0x81。0x88 在
             # X 系列手册无定义、实测无回显，而且会以安全优先级把紧随的 0x81 顶掉
-            # （队列一台一条，同级后来者替换）——停止帧反而发不出去。已删除。
+            # （队列一台一条，同级后来者替换）——反而让停止帧发不出去。已删除。
             with self._disable_lock:
                 old = self._disables.cancel(mid)
             if old is not None:
                 self._cmd_result(old, mid, 4, False, "停止保持取消了未完成的失能")
-            # task-11：kind=3 是"停止保持 + 尝试恢复"，不等于已经回到位置环。
-            # 这里只解开 runner 的失能闸（否则 0x81 会被 submit/_send_frame 拦下），
-            # armed 保持 False —— 由 _tick_recovery 的 0x70 runmode=3 决定是否放行。
+            _prev_wait = self._disable_wait.pop(mid, None)   # 新的停止保持取代未完成的失能序列
+            if _prev_wait is not None:
+                self._cmd_result(_prev_wait[0], mid, 4, False,
+                                 "停止保持取代了未完成的失能")
+            # 2026-11-18 P0：0x70 恢复门已删。kind=3 是"停止保持 + 重新上力"，
+            # 结果**立即**回给调用方，不再等 runmode=3，也不再拦后续 preArm/位置帧。
+            # 0x70 只在 _tick_probe 里做诊断（runmode/err 写日志与快照）。
+            self._armed[mid] = True
             if hasattr(self.runner, "set_disabled"):
                 self.runner.set_disabled(mid, False)
-            # 重试语义：新的 kind=3 取代旧的恢复等待，旧命令回 ok=false。
-            _prev_rec = self._recovery_seq.pop(mid, None)
-            self._recovery.cancel(mid)
-            if _prev_rec is not None:
-                self._cmd_result(_prev_rec, mid, 3, False, "被新的停止保持取代")
         sent = self._send(mid, frame,
                           priority=PRIORITY_SAFETY if kind in (3, 4, 7) else PRIORITY_ALGORITHM,
-                          source=source, kind=str(kind), seq=seq, kind_num=kind,
+                          source=source,
+                          # kind=3 的 0x81 走**停止帧独立通道**（不受 50 ms TTL、
+                          # 不被 0x80/普通帧替换/顶掉）；其它帧仍按普通优先级队列。
+                          kind=(STOP_KIND if kind == 3 else str(kind)),
+                          seq=seq, kind_num=kind,
                           allow_stop_when_disabled=(kind == 3))
         self._move_wake.pop(mid, None)   # 新命令撤销旧的唤醒补发
         if not sent:
@@ -933,15 +1106,21 @@ class CommNode(Node):
         else:
             self._moves.cancel(mid)   # 相对移动/停止/失能/点动/使能都撤掉旧计划
         if kind == 3:
-            # 停止保持: 首帧已发, controller 自己再补 10 帧(50ms, 约0.5s); 不依赖客户端重发。
-            self._begin_stop_repeat(mid)
-            # 但"0x81 已发"≠"回到位置环"：结果延迟到 0x70 恢复门结算（≤2 s）。
-            # 这期间 kind=1/2/5/6 一律拒绝(recovering)，不发位置帧也不发 0x88。
-            self._recovery.begin(mid, time.monotonic())
-            self._recovery_seq[mid] = seq
+            # 首帧 0x81 已进停止通道：登记重发（V3 重发改发 0xA4 保持帧），并开始
+            # "到底停没停住"的确认（角度/速度）。结果立即回 ok=true（#已发/已进队，
+            # 不等于已停住）；超时由 _tick_hold 报警并升级整臂停止。
+            hold_frame = self._hold_frame_for(mid)
+            self._hold_escalated.pop(mid, None)
+            self._hold.begin(mid, time.monotonic(),
+                             v.last_angle if v is not None else None)
+            self._hold.note_frame(mid, True)
+            self._begin_stop_repeat(mid, hold_frame)
+            self._probe.begin(mid, time.monotonic())    # 仅诊断窗口（0x70/0x9A 只记录）
             self.get_logger().info(
-                f"STOP-HOLD #{m['name']} 0x81 已发；等待 0x70 runmode=3 且 0x9A err=0"
-                f"（≤{self._recovery.timeout_s:.1f}s），确认前运动帧禁行")
+                f"STOP-HOLD #{m['name']} 0x81 已发"
+                + ("+ 0xA4 位置保持帧" if hold_frame is not None else "")
+                + f"；等待反馈确认停住（≤{self._hold.timeout_s:.1f}s）")
+            self._cmd_result(seq, mid, kind, True, why)
             return
         if kind in (1, 2, 5):
             self._last_motion[mid] = time.monotonic()

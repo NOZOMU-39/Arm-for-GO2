@@ -219,27 +219,39 @@ def _load_registry(path: Path) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def main(argv=None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="逐台自标定（只发查询帧，不改变电机状态）")
     ap.add_argument("--registry", default="~/ROS2/arm_ws/config/registry.json")
     ap.add_argument("--profile", default="~/ROS2/arm_ws/config/profile.json")
-    ap.add_argument("--device", default="/dev/pcanusb32")
+    ap.add_argument("--device", default=None,
+                    help="CAN 设备路径；不传或 auto=扫描 /dev/pcanusb*，"
+                         "仅唯一一块时自动采用（多块必须显式指定）")
     ap.add_argument("--motors", default="", help="只标定这几台，逗号分隔；空=全部")
     ap.add_argument("--frames", type=int, default=FRAMES_PER_TRIAL)
     ap.add_argument("--dry-run", action="store_true", help="只打印，不写 profile.json")
-    args = ap.parse_args(argv)
+    return ap
 
-    from .device import CanDevice  # 延迟导入，Windows 上也能 import 本模块
+
+def main(argv=None) -> int:
+    args = _build_parser().parse_args(argv)
+
+    from .device import CanDevice, resolve_device  # 延迟导入，Windows 上也能 import 本模块
+
+    try:
+        device = resolve_device(args.device)
+    except RuntimeError as exc:
+        # 找不到设备 / 多块时不能替用户猜一条总线跑
+        raise SystemExit(f"错误：{exc}") from None
 
     registry = _load_registry(Path(args.registry).expanduser())
     profile = load_profile(args.profile)
     book = from_registry(registry, profile)
     ids = [int(x) for x in args.motors.split(",") if x.strip()] or None
-    cal = SelfCalibrator(book, lambda: CanDevice(args.device), frames=args.frames)
+    cal = SelfCalibrator(book, lambda: CanDevice(device), frames=args.frames)
     cal.calibrate(ids)
     out = {
         "measured_at": datetime.now().isoformat(timespec="seconds"),
-        "device": args.device,
+        "device": device,
         "motors": {str(k): v for k, v in cal.results.items()},
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))

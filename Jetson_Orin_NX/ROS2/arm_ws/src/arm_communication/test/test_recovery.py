@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
-"""离线自检：0x70 runmode 恢复门（task-11）。
+"""离线自检：0x70/0x9A 诊断探针（2026-11-18 P0 之后**只诊断，不再当放行门**）。
 
-0x80 之后 kind=3 发 0x81 只代表"停止保持"，不等于驱动回到位置环：task-10 实测
-#2 的 0x70 回 `70 00 00 00 00 00 00 00`（runmode=0），随后 0xA4 位置帧被静默忽略。
-本文件验证：只有 runmode==3 且 0x9A err==0 才放行；其余一律失败并保持禁行；
-node.py 里不再有"kind=3 先置 armed 再发 0x81"的老路径，也不会出现 0x88。
+背景：task-10/11 曾用"0x81 之后 0x70 读到 runmode==3 才放行 preArm/位置帧"当恢复门。
+2026-11-18 转产方案 §1 判定这是回归（V3 的 0x81 只停不保持，拿 runmode 当硬门会把
+正常 preArm 也挡掉）：门已删，node.py 只用 0x70/0x9A 记录驱动自报模式与错误位，
+结果写日志与 /arm/write_stats，绝不改 armed、不压迟 cmd_result、不拒运动帧。
+
+本文件验证 ModeProbe 的判据本身（runmode==3 且本窗口内 0x9A err==0 → ok，其余
+failed/超时），以及 node.py 里它只做诊断：没有 recovering 拒绝、没有延迟回执。
 
     python -m pytest test/test_recovery.py -q
 """
@@ -23,14 +26,14 @@ from arm_communication.command import CommandPort                       # noqa: 
 from arm_communication.multi import MultiBusRunner                      # noqa: E402
 from arm_communication.recovery import (                                # noqa: E402
     MODE_POSITION, QUERY_70, STATE_FAILED, STATE_NONE, STATE_OK, STATE_PENDING,
-    RecoveryGate)
+    ModeProbe)
 
 NODE_PY = SRC / "arm_communication" / "arm_communication" / "node.py"
 T0 = 1000.0
 
 
-def _gate(timeout_s=2.0, interval_s=0.15):
-    return RecoveryGate(timeout_s=timeout_s, interval_s=interval_s)
+def _probe(timeout_s=2.0, interval_s=0.15):
+    return ModeProbe(timeout_s=timeout_s, interval_s=interval_s)
 
 
 # ---- 协议帧本身 -----------------------------------------------------------
@@ -47,7 +50,7 @@ def test_mode_position_is_three():
 
 # ---- 成功 / 失败判据 ------------------------------------------------------
 def test_runmode3_and_err0_passes():
-    g = _gate()
+    g = _probe()
     g.begin(2, T0)
     assert g.state(2) == STATE_PENDING and g.active(2)
     g.observe_err(2, 0, T0 + 0.02)
@@ -59,7 +62,7 @@ def test_runmode3_and_err0_passes():
 
 
 def test_runmode0_fails_at_timeout_with_reason():
-    g = _gate()
+    g = _probe()
     g.begin(2, T0)
     g.observe_err(2, 0, T0 + 0.02)
     g.observe_mode(2, 0, T0 + 0.05)                  # 事故实测值
@@ -69,7 +72,7 @@ def test_runmode0_fails_at_timeout_with_reason():
 
 
 def test_no_reply_times_out():
-    g = _gate()
+    g = _probe()
     g.begin(3, T0)
     assert g.poll(3, T0 + 1.99) == STATE_PENDING
     assert g.poll(3, T0 + 2.01) == STATE_FAILED
@@ -77,7 +80,7 @@ def test_no_reply_times_out():
 
 
 def test_err_nonzero_fails_immediately():
-    g = _gate()
+    g = _probe()
     g.begin(1, T0)
     g.observe_mode(1, 3, T0 + 0.02)                  # 位置环也照样拒绝
     g.observe_err(1, 0x0002, T0 + 0.04)
@@ -88,7 +91,7 @@ def test_err_nonzero_fails_immediately():
 
 def test_mode3_without_fresh_err_does_not_pass():
     """旧的 err=0 不能顶替本窗口内的回包：否则故障可能被历史值掩盖。"""
-    g = _gate()
+    g = _probe()
     g.observe_err(2, 0, T0 - 5.0)                    # begin 之前的观测不算数
     g.observe_mode(2, 3, T0 - 5.0)
     g.begin(2, T0)
@@ -99,7 +102,7 @@ def test_mode3_without_fresh_err_does_not_pass():
 
 
 def test_retry_restarts_window():
-    g = _gate()
+    g = _probe()
     g.begin(2, T0)
     g.observe_mode(2, 0, T0 + 0.05)
     g.begin(2, T0 + 0.5)                             # kind=3 重试
@@ -109,7 +112,7 @@ def test_retry_restarts_window():
 
 
 def test_cancel_reports_previous_state():
-    g = _gate()
+    g = _probe()
     assert g.cancel(9) == STATE_NONE
     g.begin(9, T0)
     assert g.cancel(9) == STATE_PENDING
@@ -118,7 +121,7 @@ def test_cancel_reports_previous_state():
 
 
 def test_query_throttle_and_counter():
-    g = _gate(interval_s=0.15)
+    g = _probe(interval_s=0.15)
     g.begin(4, T0)
     assert g.due(4, T0) is True
     g.note_query(4, T0)
@@ -132,7 +135,7 @@ def test_query_throttle_and_counter():
 
 
 def test_never_passes_without_reply_even_if_polled_many_times():
-    g = _gate()
+    g = _probe()
     g.begin(1, T0)
     g.note_query(1, T0)
     for k in range(12):
@@ -196,41 +199,32 @@ def test_reading_query_passes_disabled_gate_but_write_frame_does_not():
     assert (0x142, QUERY_70) in runner.pool.tx       # V44 回复 ID 0x140+2
 
 
-# ---- node.py 的接线（源码级防回归） ---------------------------------------
-def test_node_starts_gate_only_after_sending_0x81():
+# ---- node.py 的接线（源码级防回归：探针只诊断，不放行） -------------------
+def test_node_starts_probe_after_sending_stop_as_diagnostic_only():
     src = NODE_PY.read_text(encoding="utf-8")
-    start = src.index("if kind == 3:")
-    block = src[start:start + 4000]
+    block = src[src.index("if kind == 3:\n            # 停止保持即恢复上力"):]
     send_at = block.index("sent = self._send(")
-    begin_at = block.index("self._recovery.begin(mid")
-    assert send_at < begin_at, "必须先发 0x81，再等 0x70；不能反过来"
-    # 老事故路径：发 0x81 之前把 armed 置真
-    head = block[:send_at]
-    assert "self._armed[mid] = True" not in head
-    assert "self.runner.set_disabled(mid, False)" in head   # 但要解开 runner 失能闸
+    begin_at = block.index("self._probe.begin(mid", send_at)
+    assert send_at < begin_at, "先发 0x81，再做 0x70 诊断；探针不参与放行"
+    assert "self._recovery" not in src, "0x70 恢复门必须删干净"
 
 
-def test_node_rejects_motion_while_recovering():
+def test_node_no_longer_blocks_motion_while_probing():
     src = NODE_PY.read_text(encoding="utf-8")
-    assert 'kind in (1, 2, 5, 6) and self._recovery.active(mid)' in src
-    assert "recovering" in src
-    # 底层 _send 兜底：恢复窗口内除 0x80/0x81 外的帧全部拦下
-    assert 'cmd not in (0x80, 0x81)' in src
-    assert 'and self._recovery.active(mid):' in src
+    assert "recovering" not in src, "recovering 拒绝必须删掉"
+    assert "_recovery.active" not in src and "_recovery_seq" not in src
+    # _send 里不得再有探针窗口拦截（否则 preArm/位置帧又被 0x70 卡住）
+    send = src[src.index("def _send(self"):src.index("def _report_send_fail")]
+    assert "_probe" not in send and "_recovery" not in send
 
 
-def test_node_failure_path_disables_and_reports():
+def test_probe_conclusion_never_touches_armed_or_results():
     src = NODE_PY.read_text(encoding="utf-8")
-    tick = src[src.index("def _tick_recovery"):]
-    tick = tick[:tick.index("def _tick_disables")]
-    assert 'st == "ok"' in tick and 'st == "failed"' in tick
-    fail = tick[tick.index('st == "failed"'):]
-    assert "self._armed[mid] = False" in fail
-    assert "set_disabled(mid, True)" in fail
-    assert "_cmd_result(seq, mid, 3, False" in fail
-    ok = tick[tick.index('st == "ok"'):tick.index('st == "failed"')]
-    assert "self._armed[mid] = True" in ok
-    assert "_cmd_result(seq, mid, 3, True" in ok
+    tick = src[src.index("def _tick_probe"):src.index("def _tick_disables")]
+    for banned in ("self._armed", "_cmd_result", "set_disabled"):
+        assert banned not in tick, banned + " 不属于诊断路径"
+    assert "仅诊断" in tick
+    assert "QUERY_70" in tick and "reading=True" in tick
 
 
 def test_no_0x88_anywhere_in_wiring():

@@ -2,8 +2,8 @@
 Description=Arm for GO2 arm_communication (自适应读取-计算-控制，总线主)
 Documentation=file:/home/nvidia/ROS2/arm_ws/src/arm_communication/README.md
 After=network.target
-# 不写 Conflicts：总线独占由 device.py 的 flock + /proc 扫描在运行期裁决。
-# 旧栈还占着的总线会被跳过，新栈只接管空闲总线；两边都空闲时才能同时跑。
+# P1 台架期不写 Conflicts：手动停旧栈后再起新栈，避免误 start 把生产旧栈停掉。
+# P2 切生产时再加 Conflicts=arm-motion.service；总线独占仍由 device.py 的 flock + /proc 扫描兜底。
 StartLimitIntervalSec=0
 
 [Service]
@@ -12,7 +12,7 @@ User=nvidia
 Group=nvidia
 WorkingDirectory=/home/nvidia/ROS2/arm_ws
 # ROS 环境不能靠 Environment= 完整复现，用登录 shell source 一次最稳
-ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source install/setup.bash && export PYTHONPATH=$PWD/src/arm_communication:$PWD/src/arm_protocol:$PWD/src/arm_controller:$PWD/src/can_bridge:${PYTHONPATH:-} && exec python3 -m arm_communication.node --ros-args -p device:=auto -p blackbox:=false -p allow_write:=false'
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source install/setup.bash && export PYTHONPATH=$PWD/src/arm_communication:$PWD/src/arm_protocol:$PWD/src/arm_controller:$PWD/src/can_bridge:${PYTHONPATH:-} && exec python3 -m arm_communication.node --ros-args -p device:=auto -p blackbox:=true -p allow_write:=false'
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGINT

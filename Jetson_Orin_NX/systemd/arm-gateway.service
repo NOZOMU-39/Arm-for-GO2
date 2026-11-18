@@ -10,7 +10,7 @@ Type=simple
 User=nvidia
 Group=nvidia
 WorkingDirectory=/home/nvidia/ROS2/arm_ws
-ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source install/setup.bash && exec tcp_gateway --ros-args -p allow_can_send:=false -p allow_joint_cmd:=true'
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source install/setup.bash && exec tcp_gateway --ros-args -p allow_can_send:=false -p allow_joint_cmd:=false'
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGINT

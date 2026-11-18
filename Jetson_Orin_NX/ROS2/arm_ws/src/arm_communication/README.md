@@ -83,9 +83,10 @@ V3 每台**第一帧**的 `angle_src=2` 是 0x9C 相位兜底（lastEnc 未开�
 
 ## 部署为新栈（与旧栈互斥）
 
-旧栈 `arm-motion.service` 一个字节都不改。新栈是独立 unit，两者都独占
-`/dev/pcanusb32`，所以 unit 里写了 `Conflicts=arm-motion.service`，同时起会明确报错
-而不是双主抢总线。
+旧栈 `arm-motion.service` 一个字节都不改。新栈按 `device:=auto` 自动发现
+`/dev/pcanusb*`，不固定 32/33。P1 台架期 unit 不写 `Conflicts`：手动停旧栈后再起
+新栈，避免误 start 把生产旧栈停掉；P2 切生产时再加 `Conflicts=arm-motion.service`。
+总线独占仍由 `device.py` 的 flock + `/proc` 扫描兜底。
 
 ```bash
 # 装 unit（只装不启用）

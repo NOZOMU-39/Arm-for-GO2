@@ -22,6 +22,26 @@ ERROR_OK = 0
 ERROR_COMM = 1
 ERROR_ALARM = 2
 
+#: 回执分级（2026-11-18 转产方案 §1）：**不许把前一级当成后一级**。
+#:   queued   = 进了指令队列（CommandPort / runner.submit_command 返回 ok）
+#:   wire     = 总线 send() 成功（multi.write_stats 的 tx_ok；仍不代表设备执行）
+#:   echo     = 设备回显（0x80 回显等；回显只说明"收到了"，不说明"做到了"）
+#:   feedback = 角度/速度/电流反馈证明动作已发生（0x92/0x9C/0x9A）
+RECEIPT_LEVELS = ("queued", "wire", "echo", "feedback")
+
+#: 驱动错误位 → 是否**禁止继续发位置/速度帧**（运动联锁）。
+#: 2026-11-18 转产方案 §1 要求"0x9A 驱动错误接入运动联锁，至少关键位"。
+#: 只拦**驱动保护类**故障：堵转/过压/过流/功率超限/超速/编码器异常。
+#: 低压(0x0004)、过温(0x1000/0x0800)、标定写入(0x0080) 不拦运动：
+#:   电池低电时操作者往往正需要把臂收回低势能位，拦了等于把人卡在半空；
+#:   这几种继续报警（error_flag / MotorState.error 已经是 2），只不联锁。
+_V44_CRITICAL = 0x0002 | 0x0008 | 0x0010 | 0x0040 | 0x0100 | 0x2000 | 0x4000
+CRITICAL_ERR_BITS = {
+    "V3": 0x0002 | 0x0008 | 0x0010 | 0x0040 | 0x0100 | 0x2000,   # V3 无 0x4000
+    "V43": _V44_CRITICAL,
+    "V44": _V44_CRITICAL,
+}
+
 MAX_RECENT = 32
 
 
@@ -34,6 +54,20 @@ def error_flag(online: bool, alarm=None, drive_err: int = 0) -> int:
     if alarm or int(drive_err or 0):
         return ERROR_ALARM
     return ERROR_OK
+
+
+def critical_drive_err(drive_err: int, proto: str = "V44") -> int:
+    """返回落在"禁止运动"关键位上的错误位（0 = 不拦运动）。未知协议按 V44 处理。"""
+    mask = CRITICAL_ERR_BITS.get(str(proto or "V44").upper(), _V44_CRITICAL)
+    return int(drive_err or 0) & mask
+
+
+def drive_err_block(drive_err: int, proto: str = "V44") -> tuple[bool, str]:
+    """0x9A 驱动错误 → (是否禁止继续发位置/速度帧, 原因)。运动联锁的唯一入口。"""
+    hit = critical_drive_err(drive_err, proto)
+    if not hit:
+        return False, ""
+    return True, f"驱动保护未清(0x{hit:04X})"
 
 
 def _cmd_key(cmd: int) -> str:

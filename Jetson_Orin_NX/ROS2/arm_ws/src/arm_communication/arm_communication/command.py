@@ -7,8 +7,16 @@
 - **时限**：每条指令带 `expires_ns`。过期即丢，不补发、不积压——旧指令比没有指令更危险。
 - **一台一条**：同一台只保留"最该发的那条"（优先级高者胜；同级后来者替换），
   避免队列里堆着几拍的旧目标值，一次性把电机甩出去。
-- **执行侧闩锁**：安全层闩锁期间 `submit()` 一律拒绝并计数；只有停止帧走
-  `SafetySupervisor.stop_frames()` 的独立通道，不从这里进。
+- **停止帧独立通道**（2026-11-18 P0，日志/2026-11-18_新栈转产方案.md §1）：
+  `kind="stop"` 的停止保持帧不进普通队列，单独一台一条。它**不受 TTL**（50 ms 的
+  普通时效会把它静默过期）、**不被 0x80/位置帧顶掉**、永远排在普通指令之前。
+  停止帧之后同台的旧位置帧作废（停止后不得补发旧目标），安全级的 0x80 保留，
+  等停止帧真的发出去之后再发（失能顺序：先停止，后 0x80）。
+  停止帧没有 TTL 就**没有"过期丢弃"这条退路**：发没发、什么时候发，必须由调用方
+  用 `stats()["stop_pending"]` 与发送回执盯住，不能当成已生效。
+- **执行侧闩锁**：安全层闩锁期间 `submit()` 一律拒绝并计数；安全层自己产出的
+  0x81 不经本队列（`SafetySupervisor.stop_frames()` 直接发），这里的停止通道
+  供节点按"停止保持"语义（0x81 + V3 的 0xA4 保持帧）使用。
 - **同台最小间隔**：`due()` 不返回尚未过 `min_gap` 的指令，把该台留到下一拍；
   间隔由能力档案给出，不在本模块写死。
 - 本模块只管"什么时候该发哪条"，**不含任何具体命令字**：`frame` 是调用方拼好的
@@ -29,6 +37,10 @@ from dataclasses import dataclass
 PRIORITY_SAFETY = 0
 PRIORITY_ALGORITHM = 10
 PRIORITY_REMOTE = 20
+
+#: 停止保持帧的 kind 标签（`CommandPort.submit_ex(kind=STOP_KIND)`）。
+#: 用标签而不是命令字来标识通道：本模块不认识 0x81/0xA4，命令字由调用方组。
+STOP_KIND = "stop"
 
 
 @dataclass(frozen=True)
@@ -83,6 +95,11 @@ class CommandPort:
         self._deferred_priority = 0  # 因 max_priority 过滤而留在队列里（暂停期间）
         self._drop_reasons: dict[str, int] = {}
         self._recent_drops: list[dict] = []
+        # 停止帧独立通道：{motor_id: _Item}，没有 TTL、不被普通指令替换。
+        # 2026-11-18：停止保持帧原来和位置帧同队列，50 ms 的 TTL 会把它静默过期，
+        # 同优先级的 0x80 又会把它顶掉；事故里的"停止没送到"就是这样发生的。
+        self._stops: dict[int, _Item] = {}
+        self._stop_handed = 0      # 交给发送侧的次数（≠ 上线，见 note_sent 调用方）
 
     # ---- 状态 -------------------------------------------------------
     @property
@@ -97,7 +114,10 @@ class CommandPort:
     def stats(self) -> dict:
         with self._lock:
             return {
-                "queued": len(self._heap),
+                # queued 含停止通道：只报普通队列会让"停止帧还压着"看不见。
+                "queued": len(self._heap) + len(self._stops),
+                "stop_pending": len(self._stops),
+                "stop_handed": self._stop_handed,
                 "sent": self._sent,
                 "expired": self._expired,
                 "replaced": self._replaced,
@@ -151,6 +171,16 @@ class CommandPort:
             item = _Item(int(priority), 0, int(motor_id), bytes(frame),
                          now_ns + ttl, source, kind)
 
+            if item.kind == STOP_KIND:
+                return self._submit_stop(item, now_ns)
+            if item.motor_id in self._stops and item.priority > PRIORITY_SAFETY:
+                # 停止帧还压着没发：更低优先级的指令（位置/点动/算法）直接作废，
+                # 不许插队，也不许把停止帧挤掉。
+                self._replaced += 1
+                self._outranked += 1
+                self._note_drop("outranked_by_stop", item, now_ns)
+                return SubmitResult(False, "outranked_by_priority_0")
+
             # 一台一条：已有待发指令时按优先级替换（同级后来者胜）
             old = self._by_motor.get(item.motor_id)
             if old is not None:
@@ -178,6 +208,33 @@ class CommandPort:
             self._by_motor[item.motor_id] = key
             return SubmitResult(True, "queued")
 
+    def _submit_stop(self, item: "_Item", now_ns: int) -> SubmitResult:
+        """停止帧入独立通道：无 TTL、不被 0x80/普通帧替换、优先于队列发送。
+
+        同台已有停止帧时**新停止帧胜**（V3 的 0xA4 保持帧要跟着最新角度走）。
+        队列里同台的低优先级旧帧一并作废（停止之后不得再补发旧位置目标）；
+        安全级的 0x80 保留 —— 它必须在停止帧真正发出去之后再发。
+        调用方已持锁。
+        """
+        old = self._stops.get(item.motor_id)
+        if old is not None:
+            self._replaced += 1
+            self._note_drop("stop_replaced", old, now_ns)
+        item.priority = PRIORITY_SAFETY
+        self._seq += 1
+        item.seq = self._seq
+        self._stops[item.motor_id] = item
+        key = self._by_motor.get(item.motor_id)
+        if key is not None:
+            old_item = next((it for k, it in self._heap if k == key), None)
+            if old_item is not None and old_item.priority > PRIORITY_SAFETY:
+                self._replaced += 1
+                self._note_drop("superseded_by_stop", old_item, now_ns)
+                self._heap = [(k, it) for k, it in self._heap if k != key]
+                heapq.heapify(self._heap)
+                self._by_motor.pop(item.motor_id, None)
+        return SubmitResult(True, "queued_stop")
+
     # ---- 取到期指令 ---------------------------------------------------
     def due(self, now_ns: int | None = None,
             max_priority: int | None = None) -> list[_Item]:
@@ -203,11 +260,31 @@ class CommandPort:
 
             out: list[_Item] = []
             deferred: list[tuple[tuple[int, int], _Item]] = []
+            blocked: set[int] = set()
+
+            # 1) 停止帧独立通道优先：这里**不过期**（TTL 不适用于停止帧），
+            #    只守同台最小间隔；停止帧一出现，同台其它帧本拍一律让路。
+            for mid in sorted(self._stops):
+                it = self._stops[mid]
+                gap_ns = int(self._gap_s.get(int(mid), 0.0) * 1e9)
+                last = self._last_tx_ns.get(int(mid))
+                if last is not None and now_ns - last < gap_ns:
+                    blocked.add(int(mid))          # 间隔未到：本拍不发给台任何帧
+                    continue
+                del self._stops[int(mid)]
+                out.append(it)
+                self._stop_handed += 1
+                blocked.add(int(mid))
+
+            # 2) 普通队列：停止帧压着的台 / 本拍已经发过的台整体推迟到下一拍。
             while self._heap:
                 key, it = heapq.heappop(self._heap)
                 if max_priority is not None and it.priority > max_priority:
                     # 暂停期间普通指令不丢，只是暂时不发；恢复后照常到期或过期。
                     self._deferred_priority += 1
+                    deferred.append((key, it))
+                    continue
+                if it.motor_id in blocked:
                     deferred.append((key, it))
                     continue
                 gap_ns = int(self._gap_s.get(it.motor_id, 0.0) * 1e9)
@@ -217,6 +294,7 @@ class CommandPort:
                     continue
                 out.append(it)
                 self._by_motor.pop(it.motor_id, None)
+                blocked.add(it.motor_id)
             for key, it in deferred:
                 heapq.heappush(self._heap, (key, it))
             return out
@@ -230,3 +308,4 @@ class CommandPort:
         with self._lock:
             self._heap.clear()
             self._by_motor.clear()
+            self._stops.clear()
