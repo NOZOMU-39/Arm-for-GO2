@@ -8,7 +8,8 @@
   证据。这里用伪 rclpy 把 node.py 真正跑起来，按现场顺序喂帧，回答三个问题：
 
   1. _publish_states 会不会因为 last_angle=None / 定时器没跑而沉默？——不会：
-     有角度帧之后每拍仍然发 4 条，kind=3 与 11 帧 0x81 重发都不影响它。
+     从没收到角度帧的台每拍发一条 NaN 占位（P3-C 与旧栈对齐），有角度帧之后
+     每拍发真实值；kind=3 与 11 帧 0x81 重发都不影响它。
   2. _tick_hold 能不能在 0x81 之后把 #4 判成"停住"？——能（settle 0.12 s），
      所以现场"停止确认未完成"这个结论没有代码依据。
   3. 没有新的角度帧时会不会拿旧角度谎报"停住"？——不会：超过 1 s 判超时，
@@ -20,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -149,21 +151,29 @@ def test_motor_states_keeps_publishing_through_stop_hold(tmp_path, monkeypatch):
     node = make_node(tmp_path, monkeypatch)
     pub = node.publishers["/arm/motor_states"]
 
-    # 1) 还没有任何角度帧：不发 MotorState，但必须记进 states.skipped_no_angle。
-    #    这回答"last_angle=None 会不会让发布沉默"——它是逐台跳过，不是停发。
-    node._publish_states()
-    assert pub.messages == []
-    snap = node.state_stats.snapshot(time.monotonic())
-    assert snap["skipped_no_angle"] == 4
-    assert snap["published"] == 0
-    assert snap["last_age_ms"] is None
-
-    # 2) 角度帧到达后：每拍 4 条，deg 正确。
-    feed_angles(node)
+    # 1) 还没有任何角度帧：每台发一条 **NaN 占位**（与旧栈 controller_node.py:670-694
+    #    同语义），而不是逐台跳过——跳过会让这台从界面整表里消失，分不清"从未反馈"
+    #    和"状态发布停了"。NaN 是契约里的"未知"（不是 0：0 会被当成真实角度画曲线/判限位）；
+    #    此时没回过任何帧 → online=False、error=1（通信超时）、angle_src=0（无角度源）。
     node._publish_states()
     assert [m.motor_id for m in pub.messages] == [1, 2, 3, 4]
-    assert pub.messages[3].deg == pytest.approx(21.33)
-    assert all(m.online for m in pub.messages)
+    for m in pub.messages:
+        assert m.online is False
+        assert m.error == 1, "从没回帧的台 error 必须是 1(通信超时)，不是 0"
+        assert m.angle_src == 0
+        assert math.isnan(m.deg) and math.isnan(m.vel_dps) and math.isnan(m.current_a)
+    snap = node.state_stats.snapshot(time.monotonic())
+    assert snap["skipped_no_angle"] == 4      # = 这一拍的 NaN 占位条数（键名沿用旧口径）
+    assert snap["published"] == 4
+    assert snap["last_age_ms"] is not None
+
+    # 2) 角度帧到达后：每拍 4 条，deg 正确、不再是 NaN。
+    feed_angles(node)
+    node._publish_states()
+    assert [m.motor_id for m in pub.messages[-4:]] == [1, 2, 3, 4]
+    assert pub.messages[-1].deg == pytest.approx(21.33)
+    assert all(m.online for m in pub.messages[-4:])
+    assert all(not math.isnan(m.deg) for m in pub.messages[-4:])
 
     # 3) P2 的动作：只对 #4 发一条 kind=3，首帧 0x81 立刻上线。
     node._on_joint_cmd(fake_ros.JointCmd(seq=1001, motor_id=4, kind=3,
@@ -198,7 +208,8 @@ def test_motor_states_keeps_publishing_through_stop_hold(tmp_path, monkeypatch):
     # 6) /arm/write_stats 现在自带"状态发布活着"和"停止保持已确认"两项证据。
     node._publish_write_stats()
     body = json.loads(node.publishers["/arm/write_stats"].messages[-1].data)
-    assert body["states"]["published"] == 4 + 15 * 4
+    # 4 条 NaN 占位(步骤1) + 4 条(步骤2) + 15 拍 × 4：占位也算"发出去了一条状态"。
+    assert body["states"]["published"] == 4 + 4 + 15 * 4
     assert body["states"]["last_age_ms"] is not None
     assert body["stop_hold"]["motors"]["4"]["state"] == HOLD_STOPPED
     # stop_hold.frames 只在 PENDING 期间累加（停住后不再记），真正的线数看 tx/线上计数

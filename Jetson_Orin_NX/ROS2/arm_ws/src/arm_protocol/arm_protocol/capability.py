@@ -64,6 +64,10 @@ class MotorCapability:
     reply_timeout_ms: float = 0.0
     model: str = ""
     round_trip_ms: dict[int, float] = field(default_factory=dict)
+    # 该台是否声明 0x88「使能」帧（只有 MC 系列 V2.4 手册有定义；X 系列手册 0 命中、
+    # 实测无回显）。默认 false = 明确不声明。**来源只有注册表**（registry.json 的
+    # enable0x88），不从 profile 读：profile 是测量档案，不是能力声明。
+    enable0x88: bool = False
 
     def with_commands(self, commands: list[CommandSpec]) -> "MotorCapability":
         return replace(self, commands=list(commands))
@@ -146,6 +150,9 @@ def from_registry(registry: list[dict], profile: dict | None = None,
             reply_timeout_ms=timeout,
             model=str(prof.get("model", entry.get("note", ""))),
             round_trip_ms=rt,
+            # 只透传注册表里的显式声明（registry.normalize 已把非布尔归为 false），
+            # 不替任何设备族"猜"支持 0x88。
+            enable0x88=entry.get("enable0x88") is True,
         ))
     return CapabilityBook(motors=motors, dynamic_hz=dyn,
                           slow_factor=slow_factor, slow_min_hz=slow_min)

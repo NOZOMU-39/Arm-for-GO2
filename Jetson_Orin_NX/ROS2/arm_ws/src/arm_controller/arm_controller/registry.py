@@ -12,6 +12,9 @@
   restDegDate 谷位档案标定日期(str|None)
   turnDeg V4 转子 1 圈对应输出角(°|None, X6-40=10.0(36:1)、X2-7≈12.78(28.17:1);
           急停甩动丢圈的输出单位 = N×turnDeg; 随减速比固件档案, 换电机需核对)
+  enable0x88 bool(默认 false) 该台是否声明 0x88 使能; 只有 MC 系列 V2.4 手册有定义,
+          X 系列手册 0 命中/实测无回显, 默认明确拒绝（kind=7）。本键只在 registry.json
+          （RegistryEntry.msg 契约不含它，界面整页保存时由 node 沿用旧值）。
 规范化失败抛 ValueError(中文); 不存在的键保持原样由调用方承载。
 """
 from __future__ import annotations
@@ -54,6 +57,9 @@ def normalize(raw: dict) -> dict:
         "restDeg": None,
         "restDegDate": None,
         "turnDeg": None,
+        # 0x88 使能声明：默认 false（X 系列手册无定义、实测无回显 → 明确拒绝）。
+        # 只在 registry.json 里，由 node.py kind=7 读取；见文件 docstring。
+        "enable0x88": False,
     }
     for k, v in raw.items():
         if k in ("id", "name", "proto"):
@@ -69,6 +75,11 @@ def normalize(raw: dict) -> dict:
             continue
         if k == "restDegDate":
             out["restDegDate"] = str(v) if v else None
+            continue
+        if k == "enable0x88":
+            # 只认 JSON 布尔 true；其它类型（"true"/1/缺省）一律按 false —— fail-closed：
+            # 使能声明必须是显式的，不替用户猜。
+            out["enable0x88"] = v is True
             continue
         if k in _FLOAT_FIELDS:
             x = _opt_num(raw, k)
