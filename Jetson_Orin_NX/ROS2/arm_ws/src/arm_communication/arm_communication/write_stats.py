@@ -132,3 +132,40 @@ class TxStats:
                 },
                 "recent_fail": list(self._recent),
             }
+
+
+class StatePubStats:
+    """状态发布存活计数（2026-11-18 P2 复盘，给 /arm/write_stats 用）。
+
+    事故里最说不清的一句话是"/arm/motor_states 不发了"——但节点到底发没发，
+    不能由一条 2 s 就超时的 ros2 topic echo 来判定（Humble 的 echo 在启动时看不到
+    publisher 会退化成 BEST_EFFORT，与节点的 RELIABLE 发布不兼容，见
+    Jetson_Orin_NX/AGENTS.md 的 QoS 坑）。这里由节点自己数：每次 _publish_states
+    结束时 published 增加，last_angle 还没到的台计入 skipped_no_angle。
+    last_age_ms 直接回答"上一次成功发布是多久以前"，不依赖任何 CLI。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._published = 0
+        self._skipped = 0
+        self._last_t: float | None = None
+
+    def published(self, n: int = 1, now: float | None = None) -> None:
+        with self._lock:
+            self._published += int(n)
+            self._last_t = time.monotonic() if now is None else float(now)
+
+    def skipped(self, n: int = 1) -> None:
+        with self._lock:
+            self._skipped += int(n)
+
+    def snapshot(self, now: float | None = None) -> dict:
+        with self._lock:
+            t = time.monotonic() if now is None else float(now)
+            age = None if self._last_t is None else max(0.0, t - self._last_t)
+            return {
+                "published": self._published,
+                "skipped_no_angle": self._skipped,
+                "last_age_ms": None if age is None else round(age * 1000.0, 1),
+            }

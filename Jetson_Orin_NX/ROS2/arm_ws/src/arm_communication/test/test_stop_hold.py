@@ -8,7 +8,7 @@
   1) V3 停止保持帧按旧栈 plan_hold_frame 语义生成（按协议能力，不按 motor_id）；
   2) StopRepeater 的 V3 行为：80 ms 后补 0xA4 保持帧、之后重发保持帧而不是 0x81；
   3) 停止帧独立通道：不受 TTL、不被 0x80 顶掉、不被普通帧替换、暂停照发；
-  4) StopHoldTracker：只有角度/速度反馈证明停住才算停止，超时=报警；
+  4) StopHoldTracker：只有**begin 之后的新角度帧**+低速才算停止，超时=报警；
   5) 0x9A 驱动错误位联锁：关键位拦运动、低压/过温只报警；
   6) node.py 接线：kind=3 立即回执、失能先停后 0x80、停止超时升级、0x70 只诊断。
 
@@ -190,8 +190,10 @@ def test_hold_confirmed_only_when_angle_and_speed_settle():
     tr = StopHoldTracker(timeout_s=1.0, settle_s=0.12, eps_deg=0.3, max_speed_dps=2.0)
     tr.begin(1, T0, angle=10.0)
     assert tr.state(1) == HOLD_PENDING and tr.active(1)
-    assert tr.observe(1, T0 + 0.15, 10.9, spd=15.0) == HOLD_PENDING, "还在动，不能算停住"
-    assert tr.observe(1, T0 + 0.30, 10.95, spd=0.2) == HOLD_STOPPED
+    # recv_ts 必须是 begin 之后的角度帧采样时刻（node 传 0x9C/0x92 到达时刻）
+    assert tr.observe(1, T0 + 0.15, 10.9, spd=15.0,
+                      recv_ts=T0 + 0.14) == HOLD_PENDING, "还在动，不能算停住"
+    assert tr.observe(1, T0 + 0.30, 10.95, spd=0.2, recv_ts=T0 + 0.29) == HOLD_STOPPED
     assert tr.stopped(1) is True
     assert "位移" in tr.reason(1)
 
@@ -199,8 +201,9 @@ def test_hold_confirmed_only_when_angle_and_speed_settle():
 def test_hold_requires_speed_low_even_if_angle_stable():
     tr = StopHoldTracker(settle_s=0.1, eps_deg=0.5, max_speed_dps=2.0)
     tr.begin(1, T0)
-    tr.observe(1, T0, 10.0, spd=0.0)
-    assert tr.observe(1, T0 + 0.2, 10.0, spd=40.0) == HOLD_PENDING
+    tr.observe(1, T0 + 0.05, 10.0, spd=0.0, recv_ts=T0 + 0.05)
+    assert tr.observe(1, T0 + 0.2, 10.0, spd=40.0,
+                      recv_ts=T0 + 0.19) == HOLD_PENDING
 
 
 def test_hold_ignores_repeated_angle_frames():
@@ -208,11 +211,12 @@ def test_hold_ignores_repeated_angle_frames():
     tr = StopHoldTracker(timeout_s=1.0, settle_s=0.1, eps_deg=0.3, max_speed_dps=2.0)
     tr.begin(1, T0, angle=10.0)
     # 第一帧新角度：位移 0.5° > eps → 窗口前移（还在动）
-    assert tr.observe(1, T0 + 0.1, 10.5, spd=1.0, recv_ts=1.0) == HOLD_PENDING
+    assert tr.observe(1, T0 + 0.1, 10.5, spd=1.0,
+                      recv_ts=T0 + 0.09) == HOLD_PENDING
     # 之后角度帧断了：同一个 recv_ts 的旧值反复喂，不许当成"角度没变=停住"
     for k in range(6):
         assert tr.observe(1, T0 + 0.2 + 0.1 * k, 10.5, spd=0.0,
-                          recv_ts=1.0) == HOLD_PENDING
+                          recv_ts=T0 + 0.09) == HOLD_PENDING
     assert tr.stopped(1) is False, "没有新的角度帧就不许判停住"
     assert tr.poll(1, T0 + 1.01) == HOLD_TIMEOUT
 
@@ -220,7 +224,32 @@ def test_hold_ignores_repeated_angle_frames():
 def test_hold_accepts_fresh_angle_frames():
     tr = StopHoldTracker(settle_s=0.1, eps_deg=0.3, max_speed_dps=2.0)
     tr.begin(1, T0, angle=10.0)
-    assert tr.observe(1, T0 + 0.12, 10.05, spd=0.1, recv_ts=1.0) == HOLD_STOPPED
+    assert tr.observe(1, T0 + 0.12, 10.05, spd=0.1,
+                      recv_ts=T0 + 0.11) == HOLD_STOPPED
+
+
+def test_hold_requires_frame_timestamp():
+    """recv_ts 缺失 = 这一拍没有新角度帧：不许用旧角度累出"停住"窗口。
+
+    2026-11-18 P2 复盘补的洞：旧实现把 recv_ts=None 当成"不去重"，同一个旧角度
+    反复喂也能判 STOPPED，再拿它放行 0x80（无抱闸=自由落体）。
+    """
+    tr = StopHoldTracker(timeout_s=0.5, settle_s=0.1)
+    tr.begin(1, T0, angle=10.0)
+    for k in range(8):
+        assert tr.observe(1, T0 + 0.1 * (k + 1), 10.0, spd=0.0) == HOLD_PENDING
+    assert tr.stopped(1) is False, "没有角度帧采样时刻就不许判停住"
+    assert tr.poll(1, T0 + 0.51) == HOLD_TIMEOUT
+
+
+def test_hold_rejects_frame_sampled_before_begin():
+    """begin 之前的旧角度帧不能证明"发完停止帧之后没动"（慢一拍的兜底）。"""
+    tr = StopHoldTracker(timeout_s=1.0, settle_s=0.1)
+    tr.begin(1, T0, angle=10.0)
+    assert tr.observe(1, T0 + 0.15, 10.0, spd=0.0,
+                      recv_ts=T0 - 0.05) == HOLD_PENDING
+    assert tr.stopped(1) is False
+    assert tr.poll(1, T0 + 1.01) == HOLD_TIMEOUT
 
 
 def test_hold_timeout_without_feedback():
@@ -244,7 +273,7 @@ def test_hold_cancel_clears_gate():
 def test_hold_snapshot_counts_online_only():
     tr = StopHoldTracker(settle_s=0.05)
     tr.begin(1, T0, angle=1.0)
-    tr.observe(1, T0 + 0.1, 1.0, spd=0.0)          # 1 号：停住
+    tr.observe(1, T0 + 0.1, 1.0, spd=0.0, recv_ts=T0 + 0.09)   # 1 号：停住
     tr.begin(2, T0, angle=2.0)                     # 2 号：还在等
     tr.begin(3, T0, angle=3.0)                     # 3 号：离线
     tr.poll(1, T0 + 0.1)
