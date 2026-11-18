@@ -3,11 +3,11 @@
 > 本册定义通信拓扑、总线/无线速率、IMU 跨模块契约与时间戳；帧细节/模块操作见 05 与 IMU AGENTS，安全 SOP 见 04。
 > 返回 [情报.md](../情报.md)
 
-最后更新：2026-11-17
+最后更新：2026-11-18
 
 ## 通信拓扑
 
-- **电机控制**：Windows 界面/上位机 →（USB ZLG 直连 或 ESP32 WiFi 中继）→ CAN 1 Mbps → 电机；Jetson 当前生产栈 = `arm-communication`（只读多总线）+ `arm-gateway`（8888，allow_can_send=false）；旧 `arm-motion` 已 disable，仅回滚用；单主纪律，同一时刻只有一个轮询/命令主。
+- **电机控制**：Windows 界面/上位机 →（USB ZLG 直连 或 ESP32 WiFi 中继）→ CAN 1 Mbps → 电机；Jetson 当前生产栈 = 旧 `arm-motion`（只开 32：1/2/4；#3 在 33 看不到；功能回退非安全回退）；新 `arm-communication`（只读多总线）+ `arm-gateway`（8888，`allow_can_send:=false`）已装但 inactive，P4 才切生产；单主纪律，同一时刻只有一个轮询/命令主。
 - **IMU**：双 HI12S2 经 CH340 USB-TTL 接 Jetson（可直插或经 HUB），**只走 UART**；**不走 CAN**（2026-11-06 用户定，原 CAN 路线停用）。
 - **调试**：PCAN-USB 直连 can0；ZLG 分析仪可旁听。
 
@@ -28,11 +28,13 @@
 | 全关节 1 kHz 双向 | 5,000 | 5,000 | 10,000 | 不可行；需 CAN FD 或双总线 |
 
 - 1 Mbps 标准帧物理上限约 7,400 帧/s；上表按「命令+反馈各一帧/周期」估算，实际轮询还有 0x9A/0x9C/0x92 多帧，需再留余量。
-- **实测（2026-11-14，Jetson 现行 chardev+serial 部署、界面在线、IMU 双路 1 kHz 同时跑）**：每台完整采样 ≈39 Hz（不是 50 Hz 档），#3 更低一档且状态帧损失严重（0x9A 丢 62–64%、0x9C 丢 13–20%）。速率随整机负载浮动，数字与判读以 `Jetson_Orin_NX\AGENTS.md` §通信冻结 为唯一事实源。
+- **实测（2026-11-14，Jetson 现行 chardev+serial 部署、界面在线、IMU 双路 1 kHz 同时跑）**：每台完整采样 ≈39 Hz（不是 50 Hz 档），#3 更低一档且状态帧损失严重（0x9A 丢 62–64%、0x9C 丢 13–20%）。速率随整机负载浮动，数字与判读以 `arm_communication/AGENTS.md` 与 `Jetson_Orin_NX/AGENTS.md` 为准。
 - **单台上限（2026-11-14，chardev 单主）**：单台单独轮询时 0x92 可到 488 次/s 零丢、往返 ≈1.3 ms；三命令一轮 #1/#4 216.6 Hz、#2/#3 162–163 Hz 零丢，X6-40 需要 ≥2 ms 自身帧间隔。**结论：生产 39 Hz 是程序选的工作点（1.5 ms 刻意帧间隔 + ~0.62 ms ROS/Python 开销），不是硬件上限；serial 调度同台三帧只隔 1.5 ms 才是 #3 0x9A 丢 62% 的直接原因。** 明细见 `Jetson_Orin_NX\tools\diag\README.md`。
 - **双总线 10 min 正式复测（2026-11-17 19:21–19:31，跨模块）**：自动分配 `#1/#2/#4→32`、`#3→33`，配置无总线绑定；四台 0x92/0x9C **145.4 Hz**、0x9A 36.8 Hz、**每命令 0 丢**；`/proc/pcan` errors 0→0；内核进程 CPU 49.7%；判据通过。根因是 1 Hz 窗口边界 5 连发（`w0` 在 `plan()` 前，前 5 槽过期补发），不是 #3 固有缺陷；#3 独占总线固定节拍底噪 0.025–0.07%。旧 15:01 口径（#2 0.81%/#3 1.34%）作废。详见 `arm_communication/AGENTS.md` 与日志/2026-11_双总线.md。
-- **重构后切换 10 min（2026-11-17 21:08，当前栈）**：`arm-communication`+`arm-gateway` 只读栈；1/2/4→32、3→33；四台 0x92/0x9C **145.5 Hz**、0x9A 36.9、**0 丢**；CPU 50.3%、pcan 0 错、tx_gap max 83.3 ms。用户 2026-11-17 定：现有 10 min 判据只针对这几种电机，不能当通用框架判据；**100 Hz 只是刹车信号，真正目标是设备上限**。`#1` 多总线漏传 cfg 的 **-125.1°** 已修（2.775°）。
+- **重构后切换 10 min（2026-11-17 21:08，当时新栈）**：`arm-communication`+`arm-gateway` 只读栈；1/2/4→32、3→33；四台 0x92/0x9C **145.5 Hz**、0x9A 36.9、**0 丢**；CPU 50.3%、pcan 0 错、tx_gap max 83.3 ms。用户 2026-11-17 定：现有 10 min 判据只针对这几种电机，不能当通用框架判据；**100 Hz 只是刹车信号，真正目标是设备上限**。`#1` 多总线漏传 cfg 的 **-125.1°** 已修（2.775°）。
 - **1234 同总线复测（2026-11-17）**：#1/#2 0 丢但降至 114.3/104.6 Hz；#3 0x9C **29.48%**、0x92 **20.33%**、0x9A 2.15%，AIMD 0.4；#4 0x92 72.6 Hz；总线整体 3.5% 丢；未通过。同一台 #3 独占 33 时 145.5/0 → 根因在 **#3 单元/共享总线段**，不是框架；#3 留 33，代码无特判。电机跨已打开总线的换线已加 2 s 静默重探测（27 pytest，用户拔插验证）；软件 unbind 32 验证 1/2/4 离线、#3 继续、bind 后 4/4。
+- **部署副本与 unit（2026-11-18 23:4x 核对，跨模块）**：Jetson 部署副本 `~/ROS2/arm_ws/config/registry.json` 是唯一真源（controller_node 注释同此）；实测 #1 E0=-92.940、#2 E4=310.28/restDeg=93.74/lim -40..95、#3 E4=-169.93/restDeg=-170.85/lim -171..90、#4 E4=-0.01/restDeg=21.67/lim -124..85。源码种子曾与部署不同版（#2 E4=170.01、#3 E4=-40.75 等），**已按部署副本同步（随本次提交）**；重装/新机必须核对，禁止用种子反向覆盖部署副本。部署 `arm-communication.service` `Description=Arm for GO2 arm_communication`，ExecStart 带 `-p blackbox:=true -p allow_write:=false`，**无 `Conflicts`**（P1 期故意；P2 切生产再加）；部署 `arm-gateway.service` `allow_can_send:=false`+`allow_joint_cmd:=false`，无 `Conflicts`。仓库 `Jetson_Orin_NX/systemd/` 两 unit 都有 `Conflicts=arm-motion.service`，P4 用仓库版。
+- **P3-F #4 台架（2026-11-18 22:55，跨模块）**：新栈停止保持/+0.5°/回位/失能+恢复全部通过，记录 b60a4da；离线 `arm_communication` 191 tests。前次「收下不动」是测试端订阅未建立，非新栈丢帧；同序列旧栈也通过。写路径 #1(V3 0xA4)/#2/#3 未验；网关/桥回执收口中。
 - 旧「5.1k / 12k」口径含 2 路 IMU 且单向/双向混杂，自 2026-11-06 起作废；原文见 99。
 
 ## Jetson 侧通信风险（跨模块）

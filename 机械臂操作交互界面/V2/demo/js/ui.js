@@ -2390,7 +2390,10 @@
     bus.on("limit-alarm", function (d) { UI.showLimitAlarm(d || {}); });
     bus.on("limit-block", function (d) { if (d && d.msg) UI.showLimitBanner(d.msg, false); });
     bus.on("disable-failed", function (d) {
-      UI.showSafetyBanner("⛔ #" + (d && d.motor_id) + " 失能没有成功：" +
+      /* 网关级拒收拿不到具体台号（ACK 的 motor_id 是 0）：不写 "#null"，只报整臂；
+         正常路径仍是原来的 "#3 失能没有成功：…"。 */
+      var mid = (d && d.motor_id != null && Number(d.motor_id) > 0) ? ("#" + d.motor_id + " ") : "";
+      UI.showSafetyBanner("⛔ " + mid + "失能没有成功：" +
         ((d && d.reason) || "没收到电机确认") + "；请立即锁定并检查总线");
     });
     bus.on("limit-clear", function (d) {
