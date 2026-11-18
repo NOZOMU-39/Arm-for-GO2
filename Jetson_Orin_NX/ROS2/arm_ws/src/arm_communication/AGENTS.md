@@ -1,7 +1,7 @@
 # AGENTS.md — arm_communication（AI 使用说明书）
 
 > 最后更新：2026-11-18；体量：≤12 KB/180 行；人类说明见 README.md；细节见 日志/索引.md
-> 通信层；旧栈保留回退；新栈 P0 离线修复（133 tests）、P1 10min 只读通过；自动 0x88 已禁用。
+> 通信层；旧栈保留回退；新栈 P0 离线修复（133 tests）、P1 10min 通过、P2 首项未通过；自动 0x88 已禁用。
 
 ## 0. 定位与边界
 
@@ -40,8 +40,8 @@
 ## 2. 快速上手
 
 ~~~bash
-# 起新栈前先确认旧栈不在了（P1 后旧栈 inactive；新栈只读 active）
-systemctl is-active arm-motion   # 起新栈前应为 inactive；回退时另行 start
+# P2 中止后旧栈 active；起新栈前先停旧栈（新栈 inactive；#3 在 33）
+systemctl is-active arm-motion   # 新栈前应为 inactive；回退时另行 start
 fuser /dev/pcanusb32 /dev/pcanusb33  # 应只有本栈 pid
 # 离线自测
 cd ~/ROS2/arm_ws/src/arm_communication && ./test/run_all.sh
