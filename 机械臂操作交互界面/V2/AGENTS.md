@@ -1,6 +1,6 @@
 # 机械臂操作交互界面 V2 — 新版界面（AI 使用说明书）
 
-> 最后更新：2026-11-16；体量：≤12 KB/180 行；详细日志：[demo/日志/索引.md](demo/日志/索引.md)
+> 最后更新：2026-11-18；体量：≤12 KB/180 行；详细日志：[demo/日志/索引.md](demo/日志/索引.md)
 > 本目录是 V2 版本根：Windows 前端在 demo/；bridge/launcher 在本级；Jetson/IMU 细节见各自 AGENTS。
 
 ## 0. 定位与边界
@@ -27,14 +27,14 @@
 | 有效 | 标定 `/calib` → 0x0B → `/set_calib` 只改 registry 的显示坐标/限位/参考位/默认位置，不写电机内部零位、不发运动；成功后才落本地。 | 未批 | 代码；core.js、ui.js、Jetson AGENTS | 改标定链后 |
 | 有效 | registry/scan：`/registry` → 0x0C，`/scan` → 0x0D；设置页只同步名称/协议/减速比/方向，限位走安全页、坐标走标定页。 | 未批 | 代码；real_bridge.py、ui.js | 改 registry 字段后 |
 | 有效 | 录制：`/record` → 0x09 → imu_daemon；界面勾选只作标记，daemon 始终录两路 1000 Hz；会话来自 `~/imu_data`，下载/导出走 bridge，删除遇录制中拒绝。 | 未批 | 代码；real_bridge.py；IMU AGENTS | 改录制链后 |
-| 有效 | 运动前 UI 先发 kind=3（preArm）；controller 的 `_armed=true` 不等于电机有主动力；位置帧只有已上力才执行。 | 未批 | 实测；core.js `preArm`；旧文 2026-11-12 | 改控制器/固件后 |
+| 有效 | 运动前 UI 先发 kind=3（preArm）；`_armed=true` 是软件闩锁，不等于已上力；四台保持上一帧，0x80 后位置帧仍执行，失能不能当执行闸。 | 未批 | 实测；core.js、04 | 改控制器/固件后 |
 | 有效 | 驱动器偶发静默忽略位置帧：controller 每 0.45 s 无进展发 0x81 后补发同帧，最多 4 轮；界面 900 ms 校验最多 2 次；手柄 1.2 s 校验。 | 未批 | 实测；Jetson AGENTS、core.js、gamepad | 换驱动/固件后 |
 | 有效 | 反馈速度报警线取 `lim + max(10, 0.6·lim)`，命令侧仍严格按 `lim` 拦；`core.js` 与 controller 必须同时改。 | 未批 | 实测；Jetson AGENTS、core.js | 改限速后 |
 | 有效 | 点动速度三处对齐：界面 `maxDps=50`、registry `limMaxSpd`、controller 默认上限 50；测试限幅必须当场恢复。 | 未批 | 代码；core.js、Jetson AGENTS | 改任一处后 |
 | 有效 | 输入映射已去掉「键鼠/手柄」启用开关；捕获手柄时只推 estop/disable 安全动作；扳机轴 4/5 必须 `dir=1`，松手阈值 `max(0.20, dz*0.8)`，双击 0.90 s，点动 10 Hz/基速 10°/s。 | 未批 | 代码；input.js、inputui.js、Jetson AGENTS | 改映射后 |
 | 有效 | 失能=掉力不是抱闸；0x80 后仍可能有排队 0x81 重新施力；界面无「使能」按钮，首次运动由 kind=3 恢复上力；失能结果等 cmd_result/回显。 | 未批 | 代码；core.js；01 安全边界 | 每次失能/急停 |
 | 有效 | 曲线按样本时间戳分桶（IMU 20 Hz、电机 30 Hz），每图一条 `item.t`；真机无新鲜数据给 NaN/「—」，不拿 0 或虚拟正弦冒充。 | 未批 | 代码；ui.js、core.js | 改图表后 |
-| 待定 | SLDPRT 导入、IMU 设备清单下发、Windows 手柄实机测试仍未完成。 | 未批 | 旧文 §4.1；README | 完成并真机验证后改有效 |
+| 待定 | SLDPRT 导入、IMU 设备清单下发仍未完成；手柄已实测（2026-11-18）。 | 未批 | 旧文 §4.1；README；01 | 完成并真机验证后改有效 |
 | 作废 | 旧文「0x06 遥测没有 IMU」「demo 全部虚拟」「arm-telemetry 自启、arm-motion 手动」不再作为本模块事实。 | 未批 | 旧文 97d9c36；01 2026-11-15 | 仅历史 |
 
 ## 2. 快速上手
@@ -91,6 +91,7 @@ curl http://127.0.0.1:8899/state
 | 位置帧偶发不动 | 驱动器不回 0xA4；速度帧正常 | controller 0.45 s/4 轮 + UI 900 ms/2 次；不要删掉第二道 |
 | 回默认偶发失效/推到上限自己停 | 反馈速度报警线贴 `limMaxSpd` | 用 `lim + max(10, 0.6·lim)`；界面与 controller 同改 |
 | 第一次点动/回默认被拒 | 界面 `disabled` 与 controller `_armed` 失配 | autoRearm：补 preArm 后重发；记录用 `REAL.lastMotion`，不要用 `lastCmd` |
+| 失能后位置帧仍执行 | 四台保持上一帧，0x80 后仍执行 | 不把失能当硬安全；新栈 0x70 门重评 |
 | 加速反了/推杆一直动 | 扳机轴 4/5 `dir=-1` 或松手阈值太低 | `ensureMap` 强制 `dir=1`；阈值 `max(0.20, dz*0.8)`；捕获时只推安全动作 |
 | 远程手柄绑不上 | 稀疏 axes 取不到基线 | `remotePadEvent` 事件驱动绑定；`pollPad` 只处理本机手柄 |
 | 界面角度显示 0 或曲线一刀跳 | 无新鲜遥测仍用旧值/虚拟正弦 | 2 s 窗给 NaN/「—」；连接/切换时清曲线；真机不 seed |
