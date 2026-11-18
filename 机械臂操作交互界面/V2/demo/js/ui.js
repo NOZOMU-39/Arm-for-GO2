@@ -1503,9 +1503,9 @@
       /* 真机模式没有遥测时，不能把 Motor 默认的 0 当作真实角度显示。
          超过 2 s 无新帧统一显示“—”，避免用户误以为实机真的在 0°。 */
       var realMode = (store.cfg.mode === "real") && APP.real && APP.real.active;
-      var fresh = !realMode || (APP.real.lastTelemetryMs && (Date.now() - APP.real.lastTelemetryMs) < 2000);
+      var fresh = !realMode || (APP.real.link && APP.real.lastTelemetryMs && (Date.now() - APP.real.lastTelemetryMs) < 2000);
       set("live_angle", fresh ? (U.fmt(m.angle(), 2) + "°") : "—");
-      set("live_online", fresh ? (m.online ? "在线" : "离线") : "未连接");
+      set("live_online", fresh ? (m.online ? "在线" : "离线") : "遥测断开");
       set("live_raw", fresh ? (U.fmt(m.raw, 2) + "°") : "—");
       set("live_cur", fresh ? (U.fmt(m.realCur != null ? m.realCur : m.current, 2) + " A") : "—");
       set("live_temp", fresh ? (U.fmt(m.temp, 1) + " ℃") : "—");
