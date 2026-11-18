@@ -1514,7 +1514,8 @@ window.APP = window.APP || {};
         }
         /* 2026-11-18：生产路径回到旧栈，restGate 是手柄节点的真状态；刷新/重连必须
            把它拉回界面，否则门开着而新页面会静默放行运动（11-18 事故后的安全缺口）。
-           新只读栈用 mode=6 + lock_reason=3 标识，它不维护这个门，命中时跳过同步。 */
+           只跳过“只读栈”（mode=6 + lock_reason=3）：它不维护这个门。
+           安全闩锁（mode=6 + lock_reason=4）走写路径，必须继续同步 restGate。 */
         var _readOnlyStack = REAL.status && Number(REAL.status.mode) === 6
           && Number(REAL.status.lock_reason) === 3;
         if (st && typeof st.restGate === "boolean" && !_readOnlyStack) {
