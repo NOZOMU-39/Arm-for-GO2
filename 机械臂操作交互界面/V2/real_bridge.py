@@ -18,12 +18,14 @@
 浏览器端：
   EventSource("http://127.0.0.1:8899/events")  # 遥测
   POST http://127.0.0.1:8899/cmd              # {"motor_id":1,"kind":1,"deg":10,"spd_dps":20}
-  POST http://127.0.0.1:8899/limits           # 软限幅 → controller registry
+  POST http://127.0.0.1:8899/limits           # 软限幅 → controller registry（同步等 0x08 ACK，失败回 ok=false）
   POST http://127.0.0.1:8899/calib            # 软件坐标标定 → controller registry
   POST http://127.0.0.1:8899/registry         # {"op":"set","entry":{...}} 或 {"op":"remove","motor_id":4}
   POST http://127.0.0.1:8899/scan             # {"start_id":1,"end_id":32} 只读 0x9A 探测
   -> 网关 0x08 ACK: {"ok":true,"error":"","motor_id":1}（只表示网关已转，不代表已执行）
   命令短连接可能先收到网关的 CAN 推送帧；send_joint_cmd 会跳过非 0x08，直到 ACK。
+  网关对 /cmd 的拒收（ok=false）以 SSE type=cmd_ack 推给界面；ok=true 不推，点动 10 Hz 不刷屏。
+  /limits 走独立短连接同步等 ACK（2 s），失败回 ok=false + 原因，界面据此报“限位没写进去”。
 
 依赖：仅标准库（http.server / socket / queue / threading）。
 """
@@ -58,6 +60,10 @@ FRAME_RECORD_CMD = 0x09
 FRAME_CMD_REQ = 0x01
 CMD_TELEMETRY = 0x0A20
 MAX_FRAME = 4096
+
+# /limits 同步等 0x08 ACK 的上限：写寄存器是毫秒级，2 s 足够；超时即报失败，不假装成功。
+LIMITS_ACK_TIMEOUT = 2.0
+LIMITS_ACK_TIMEOUT_ERR = "限位写入未收到回执（网关/控制器超时）"
 
 # IMU 会话下载到本机：大文件走 Jetson input-map-sync(8899) 的 HTTP 文件接口，
 # 不经过网关、不占用控制连接；默认按用户习惯放 D 盘。
@@ -105,6 +111,10 @@ class Hub:
         self._cmd_state_lock = threading.Lock()
         self._cmd_sock: socket.socket | None = None
         self._cmd_pending: dict[int, dict] = {}
+        # 0x07 的 0x08 ACK body 只有 ok/error/motor_id/seq，没有 kind（gateway_node.py:875-884）；
+        # 发帧时自己记 seq→kind，拒收回执才能把 kind 带回界面。10 s 过期，点动 10 Hz 也不会涨。
+        self._cmd_kinds: dict[int, tuple[float, int]] = {}
+        self._last_cmd_kind: int | None = None
         self._clients: set[queue.Queue] = set()
         self.link_up = False
         self.motors: dict[int, dict] = {}
@@ -229,7 +239,30 @@ class Hub:
                 if not isinstance(res, dict):
                     continue
                 if res.get("ok") is False:
-                    print(f"[bridge] 网关拒绝命令 seq={res.get('seq')}: {res.get('error')}", flush=True)
+                    # 0x09 录制等非关节指令的 ACK 也走这条常驻连接，没有 seq/motor_id；
+                    # 它们不是网关对 0x07 的拒收，不能混进 cmd_ack。
+                    if "seq" not in res and "motor_id" not in res:
+                        print(f"[bridge] 网关回执失败（非关节指令）: {res.get('error')}", flush=True)
+                        continue
+                    # 把拒收回执推给界面：ok=true 不推（点动 10 Hz，逐条 ACK 会刷屏）。
+                    # 字段一律按 ACK 原样转发（拒绝分支的 motor_id/seq 是 0）；kind 从发帧时
+                    # 记下的 seq→kind 补，缺失才是 null。
+                    kind = res.get("kind")
+                    if kind is None:
+                        kind = self._lookup_cmd_kind(res.get("seq"))
+                    ack = {
+                        "type": "cmd_ack",
+                        "ok": False,
+                        "seq": res.get("seq"),
+                        "motor_id": res.get("motor_id"),
+                        "kind": kind,
+                        "error": res.get("error"),
+                    }
+                    print(f"[bridge] 网关拒绝命令 seq={res.get('seq')} kind={kind}: "
+                          f"{res.get('error')}", flush=True)
+                    self._broadcast(ack)
+                else:
+                    self._forget_cmd_kind(res.get("seq"))
         except (OSError, ValueError) as exc:
             err = str(exc)
         finally:
@@ -255,12 +288,55 @@ class Hub:
         self._cmd_sock = s
         threading.Thread(target=self._cmd_reader, args=(s,), daemon=True).start()
 
+    def _remember_cmd_kind(self, seq: int, kind) -> None:
+        """记下 seq→kind：0x07 的 0x08 ACK 不带 kind，拒收回执要靠这张表补。"""
+        try:
+            k = int(kind)
+        except (TypeError, ValueError):
+            return
+        now = time.time()
+        with self._cmd_state_lock:
+            self._last_cmd_kind = k
+            self._cmd_kinds[int(seq)] = (now, k)
+            if len(self._cmd_kinds) > 128:
+                for s in [s for s, (t, _) in self._cmd_kinds.items() if now - t > 10.0]:
+                    self._cmd_kinds.pop(s, None)
+
+    def _lookup_cmd_kind(self, seq):
+        """按 ACK 的 seq 找当初发出去的 kind；seq=0/缺失时退到最近一条。
+
+        网关拒绝分支回的是 seq=0（gateway_node.py:828 传 0,0），拿不到精确配对，
+        所以只用来把 kind 补进给界面的提示，界面不会据此做逐台归因。
+        """
+        now = time.time()
+        with self._cmd_state_lock:
+            for s in [s for s, (t, _) in self._cmd_kinds.items() if now - t > 10.0]:
+                self._cmd_kinds.pop(s, None)
+            try:
+                s = int(seq)
+            except (TypeError, ValueError):
+                s = None
+            hit = self._cmd_kinds.get(s) if s is not None else None
+            if hit:
+                return hit[1]
+            return self._last_cmd_kind
+
+    def _forget_cmd_kind(self, seq) -> None:
+        """ok=true 的 ACK 到了：这条已经闭环，别再留在表里。"""
+        try:
+            s = int(seq)
+        except (TypeError, ValueError):
+            return
+        with self._cmd_state_lock:
+            self._cmd_kinds.pop(s, None)
+
     def send_joint_cmd(self, obj: dict) -> dict:
         """发一条语义关节指令(0x07 JSON)；持久连接，写入即返回，不等 ACK。
 
         每次命令新建 TCP 连接会有 20~100 ms 的握手/线程调度开销（2026-11-11 实测），
         按键点动第一下尤其明显；这里改成一条常驻命令连接 + 后台读 ACK。
-        ACK 只用于日志/错误提示；命令是否执行看 /arm/cmd_result。
+        写入即返回：网关了 ok=false 的拒收回执由 _cmd_reader 以 SSE type=cmd_ack 推给界面，
+        不阻塞发送；命令是否执行仍看 /arm/cmd_result。
         """
         if not self.allow_commands:
             raise PermissionError("real_bridge 未开启 --allow-commands")
@@ -273,6 +349,7 @@ class Hub:
                 seq = self.cmd_seq
             obj = dict(obj)
             obj["seq"] = seq
+            self._remember_cmd_kind(seq, obj.get("kind"))
             payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             body = bytes([FRAME_JOINT_CMD]) + payload
             sock = self._cmd_sock
@@ -287,34 +364,28 @@ class Hub:
             return {"ok": True, "seq": seq, "motor_id": obj.get("motor_id"), "sent": True}
 
     def send_limits(self, obj: dict) -> dict:
-        """发软限幅写入(0x0A JSON)；写入寄存器，不碰电机。
+        """发软限幅写入(0x0A JSON)并同步等 0x08 ACK；写入寄存器，不碰电机。
 
-        和关节指令共用常驻连接；网关把结果回在 0x08 ACK（kind=limits），
-        后台读线程只记日志，界面侧先按“已发送”返回。
+        与 /cmd 的常驻连接不同：限幅是一次性写入，必须知道网关/控制器到底收没收到，
+        所以走独立短连接同步等 ACK（超时 LIMITS_ACK_TIMEOUT），失败回 ok=false + 原因，
+        界面据此报“限位没写进去”，不再把“已写出”当“已生效”。
+        不占 _cmd_lock：点动 10 Hz 的常驻连接与发送节奏不受影响。
         """
         if not self.allow_commands:
             raise PermissionError("real_bridge 未开启 --allow-commands")
         if not self.link_up or (time.time() - self.last_rx_t) > 2.0:
             raise PermissionError("遥测链路超时，拒绝限幅写入")
-        with self._cmd_lock:
-            self._cmd_connect()
-            with self._cmd_state_lock:
-                self.cmd_seq = (self.cmd_seq + 1) & 0xFFFFFFFF
-                seq = self.cmd_seq
-            obj = dict(obj)
-            obj["seq"] = seq
-            payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            body = bytes([FRAME_SET_LIMITS]) + payload
-            sock = self._cmd_sock
-            if sock is None:
-                raise OSError("网关命令连接不可用")
-            try:
-                sock.sendall(struct.pack(">H", len(body)) + body)
-            except OSError as exc:
-                with self._cmd_state_lock:
-                    self._cmd_sock = None
-                raise OSError(f"限幅写入发送失败: {exc}") from exc
-            return {"ok": True, "sent": True, "seq": seq, "motor_id": obj.get("motor_id")}
+        with self._cmd_state_lock:
+            self.cmd_seq = (self.cmd_seq + 1) & 0xFFFFFFFF
+            seq = self.cmd_seq
+        try:
+            # accept_seq0：网关在载荷非法时只能回 seq=0，这种拒收也要如实告诉界面
+            return self._send_sync_seq(FRAME_SET_LIMITS, obj, seq, LIMITS_ACK_TIMEOUT,
+                                       "限位写入", accept_seq0=True)
+        except OSError as exc:
+            msg = LIMITS_ACK_TIMEOUT_ERR if isinstance(exc, TimeoutError) else f"限位写入失败：{exc}"
+            print(f"[bridge] {msg} seq={seq}", flush=True)
+            return {"ok": False, "error": msg, "seq": seq, "motor_id": obj.get("motor_id")}
 
     def send_calib(self, obj: dict) -> dict:
         """发零点/偏移标定(0x0B)并同步等 0x08 ACK。
@@ -369,6 +440,15 @@ class Hub:
         with self._cmd_state_lock:
             self.cmd_seq = (self.cmd_seq + 1) & 0xFFFFFFFF
             seq = self.cmd_seq
+        return self._send_sync_seq(ftype, obj, seq, timeout, label)
+
+    def _send_sync_seq(self, ftype: int, obj: dict, seq: int, timeout: float, label: str,
+                       accept_seq0: bool = False) -> dict:
+        """按给定 seq 发一帧请求并同步等 0x08 ACK；非 ACK / 别的 seq 一律跳过。
+
+        accept_seq0=True 时也收 seq=0 的 ACK：网关在载荷非法时只能回 0，
+        这种拒收比“等到超时”更有信息量。
+        """
         body_obj = dict(obj)
         body_obj["seq"] = seq
         payload = json.dumps(body_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -395,7 +475,11 @@ class Hub:
                     continue
                 if not isinstance(res, dict):
                     continue
-                if int(res.get("seq", -1)) != seq:
+                try:
+                    ack_seq = int(res.get("seq", -1))
+                except (TypeError, ValueError):
+                    continue
+                if ack_seq != seq and not (accept_seq0 and ack_seq == 0):
                     continue
                 return res
         finally:

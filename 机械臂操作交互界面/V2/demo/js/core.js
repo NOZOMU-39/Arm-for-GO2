@@ -343,7 +343,10 @@ window.APP = window.APP || {};
   var REAL = { active: false, es: null, status: null, link: false, bridge: "", lastTelemetryMs: 0,
                cmdQueue: [], cmdBusy: false, jetsonHost: "", gamepadCtlBusy: false,
                disableWatch: {}, disableDone: {}, lastMotion: {}, rearmAt: {}, armedKnown: {},
-               moveWatch: {} };
+               moveWatch: {},
+               /* 网关拒收回执（SSE type=cmd_ack）：cmdRejected[seq] 10 s 过期；
+                  gatewayRejectUntil 用于 seq=0 的网关级拒收，压住随后的看护误报。 */
+               cmdRejected: {}, gatewayRejectUntil: 0 };
 
   function Motor(cfg) {
     Object.assign(this, cfg);
@@ -513,6 +516,8 @@ window.APP = window.APP || {};
   function checkMoveWatch(m) {
     var w = REAL.moveWatch[Number(m.id)];
     if (!w || m.realDeg == null) return;
+    /* 网关刚拒收过命令（没有到控制器）：清掉监视，既不重发也不报“电机侧没执行”。 */
+    if (Date.now() < REAL.gatewayRejectUntil) { clearMoveWatch(m.id); return; }
     /* 只读栈没有“已下发”这回事：清掉监视，绝不重发、也不把原因归到电机。 */
     if (isReadOnlyStack()) { clearMoveWatch(m.id); return; }
     var now = Date.now();
@@ -1326,7 +1331,11 @@ window.APP = window.APP || {};
     },
     scan: function () {
       var self = this;
-      if (APP.real && APP.real.active && APP.real.link) {
+      if (APP.real && APP.real.active) {
+        if (!APP.real.link) {
+          log.warn("真机遥测未连接：本次不盘点，也不会用模拟结果冒充。等右上角恢复“真机已连接”后再点。");
+          return;
+        }
         /* 只读盘点：新栈的 /scan 是显式降级（不发探测帧，只报已注册/已有视图），
            首行不能写“探测”，否则用户以为已经扫过一遍总线（P3-E M6）。 */
         log.info("只读盘点 1~32 号：本栈不探测总线，只报已注册/已有视图，不会发现新电机…");
@@ -1345,10 +1354,10 @@ window.APP = window.APP || {};
           return j;
         }).catch(function (e) { log.error("扫描请求失败：" + e.message); });
       }
-      log.info("开始扫描 1~32 号（模拟）…");
+      log.info("模拟模式：开始扫描 1~32 号（模拟）…");
       setTimeout(function () {
         var found = self.motors.length;
-        log.ok("扫描完成：在线 " + found + " 台，注册表 " + self.motors.length + " 台（一致性 OK）");
+        log.ok("模拟扫描完成：在线 " + found + " 台，注册表 " + self.motors.length + " 台（模拟结果，不代表真实总线）");
         bus.emit("motors-changed");
       }, 250);
     }
@@ -1493,10 +1502,10 @@ window.APP = window.APP || {};
       fetch(realUrl() + "/limits", { method: "POST", headers: { "Content-Type": "application/json" },
                                      body: JSON.stringify(body) })
         .then(function (r) { return r.json(); }).then(function (j) {
-          if (!j || !j.ok) log.warn("限幅同步到 Jetson 失败：" + ((j && j.error) || "未知原因"));
-          /* 桥 send_limits 写入即返回，控制器回执不回传界面：只能报“已发送”，
-             不能报“已同步”（P3-E M5；要报同步得让桥像 send_calib 一样等 ACK）。 */
-          else log.info("限幅已发送给 Jetson controller：" + id + "（桥只确认已写入，控制器还没回执，界面不能保证已生效）");
+          /* /limits 现在与 /calib 一样同步等网关 0x08 ACK：ok=true 表示 controller 已受理
+             并写入 registry；失败带回原因，不再拿“已写出”当“已生效”。 */
+          if (!j || !j.ok) log.warn("限位写入失败（网关/控制器没有确认）：" + ((j && j.error) || "未知原因"));
+          else log.info("限位已写入 Jetson controller：" + id + "（网关已回执）");
         }).catch(function (e) { log.warn("限幅同步请求失败：" + e.message); });
     },
     resetSafety: function () {
@@ -1633,6 +1642,16 @@ window.APP = window.APP || {};
         log.warn("只读栈：失能未下发到控制器，不启动 2.5 s 确认看护（不是电机/总线故障）");
         return;
       }
+      /* 网关刚拒收过命令（ACK seq=0 的网关级拒收，或这条 seq 已记录为拒收）：
+         命令根本没到控制器，挂看护只会把“没到控制器”报成“电机没执行”。 */
+      if (Date.now() < REAL.gatewayRejectUntil) {
+        log.warn("网关拒收过命令（没有到控制器），不启动 2.5 s 失能确认看护");
+        return;
+      }
+      if (s != null && REAL.cmdRejected[s]) {
+        log.warn("网关已拒收这条失能命令（没有到控制器）：#" + id + "，不启动 2.5 s 看护");
+        return;
+      }
       /* 控制器结果可能比 /cmd 的 HTTP 响应先到（SSE 与 HTTP 两条路）；
          已经见过的序号不要再挂超时，否则会误报“没收到执行确认”。 */
       if (s != null && REAL.disableDone[s]) return;
@@ -1640,6 +1659,10 @@ window.APP = window.APP || {};
       rec.timer = setTimeout(function () {
         if (REAL.disableWatch[id] !== rec) return;
         delete REAL.disableWatch[id];
+        if (Date.now() < REAL.gatewayRejectUntil) {
+          log.warn("网关拒收过命令（没有到控制器）：#" + id + " 的失能确认看护不报警");
+          return;
+        }
         log.error("失能命令已发出，但 2.5 s 内没有收到执行确认：#" + id + "；请立即锁定并检查电机与总线");
         bus.emit("disable-failed", { motor_id: id, reason: "没收到执行确认" });
       }, 2500);
@@ -1712,6 +1735,44 @@ window.APP = window.APP || {};
         if (APP.ui && APP.ui.pushRealSample) APP.ui.pushRealSample(obj);
         checkMoveWatch(m);
         if (APP.limit) APP.limit.monitor(m);
+      } else if (obj.type === "cmd_ack") {
+        /* 网关 0x08 ACK 的拒收回执（real_bridge 只推 ok=false；点动逐条 ACK 不推）。
+           它表示命令在网关处就被丢弃、**没有到控制器**——绝不能写成“电机没执行”。
+           网关对 0x07 的拒绝分支回 seq=0/motor_id=0（gateway_node.py:828 传 0,0）：
+           - seq>0 且 kind 已知：按 seq 精确清看护；
+           - seq=0 / kind 缺失：网关级全局拒收，只做全局提示，并压住随后 1.5 s 的
+             移动/失能看护，避免 900 ms/2.5 s 后误报“电机侧没执行”。 */
+        if (obj.ok === false) {
+          var ackKind = (obj.kind == null || obj.kind === "") ? null : Number(obj.kind);
+          var ackMid = (obj.motor_id == null) ? null : Number(obj.motor_id);
+          var ackSeq = (obj.seq == null) ? null : Number(obj.seq);
+          var ackReason = String(obj.error || "未知原因");
+          var ackNames = { 1: "定位", 2: "相对移动", 3: "停止保持", 4: "失能", 5: "回默认位置", 6: "点动", 7: "使能" };
+          var ackWhat = (ackMid != null && ackMid > 0)
+            ? ("#" + ackMid + " " + (ackNames[ackKind] || "指令"))
+            : (ackNames[ackKind] || "指令");
+          log.error("网关拒收（命令没有到控制器）：" + ackWhat + "（" + ackReason + "）");
+          if (ackSeq != null && ackSeq > 0 && ackKind != null) {
+            REAL.cmdRejected[ackSeq] = { at: Date.now(), kind: ackKind, motor_id: ackMid, error: ackReason };
+            setTimeout(function () { delete REAL.cmdRejected[ackSeq]; }, 10000);
+            if (ackKind === 4 && ackMid != null) {
+              var dw = REAL.disableWatch[ackMid];
+              if (dw && dw.seq != null && Number(dw.seq) === ackSeq) {
+                clearTimeout(dw.timer);
+                delete REAL.disableWatch[ackMid];
+              }
+            }
+            if ((ackKind === 1 || ackKind === 2 || ackKind === 5 || ackKind === 6) && ackMid != null) {
+              clearMoveWatch(ackMid);
+            }
+          } else {
+            REAL.gatewayRejectUntil = Date.now() + 1500;
+          }
+          if (ackKind === 4) {
+            bus.emit("disable-failed", { motor_id: (ackMid != null && ackMid > 0) ? ackMid : null,
+                                         reason: "网关拒收：" + ackReason });
+          }
+        }
       } else if (obj.type === "cmd_result") {
         REAL.lastCmd = obj;
         if (Number(obj.kind) === 4 && APP.real && APP.real._clearDisableWatch) APP.real._clearDisableWatch(obj.motor_id, obj.seq);

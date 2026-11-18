@@ -441,7 +441,7 @@ fi
 section "6. /proc/pcan 基线"
 
 pcan_line() {
-  awk -v b="$1" '$1 == b":" || $1 == "*" b":" || ($1 == "*" && $2 == b":") { print; exit }' /proc/pcan 2>/dev/null || true
+  awk -v b="$1" '{ first=$1; sub(/^\*/, "", first); sub(/:$/, "", first); if (first == b) { print; exit } }' /proc/pcan 2>/dev/null || true
 }
 
 PCAN_32_RAW=""; PCAN_32_F10=""; PCAN_32_LAST=""; PCAN_32_HEX=""

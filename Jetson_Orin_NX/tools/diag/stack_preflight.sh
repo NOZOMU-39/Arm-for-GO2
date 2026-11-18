@@ -409,7 +409,7 @@ section "5. /proc/pcan 错误基线"
 pcan_line() {
   local bus="$1"
   awk -v b="$bus" '
-    $1 == b":" || $1 == "*" b":" || ($1 == "*" && $2 == b":") { print; exit }
+    { first=$1; sub(/^\*/, "", first); sub(/:$/, "", first); if (first == b) { print; exit } }
   ' /proc/pcan 2>/dev/null || true
 }
 

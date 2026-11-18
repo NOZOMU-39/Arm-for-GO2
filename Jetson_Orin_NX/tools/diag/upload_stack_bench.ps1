@@ -47,6 +47,8 @@ $files = @(
     (Join-Path $diagDir 'stack_preflight.sh'),
     (Join-Path $diagDir 'stack_start.sh'),
     (Join-Path $diagDir 'stack_stop.sh'),
+    (Join-Path $diagDir 'acceptance_10min.sh'),
+    (Join-Path $diagDir 'single_master_preflight.sh'),
     (Join-Path $diagDir 'bench_checklist_newstack.md')
 )
 
@@ -89,7 +91,10 @@ foreach ($f in $files) {
 }
 $scpArgs += ($Target + ':' + $RemoteDir + '/')
 
-$syntaxCmd = 'cd ' + $RemoteDir + ' && bash -n stack_preflight.sh && bash -n stack_start.sh && bash -n stack_stop.sh && echo SYNTAX_OK'
+$shellFiles = @('stack_preflight.sh', 'stack_start.sh', 'stack_stop.sh', 'acceptance_10min.sh', 'single_master_preflight.sh')
+$syntaxParts = @()
+foreach ($s in $shellFiles) { $syntaxParts += ('bash -n ' + $s) }
+$syntaxCmd = 'cd ' + $RemoteDir + ' && ' + ($syntaxParts -join ' && ') + ' && echo SYNTAX_OK'
 $remoteNames = @()
 foreach ($f in $files) {
     $remoteNames += (Split-Path -Leaf $f)
@@ -149,7 +154,7 @@ if (-not $SkipSyntaxCheck) {
     if ($LASTEXITCODE -ne 0) {
         Fail ('远端 bash -n 失败，exit=' + $LASTEXITCODE)
     }
-    Ok '远端三个脚本语法通过'
+    Ok '远端脚本语法通过'
 }
 
 Write-Host ''
@@ -157,6 +162,8 @@ Ok '上传与校验完成；本脚本没有启停任何服务'
 Write-Host ('远端目录：' + $RemoteDir)
 Write-Host '下一步（在 Jetson 的 tmux ops 里人工执行，不由本脚本代跑）：'
 Write-Host ('  cd ' + $RemoteDir)
+Write-Host '  bash single_master_preflight.sh --baseline-out /tmp/claude/armgo2/pcan-before.txt  # 停旧栈后的空窗里跑'
 Write-Host '  bash stack_start.sh --yes        # 只读台架'
 Write-Host '  bash stack_start.sh --mode write # 写台架，需输 WRITE-BENCH-4'
+Write-Host '  bash acceptance_10min.sh 10      # 10 min 双总线验收'
 Write-Host '  bash stack_stop.sh --now         # 急停'
