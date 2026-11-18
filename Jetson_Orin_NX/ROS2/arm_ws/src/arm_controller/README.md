@@ -14,7 +14,7 @@
 | `arm_controller/supervisor.py` | 臂级状态机（全失联 2s → 整臂锁；SafetyReset 校验） |
 | `arm_controller/remote_gate.py` | 外部映射遥控隔离门：安全类直通、运动类每台最新一条低频排队（20Hz 槽、250ms 过期）；`/arm/joint_cmd` 保持算法/高优先级 |
 | `arm_controller/enable_guard.py` | 失能回显确认 + 使能闩锁：kind=4 后拒 0x81/0xA2，kind=7 才恢复（2026-11-11 主动力事故补丁） |
-| `arm_controller/stop_guard.py` | 停止保持 0x81 重发：单帧可能被电机忽略，kind=3 首帧后由 controller 补 10 帧（50ms，2026-11-11 #3 真机） |
+| `arm_controller/stop_guard.py` | 停止保持重发：V4/V43 走 0x81；V3 的 0x81 只停不保持，kind=3 首帧后 80ms 补一帧 0xA4 到当前显示角并重发（2026-11-18 #1 真机、139 tests） |
 | `arm_controller/calib.py` | 软件坐标标定纯函数：只改 registry 的 E0/E4 显示坐标，并把限位/restDeg/defaultPosDeg 同步平移；不重写电机内部零位（2026-11-12） |
 | `arm_controller/controller_node.py` | ROS2 主节点（轮询线程/8 个服务/状态发布/`/arm/cmd_result` 命令最终结果含 `seq`，接线都在这里） |
 | `config/registry.json` | 档案种子（部署时 scp 到 ~/ROS2/arm_ws/config/registry.json 为权威副本） |
