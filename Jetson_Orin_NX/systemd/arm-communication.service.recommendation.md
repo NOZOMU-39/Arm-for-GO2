@@ -1,9 +1,9 @@
 # arm-communication.service 部署建议（未应用，仅提案）
 
 > 最后更新：2026-11-18
-> 现状：Jetson 上 arm-communication / arm-gateway 均 disabled + inactive；arm-communication
-> 部署 unit 的 ExecStart 为 allow_write=false、blackbox=false；生产仍是旧栈 arm-motion。
-> 本文只给建议，不改任何现有 unit，也不 enable。是否落地由 Lead/用户决定。
+> 现状：仓库副本已加 `Conflicts=arm-motion.service`、`blackbox=true`、`allow_write=false`；
+> Jetson 部署副本仍是旧版（未部署）；生产仍是旧栈 arm-motion。
+> 本文保留为部署/回滚建议；实际 unit 以仓库副本为准，不 enable。
 
 ## 1. 结论（按优先级）
 
@@ -14,7 +14,7 @@
 | P0 | 继续 `disable`，不 enable | 重启会回旧栈；新栈写路径未验收 | 任何人不得用 `enable --now` 绕过台架 |
 | P1 | `arm-gateway` 的 `allow_joint_cmd:=false` | 界面关节通道可写；台架/验收期必须单主 | 界面会失去关节写能力；旧栈生产不受影响 |
 | P1 | 保持 `allow_can_send:=false` | 防止界面直写 CAN | 无 |
-| P2 | 切生产时再加 `Conflicts=arm-motion.service` | chardev 只有进程内 flock，跨进程不互斥；Conflicts 可防双主 | 一旦误 start 新 unit 会停掉生产旧栈；台架期不要加 |
+| P2 | `Conflicts=arm-motion.service` 已加（P3-D） | chardev 只有进程内 flock，跨进程不互斥；Conflicts 可防双主 | 误 start 新 unit 会停掉生产旧栈；启动前必须跑 single_master_preflight.sh |
 | P2 | `TimeoutStopSec=20`、`StartLimitIntervalSec=60`、`StartLimitBurst=3` | 给 blackbox 收尾时间；防崩溃后快速重启反复抢总线 | 需确认 systemd 版本支持 |
 | P3 | `Environment=PYTHONUNBUFFERED=1` | 日志不缓冲，事故时 journal 有内容 | 无 |
 
@@ -86,6 +86,6 @@ drop-in 适合加环境/超时；**不适合只改 ExecStart 的一个参数**�
 ## 5. 不建议做的事
 
 - 不建议给 unit 加 `Restart=always`：崩溃后自动反复起，可能在写路径故障时反复抢总线。
-- 不建议在台架期加 `Conflicts=arm-motion.service`：误 start 会直接停生产。
+- 不建议在台架期 `systemctl start` 新 unit：Conflicts 会停生产；手动 arm_bringup 不受 Conflicts 保护，必须先跑 `single_master_preflight.sh`。
 - 不建议用 `systemctl enable --now` 做“快速验证”：绕过预检、绕过台架、绕过单主。
 - 不建议把 `allow_write=true` 写进任何部署 unit；写权限只存在于手动台架进程。

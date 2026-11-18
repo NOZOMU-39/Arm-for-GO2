@@ -1,7 +1,7 @@
 # AGENTS.md — arm_communication（AI 使用说明书）
 
 > 最后更新：2026-11-18；体量：≤12 KB/180 行；人类说明见 README.md；细节见 日志/索引.md
-> 通信层；旧栈保留回退；新栈 P0 离线修复、P1 10min 通过、P2 #4 停止/小步/回位/失能恢复通过；全按钮未做；自动 0x88 已禁用。
+> 通信层；旧栈保留回退；新栈 P0 离线修复、P1 10min 通过、P2 #4 停止/小步/回位/失能恢复通过；自动 0x88 已禁用。
 
 ## 0. 定位与边界
 
@@ -29,7 +29,7 @@
 | 有效 | 电机跨已打开总线热插拔：总线集合不变时旧 rescan 看不到；已改为已落位电机 2 s 无回包即重探测（5 s 重平衡点），探测确认可达的电机先记基准时刻。27 pytest；用户物理拔插与软件 unbind 32 验证通过。 | 未批 | multi.py `_stale_motors`；test_multi_router | 每次改线 |
 | 有效 | 开机 CH340 EIO/挂起：root oneshot `imu-hub-reset.service`（Before=imu-daemon）复位父 HUB 1-3.2；daemon(nvidia) 无权 ioctl reset，只做超时 open+批量重试。 | 未批 | journal；systemd/imu-hub-reset.service | 每次开机 |
 | 作废 | 2026-11-18 01:41 回滚旧栈：arm-motion active；新栈 disabled；部署 unit allow_write=false。 | 未批 | 2026-11-18；systemctl | P1 前 |
-| 有效 | can_bridge 已库化；device.py 用 flock + 扫 /proc/*/fd 挡第二主；旧栈不遵守；台架期手动停旧栈，P2 再加 systemd Conflicts。 | 未批 | 2026-11-15 设备独占闸；2026-11-18 P0 | chardev |
+| 有效 | can_bridge 已库化；device.py 用 flock + 扫 /proc/*/fd 挡第二主；旧栈不遵守；P3-D 已加 `Conflicts=arm-motion.service`，台架启动前先跑 `single_master_preflight.sh`。 | 未批 | 2026-11-15 设备独占闸；2026-11-18 P0/P3-D | chardev |
 | 有效 | 录制格式 ARMREC01 + 版本；每条 22 B：u64 t_ns、u32 can_id、u8 dlc、u8 flags、8 B data；flags bit0=发送。 | 未批 | recorder.py | 格式版本不变 |
 | 有效 | 时间戳统一 monotonic_ns；驱动 dwTime 偏置每次驱动加载/重插都变，录制不引入驱动时钟。 | 未批 | dwtime_probe.py；旧文 §六 | 驱动版本不变 |
 | 有效 | 回滚 = `systemctl enable --now arm-motion` 并 `systemctl disable --now arm-communication arm-gateway`；chardev 不互斥，起另一栈前 fuser 必须为空。 | 未批 | 2026-11-17 切换 | 回滚路径 |

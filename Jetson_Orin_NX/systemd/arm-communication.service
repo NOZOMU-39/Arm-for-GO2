@@ -1,9 +1,12 @@
 [Unit]
 Description=Arm for GO2 arm_communication (自适应读取-计算-控制，总线主)
 Documentation=file:/home/nvidia/ROS2/arm_ws/src/arm_communication/README.md
-After=network.target
-# P1 台架期不写 Conflicts：手动停旧栈后再起新栈，避免误 start 把生产旧栈停掉。
-# P2 切生产时再加 Conflicts=arm-motion.service；总线独占仍由 device.py 的 flock + /proc 扫描兜底。
+# 单主互斥（P3-D）：起本服务会停掉旧栈 arm-motion；起旧栈也会停本服务（Conflicts 双向生效）。
+# After=arm-motion.service 让“停旧栈”先落地再打开设备，避免切换瞬间两栈同时抓 /dev/pcanusb*。
+# 边界：Conflicts 只约束 systemd 管理的 unit。从 tmux/launch 手动起的 arm_bringup/can_bridge
+#       它停不掉；启动前必须先跑 tools/diag/single_master_preflight.sh 证明设备没人占。
+Conflicts=arm-motion.service
+After=network.target arm-motion.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -17,6 +20,8 @@ Restart=on-failure
 RestartSec=2
 KillSignal=SIGINT
 TimeoutStopSec=10
-# 默认不开机自启：先 systemctl start 手动验证，确认后再 enable
+# 部署安全默认（三件套，禁止改）：device:=auto / blackbox:=true / allow_write:=false。
+# 写路径只走 tools/diag/stack_start.sh 的手动台架进程，不进 unit。
+# 不 enable：开机自启会和旧栈/手动进程抢总线；切栈由人工 systemctl start。
 [Install]
 WantedBy=multi-user.target
