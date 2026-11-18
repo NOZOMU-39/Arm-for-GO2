@@ -527,7 +527,7 @@ class CommNode(Node):
     #: 入队被拒的原因 → 人话（cmd_result/日志给界面看，不能只说 False）
     _SEND_REASON_TEXT = {
         "allow_write_off": "只读栈(allow_write=false)不接受写帧",
-        "read_only": "allow_write=false（只读栈不发写帧）",
+        "read_only": "只读栈：写路径未开启，指令未下发",
         "motor_disabled": "该台已失能，0x81 会重新上力，已被闸门拦下",
         "blind_discovered": "盲发现的电机不进写白名单",
         "latched": "安全层已闩锁，需 SafetyReset 复位",
@@ -927,7 +927,8 @@ class CommNode(Node):
         mid, kind, seq = int(msg.motor_id), int(msg.kind), int(msg.seq)
         if self._read_only:
             self.get_logger().warn(f"只读模式: 拒绝 JointCmd #{mid} kind={kind}")
-            self._cmd_result(seq, mid, kind, False, "read_only=true")
+            # 界面/日志只给人话，不出现 read_only=true 这类字段名（P3-E M4）。
+            self._cmd_result(seq, mid, kind, False, self._reason_text("read_only"))
             return
         m = self._motor(mid)
         if m is None:
