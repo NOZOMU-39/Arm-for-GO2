@@ -23,11 +23,25 @@ from __future__ import annotations
 import heapq
 import threading
 import time
+from dataclasses import dataclass
 
 # 优先级数值越小越先发
 PRIORITY_SAFETY = 0
 PRIORITY_ALGORITHM = 10
 PRIORITY_REMOTE = 20
+
+
+@dataclass(frozen=True)
+class SubmitResult:
+    """入队回执：ok=False 时 reason 说明为什么没进队列（不许静默丢）。"""
+    ok: bool
+    reason: str = ""
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+    def as_dict(self) -> dict:
+        return {"ok": self.ok, "reason": self.reason}
 
 
 class _Item:
@@ -63,6 +77,12 @@ class CommandPort:
         self._expired = 0
         self._replaced = 0
         self._sent = 0
+        # 可观测性（2026-11-18 写路径复盘）：入队失败/被替换/过期/因暂停被推迟
+        # 都必须留下原因，不能只有一句「返回 False」。
+        self._outranked = 0        # 队列里的旧指令更急，新指令被丢
+        self._deferred_priority = 0  # 因 max_priority 过滤而留在队列里（暂停期间）
+        self._drop_reasons: dict[str, int] = {}
+        self._recent_drops: list[dict] = []
 
     # ---- 状态 -------------------------------------------------------
     @property
@@ -81,20 +101,51 @@ class CommandPort:
                 "sent": self._sent,
                 "expired": self._expired,
                 "replaced": self._replaced,
+                "dropped_outranked": self._outranked,
                 "rejected_latched": self._rejected,
+                "deferred_priority": self._deferred_priority,
+                "drop_reasons": dict(self._drop_reasons),
+                "recent_drops": list(self._recent_drops),
             }
+
+    def _note_drop(self, reason: str, item: "_Item | None" = None,
+                   now_ns: int | None = None) -> None:
+        """记一次丢弃/推迟；调用方必须已持锁。"""
+        self._drop_reasons[reason] = self._drop_reasons.get(reason, 0) + 1
+        self._recent_drops.append({
+            "t_ns": int(time.monotonic_ns() if now_ns is None else now_ns),
+            "motor_id": int(item.motor_id) if item is not None else 0,
+            "kind": item.kind if item is not None else "",
+            "cmd": int(item.frame[0]) if item is not None and item.frame else 0,
+            "priority": int(item.priority) if item is not None else -1,
+            "reason": reason,
+        })
+        if len(self._recent_drops) > 32:
+            del self._recent_drops[:-32]
 
     # ---- 提交 -------------------------------------------------------
     def submit(self, motor_id: int, frame: bytes, priority: int = PRIORITY_ALGORITHM,
                ttl_ms: float | None = None, source: str = "", kind: str = "",
                now_ns: int | None = None) -> bool:
-        """入队一条指令。闩锁期间或参数非法返回 False（并计数）。"""
+        """入队一条指令；兼容旧调用（只要真假）。回执详情走 submit_ex。"""
+        return bool(self.submit_ex(motor_id, frame, priority=priority, ttl_ms=ttl_ms,
+                                   source=source, kind=kind, now_ns=now_ns))
+
+    def submit_ex(self, motor_id: int, frame: bytes, priority: int = PRIORITY_ALGORITHM,
+                  ttl_ms: float | None = None, source: str = "", kind: str = "",
+                  now_ns: int | None = None) -> SubmitResult:
+        """入队一条指令并返回明确回执（ok + 原因）。闩锁/参数非法一律带原因。"""
         with self._lock:
             if self._latched:
                 self._rejected += 1
-                return False
-            if motor_id not in self._gap_s or not frame:
-                return False
+                self._note_drop("latched", now_ns=now_ns)
+                return SubmitResult(False, "latched")
+            if motor_id not in self._gap_s:
+                self._note_drop("unknown_motor", now_ns=now_ns)
+                return SubmitResult(False, "unknown_motor")
+            if not frame:
+                self._note_drop("empty_frame", now_ns=now_ns)
+                return SubmitResult(False, "empty_frame")
             now_ns = time.monotonic_ns() if now_ns is None else now_ns
             ttl = self._ttl_ns if ttl_ms is None else int(ttl_ms * 1e6)
             item = _Item(int(priority), 0, int(motor_id), bytes(frame),
@@ -108,31 +159,41 @@ class CommandPort:
                     if item.priority <= old_item.priority:
                         # 新指令更急（或同级更新）：替换掉队列里的旧指令
                         self._replaced += 1
+                        self._note_drop("replaced", old_item, now_ns)
                         self._heap = [(k, it) for k, it in self._heap if k != old]
                         heapq.heapify(self._heap)
                         self._by_motor.pop(item.motor_id, None)
                     else:
-                        # 队列里那条更急，新的直接丢掉
+                        # 队列里那条更急，新的直接丢掉（记录旧指令是谁，便于复盘）
                         self._replaced += 1
-                        return False
+                        self._outranked += 1
+                        self._note_drop("outranked", item, now_ns)
+                        return SubmitResult(
+                            False, f"outranked_by_priority_{old_item.priority}")
 
             self._seq += 1
             item.seq = self._seq
             key = item.order_key()
             heapq.heappush(self._heap, (key, item))
             self._by_motor[item.motor_id] = key
-            return True
+            return SubmitResult(True, "queued")
 
     # ---- 取到期指令 ---------------------------------------------------
-    def due(self, now_ns: int | None = None) -> list[_Item]:
-        """取出此刻允许发送的指令（优先级序），并清掉过期项。"""
+    def due(self, now_ns: int | None = None,
+            max_priority: int | None = None) -> list[_Item]:
+        """取出此刻允许发送的指令（优先级序），并清掉过期项。
+
+        max_priority 不为 None 时，只放行 priority ≤ 该值的指令（暂停期间只放安全帧），
+        其余留在队列里（不丢），并计数 deferred_priority，供上层观察。
+        """
         with self._lock:
             now_ns = time.monotonic_ns() if now_ns is None else now_ns
-            # 先清过期
+            # 先清过期（TTL 到期即丢，不补发；每一笔都留原因）
             alive: list[tuple[tuple[int, int], _Item]] = []
             for key, it in self._heap:
                 if it.expires_ns < now_ns:
                     self._expired += 1
+                    self._note_drop("expired", it, now_ns)
                     self._by_motor.pop(it.motor_id, None)
                 else:
                     alive.append((key, it))
@@ -144,6 +205,11 @@ class CommandPort:
             deferred: list[tuple[tuple[int, int], _Item]] = []
             while self._heap:
                 key, it = heapq.heappop(self._heap)
+                if max_priority is not None and it.priority > max_priority:
+                    # 暂停期间普通指令不丢，只是暂时不发；恢复后照常到期或过期。
+                    self._deferred_priority += 1
+                    deferred.append((key, it))
+                    continue
                 gap_ns = int(self._gap_s.get(it.motor_id, 0.0) * 1e9)
                 last = self._last_tx_ns.get(it.motor_id)
                 if last is not None and now_ns - last < gap_ns:

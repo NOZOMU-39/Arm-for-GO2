@@ -26,30 +26,37 @@ from pathlib import Path
 
 import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
-from rclpy.executors import ExternalShutdownException
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import Header, String
 
+from arm_controller.calib import apply_calibration
 from arm_controller.commands import plan_command
 from arm_controller.enable_guard import DisableTracker, command_allowed
 from arm_controller.move_confirm import MoveConfirm
+from arm_controller.registry import RegistryStore, load_list
 from arm_controller.remote_gate import MOTION_KINDS, SAFETY_KINDS, RemoteMotionQueue
-from arm_controller.state import MotorView, update_from_parse
+from arm_controller.state import SRC_92, MotorView, update_from_parse
 from arm_controller.stop_guard import StopRepeater
 from arm_controller.supervisor import MODE_LOCKED, MODE_MANUAL, ArmSupervisor
 from arm_controller.algorithm import (
     KIND_HOLD, KIND_POSITION, KIND_SPEED, KIND_STOP, KIND_TORQUE, Command, Passthrough,
 )
 from arm_controller.track import V3Tracks
-from arm_interfaces.msg import ArmStatus, JointCmd, MotorState
-from arm_interfaces.srv import SafetyReset
+from arm_interfaces.msg import ArmStatus, JointCmd, MotorState, RegistryEntry
+from arm_interfaces.srv import (
+    GetRegistry, RemoveRegistryEntry, SafetyReset, Scan, SetCalib, SetLimits,
+    SetRegistry, SetZero,
+)
 from arm_protocol import angles as arm_angles
 from arm_protocol import build as arm_build
 from arm_protocol.bytes_ops import pad8
 from arm_protocol.capability import from_registry, load_profile
+from arm_protocol.errors import err_text
 
 from .command import PRIORITY_ALGORITHM, PRIORITY_SAFETY
 from .runner import ReadOnlyRunner, _load_registry
+from .write_stats import TxStats, error_flag
 
 ONLINE_WINDOW_S = 0.6          # 超过这么久没收到该台任何回复，判离线
 LOCK_REASON_OTHER = 3          # 只读/安全层闩锁，未接管写路径
@@ -81,10 +88,13 @@ class CommNode(Node):
 
         self.allow_write = bool(self.get_parameter("allow_write").value)
         self._read_only = not self.allow_write
-        self.registry = _load_registry(Path(_expand(self.get_parameter("registry").value)))
-        self._motor_cfg = {int(e["id"]): e for e in self.registry}
-        book = from_registry(self.registry, load_profile(self.get_parameter("profile").value),
-                             dynamic_hz=float(self.get_parameter("dynamic_hz").value))
+        self._reg_path = Path(_expand(self.get_parameter("registry").value))
+        self.registry = _load_registry(self._reg_path)
+        self.store = RegistryStore(load_list(self.registry))
+        self._motor_cfg = {int(e["id"]): e for e in self.store.motors}
+        self._profile = load_profile(self.get_parameter("profile").value)
+        self._dynamic_hz = float(self.get_parameter("dynamic_hz").value)
+        book = from_registry(self.store.motors, self._profile, dynamic_hz=self._dynamic_hz)
 
         self.views = {m.motor_id: MotorView(m.motor_id) for m in book.motors}
         self.tracks = V3Tracks()
@@ -130,6 +140,13 @@ class CommNode(Node):
         self._last_motion: dict[int, float] = {}
         self._jog_until: dict[int, tuple[float, int]] = {}
         self._last_alarm = ""
+        # 写路径回执（2026-11-18 复盘）：逐台逐命令 tx_ok/tx_fail + 失败原因。
+        # 以前 _send 的返回值被所有调用点忽略，事故窗口无法证明帧是否上过总线。
+        self.tx = TxStats()
+        self._fail_log_at: dict[tuple, float] = {}
+        # 0x9A 的 err 位与 0x70 的运行模式：MotorState.error 与 /arm/write_stats 都要用。
+        self._drive_err: dict[int, int] = {}
+        self._drive_mode: dict[int, int] = {}
         # 第 3 段「算」：默认 Passthrough（无输入就返回空，不猜不补）；接口契约见 arm_controller/algorithm.py
         self.algorithm = Passthrough()
         self._algorithm_hz = max(1.0, min(50.0, float(self.get_parameter("algorithm_hz").value)))
@@ -140,12 +157,27 @@ class CommNode(Node):
         self.pub_state = self.create_publisher(MotorState, "/arm/motor_states", 20)
         self.pub_status = self.create_publisher(ArmStatus, "/arm/status", 10)
         self.pub_cmd_result = self.create_publisher(String, "/arm/cmd_result", 10)
+        # 写路径可观测性：ArmStatus 是 arm_interfaces 的固定契约（本包不改它），
+        # 队列/回执/暂停/驱动错误位单独走一条 JSON 话题，不破坏界面兼容。
+        self.pub_write_stats = self.create_publisher(String, "/arm/write_stats", 10)
         self._cmd_group = MutuallyExclusiveCallbackGroup()
         self.create_subscription(JointCmd, "/arm/joint_cmd", self._on_joint_cmd, 20,
                                  callback_group=self._cmd_group)
         self.create_subscription(JointCmd, self._remote_topic, self._on_remote_cmd, 20,
                                  callback_group=self._cmd_group)
         self.create_service(SafetyReset, "safety_reset", self._on_safety_reset)
+        for name, cb in (("get_registry", self._on_get_registry),
+                         ("set_registry", self._on_set_registry),
+                         ("remove_registry_entry", self._on_remove_entry),
+                         ("set_limits", self._on_set_limits),
+                         ("scan", self._on_scan),
+                         ("set_calib", self._on_set_calib),
+                         ("set_zero", self._on_set_zero)):
+            self.create_service(
+                {"get_registry": GetRegistry, "set_registry": SetRegistry,
+                 "remove_registry_entry": RemoveRegistryEntry,
+                 "set_limits": SetLimits, "scan": Scan,
+                 "set_calib": SetCalib, "set_zero": SetZero}[name], name, cb)
         self.create_timer(0.05, self._jog_watchdog, callback_group=self._cmd_group)
         self.create_timer(0.02, self._tick_disables, callback_group=self._cmd_group)
         self.create_timer(0.02, self._tick_stops, callback_group=self._cmd_group)
@@ -157,6 +189,7 @@ class CommNode(Node):
             1.0 / float(self.get_parameter("state_hz").value), self._publish_states)
         self.status_timer = self.create_timer(
             1.0 / float(self.get_parameter("status_hz").value), self._publish_status)
+        self.write_stats_timer = self.create_timer(1.0, self._publish_write_stats)
 
         self.thread = threading.Thread(target=self._run, name="bus", daemon=True)
         self.thread.start()
@@ -182,7 +215,23 @@ class CommNode(Node):
         view = self.views.get(mid)
         if not m or view is None:
             return
-        if parsed.get("cmd") == 0x80:
+        # 0x9A 带驱动错误位、0x70 带运行模式：MotorState.error 与 /arm/write_stats
+        # 要用它们（原来 error 恒 0，界面上永远看不到驱动报错）。
+        _cmd = parsed.get("cmd")
+        _vals = parsed.get("values") or {}
+        if _cmd == 0x9A:
+            _err = int(_vals.get("err") or 0)
+            _prev = self._drive_err.get(mid)
+            self._drive_err[mid] = _err
+            if _err and _err != _prev:
+                self._last_alarm = (f"#{m['name']} 驱动报错: "
+                                    + err_text(_err, m.get("proto", "V44")))
+                self.get_logger().warn(self._last_alarm)
+        elif _cmd == 0x70:
+            _mode = _vals.get("mode")
+            if _mode is not None:
+                self._drive_mode[mid] = int(_mode)
+        if _cmd == 0x80:
             # 失能回显: 与发出去的 0x80 对应(全零回显帧), 用于确认失能真的落地。
             with self._disable_lock:
                 ack_seq = self._disables.on_echo(mid)
@@ -261,7 +310,9 @@ class CommNode(Node):
                 self._last_alarm = f"算法拦截 #{m['name']}: {why}"
                 self.get_logger().warn(self._last_alarm)
                 return
-            self._send(mid, frame, priority=PRIORITY_ALGORITHM, source="algorithm", kind="position")
+            if not self._send(mid, frame, priority=PRIORITY_ALGORITHM,
+                              source="algorithm", kind="position"):
+                return      # 没进队列就别登记运动确认（否则会重发一条从未发出的帧）
             tgt = float(cmd.value)
             if cur_angle is not None and math.isfinite(tgt) and math.isfinite(cur_angle):
                 self._moves.arm(mid, tgt, cur_angle, time.monotonic(), frame, -1)
@@ -288,7 +339,9 @@ class CommNode(Node):
             frame = (arm_build.BUILD_V3["SPEED"](rot) if m["proto"] == "V3"
                      else arm_build.BUILD_V44["SPEED"](50, rot))
             self._cancel_stop_repeat(mid)
-            self._send(mid, frame, priority=PRIORITY_ALGORITHM, source="algorithm", kind="jog")
+            if not self._send(mid, frame, priority=PRIORITY_ALGORITHM,
+                              source="algorithm", kind="jog"):
+                return
             self._last_motion[mid] = time.monotonic()
             self._jog_until[mid] = (time.monotonic() + 0.35, -1)
             return
@@ -314,7 +367,9 @@ class CommNode(Node):
             st.vel_dps = float(view.last_spd) if view.last_spd is not None else 0.0
             st.current_a = float(view.last_iq) if view.last_iq is not None else 0.0
             st.angle_src = view.angle_src
-            st.error = 0
+            # 真 error（0 正常 / 1 通信超时 / 2 越限或驱动错误位），不再硬编码 0。
+            # 驱动错误位来自 0x9A 的 err 字段（online 由 0x9A/0x9C/0x92 心跳决定）。
+            st.error = error_flag(st.online, view.alarm, self._drive_err.get(mid, 0))
             self.pub_state.publish(st)
 
     def _publish_status(self) -> None:
@@ -346,16 +401,118 @@ class CommNode(Node):
         msg.last_alarm = self._last_alarm
         self.pub_status.publish(msg)
 
+    def _publish_write_stats(self) -> None:
+        """写路径可观测性快照（JSON；不改 arm_interfaces 的 ArmStatus 契约）。
+
+        含：逐台逐命令 tx_ok/tx_fail 与失败原因、指令队列的替换/过期/推迟明细、
+        安全层闩锁、暂停剩余时间、总线 None/异常计数，以及每台驱动错误位与模式。
+        事故窗口里最缺的就是这层事实——"这帧到底发没发"必须能当场回答。
+        """
+        if self.stop_event.is_set() or not rclpy.ok():
+            return
+        now = time.time()
+        runner_stats = getattr(self.runner, "write_stats", None)
+        body = {
+            "allow_write": bool(self.allow_write),
+            "read_only": bool(self._read_only),
+            "arm": self.tx.snapshot(),
+            "runner": runner_stats() if callable(runner_stats) else None,
+            "motors": {},
+        }
+        for mid, view in self.views.items():
+            m = self._motor(mid)
+            if m is None:
+                continue
+            online = (view.last_recv_ts is not None
+                      and (now - view.last_recv_ts) < ONLINE_WINDOW_S)
+            drive_err = int(self._drive_err.get(mid, 0))
+            body["motors"][str(mid)] = {
+                "online": bool(online),
+                "error": error_flag(online, view.alarm, drive_err),
+                "drive_err": drive_err,
+                "drive_err_text": err_text(drive_err, m.get("proto", "V44")),
+                "mode": self._drive_mode.get(mid),
+                "angle_src": int(view.angle_src),
+            }
+        out = String()
+        out.data = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+        self.pub_write_stats.publish(out)
+
     # ---- 写路径：只有 allow_write 才可能真的发帧 -------------------------
+    #: 入队被拒的原因 → 人话（cmd_result/日志给界面看，不能只说 False）
+    _SEND_REASON_TEXT = {
+        "allow_write_off": "只读栈(allow_write=false)不接受写帧",
+        "read_only": "allow_write=false（只读栈不发写帧）",
+        "motor_disabled": "该台已失能，0x81 会重新上力，已被闸门拦下",
+        "blind_discovered": "盲发现的电机不进写白名单",
+        "latched": "安全层已闩锁，需 SafetyReset 复位",
+        "unknown_motor": "该台不在指令口档案里",
+        "empty_frame": "空帧",
+        "replaced": "同台旧指令被新指令替换",
+        "paused": "总线暂停中(设零/复位)，普通写帧暂不发",
+        "arm_disabled_0x81": "已失能：0x81 会重新上力，已拦下",
+        "unmapped_bus": "该台没有落位总线(离线/未发现)",
+    }
+
+    @classmethod
+    def _reason_text(cls, reason: str) -> str:
+        if reason in cls._SEND_REASON_TEXT:
+            return cls._SEND_REASON_TEXT[reason]
+        if reason.startswith("outranked_by_priority_"):
+            return ("队列里有一条更急的指令(优先级 "
+                    + reason[len("outranked_by_priority_"):] + ")，本帧被丢弃")
+        if reason.startswith("submit:"):
+            return cls._reason_text(reason.split(":", 1)[1])
+        if reason.startswith("bus_error"):
+            return "总线发送异常(" + reason.split(":", 1)[-1] + ")"
+        return reason or "未知原因"
+
     def _send(self, mid: int, data: bytes, *, priority: int = PRIORITY_ALGORITHM,
-              source: str = "", kind: str = "") -> bool:
+              source: str = "", kind: str = "", seq: int = -1,
+              kind_num: int = -1) -> bool:
+        """发一条写帧，返回**明确结果**；失败一律记账并（用户命令）回 cmd_result。
+
+        2026-11-18 复盘：原来只 return bool(submit_command)，而所有调用点都忽略
+        返回值——0x88 顶掉位置帧、只读栈拒发、安全层闩锁、bus 为空全都没有痕迹，
+        事后无法回答"这帧到底发没发"。现在逐台逐命令记 tx_ok/tx_fail。
+        """
+        cmd = int(data[0]) if data else 0
         # 失能后 0x81 停止保持会重新上力；除显式失能/使能外一律不发。
-        if data and data[0] == 0x81 and self._armed.get(mid) is False:
+        if data and cmd == 0x81 and self._armed.get(mid) is False:
+            self.tx.fail(mid, cmd, "arm_disabled_0x81", kind)
+            self._report_send_fail(seq, mid, kind_num, cmd, kind, "arm_disabled_0x81")
             return False
         if not self.allow_write or self._read_only:
+            self.tx.fail(mid, cmd, "read_only", kind)
+            self._report_send_fail(seq, mid, kind_num, cmd, kind, "read_only")
             return False
-        return bool(self.runner.submit_command(
-            int(mid), bytes(data), priority=priority, source=source, kind=kind))
+        res = self.runner.submit_command(
+            int(mid), bytes(data), priority=priority, source=source, kind=kind)
+        if not bool(res):
+            reason = getattr(res, "reason", "") or "submit_rejected"
+            self.tx.fail(mid, cmd, reason, kind)
+            self._report_send_fail(seq, mid, kind_num, cmd, kind, reason)
+            return False
+        self.tx.ok(mid, cmd)
+        return True
+
+    def _report_send_fail(self, seq: int, mid: int, kind_num: int, cmd: int,
+                          kind: str, reason: str) -> None:
+        """写帧没进队列：用户命令必须回 ok=false；内部帧按 2 s 节流落日志。"""
+        text = self._reason_text(reason)
+        if seq >= 0:
+            self._cmd_result(seq, mid, int(kind_num if kind_num >= 0 else 0), False,
+                             f"未发出：{text}")
+        key = (int(mid), int(cmd), reason)
+        now = time.monotonic()
+        last = self._fail_log_at.get(key)
+        if last is not None and now - last < 2.0:
+            return
+        if len(self._fail_log_at) > 256:
+            self._fail_log_at.clear()
+        self._fail_log_at[key] = now
+        self.get_logger().warn(
+            f"SEND-FAIL #{self._name(mid)} kind={kind or '-'} 0x{cmd:02X}: {text}")
 
     def _send_stop_and_repeat(self, mid: int) -> None:
         """立即发一帧 0x81，并登记 controller 侧重发。"""
@@ -526,6 +683,15 @@ class CommNode(Node):
             self.get_logger().error(f"JointCmd 拒绝: {why}, #{m['name']}")
             self._cmd_result(seq, mid, kind, False, why)
             return
+        # 2026-11-18 复盘：这里曾在运动命令前"自动补一帧 0x88 使能"。已删除。
+        # 理由（三条都成立才删）：
+        #   1) 0x88 只在 MC 系列 V2.4 手册有定义，X 系列 V3.9/V4.3/V4.4 全文 0 命中，
+        #      2026-11-18 01:16:33 实测发 0x88 无任何回显——对端是否理解无从证实；
+        #   2) 0x88 以 PRIORITY_SAFETY 先入队，紧随的位置帧(算法级)会被"一台一条/
+        #      更急者留"直接顶掉，submit 返回 False，结果既没使能也没运动；
+        #   3) 真正的失能态恢复路径是 kind=3 停止保持（0x81 恢复上力），旧客户端
+        #      本来就先发 kind=3 再运动，不需要偷偷加帧。
+        # 需要某设备族使能时，由该台能力档案声明 enable0x88（见 kind==7），绝不自动发。
         if not command_allowed(kind, self._armed.get(mid)):
             # 失能后只放行 kind=3(停止保持, 会恢复上力)/4(幂等失能)/7(显式使能)。
             why = "已失能，需先停止保持或使能"
@@ -546,12 +712,33 @@ class CommNode(Node):
                 old = self._disables.start(mid, seq, time.monotonic())
             if old is not None and old != seq:
                 self._cmd_result(old, mid, 4, False, "被新的失能命令取代")
-            self._send(mid, bytes([0x80, 0, 0, 0, 0, 0, 0, 0]),
-                       priority=PRIORITY_SAFETY, kind="disable")
-            self.get_logger().info(f"DISABLE #{m['name']} 0x80 已发，等待回显")
+            sent = self._send(mid, bytes([0x80, 0, 0, 0, 0, 0, 0, 0]),
+                              priority=PRIORITY_SAFETY, kind="disable",
+                              seq=seq, kind_num=4)
+            if sent:
+                self.get_logger().info(f"DISABLE #{m['name']} 0x80 已发，等待回显")
+            else:
+                # 连失能帧都没进队列：立即报失败（_send 已回 ok=false），
+                # 失能回显重发窗口继续跑，队列恢复后仍会自动重试。
+                self.get_logger().error(f"DISABLE #{m['name']} 0x80 未发出，等重发窗口")
             return
         if kind == 7:
-            # 使能: 0x88 无回显; 若还有未完成的失能确认则取消, 防重发把电机重新失能。
+            # 使能帧由控制器 plan_command(kind=7) 给出（本层不写死命令字）。
+            # 但 0x88 只在 MC 系列 V2.4 手册有定义，X 系列手册全文 0 命中、实测无
+            # 回显；没有能力档案证据就不能发，否则等于发一条对端不认识的帧再报
+            # "使能成功"。某设备族确实需要时，由该台档案声明 enable0x88=true。
+            if not bool(m.get("enable0x88")):
+                self._last_alarm = f"#{m['name']} kind=7 被拒: 能力档案未声明使能帧"
+                self.get_logger().warn(self._last_alarm)
+                self._cmd_result(seq, mid, kind, False,
+                                 "本机型未声明 0x88 使能(手册无定义)；请用 kind=3 停止保持恢复上力")
+                return
+            _ok, _why, enable_frame = plan_command(m, None, 7, 0.0, 0.0)
+            sent = self._send(mid, enable_frame, priority=PRIORITY_SAFETY,
+                              source=source, kind="enable", seq=seq, kind_num=7)
+            if not sent:
+                return
+            # 帧已进队列才改状态：否则 node 以为已使能、驱动其实仍失能，位置帧被静默忽略。
             self._cancel_stop_repeat(mid)
             self._armed[mid] = True
             if hasattr(self.runner, "set_disabled"):
@@ -560,9 +747,7 @@ class CommNode(Node):
                 old = self._disables.cancel(mid)
             if old is not None:
                 self._cmd_result(old, mid, 4, False, "使能命令取消了未完成的失能")
-            self._send(mid, bytes([0x88, 0, 0, 0, 0, 0, 0, 0]),
-                       priority=PRIORITY_SAFETY, kind="enable")
-            self.get_logger().info(f"ENABLE #{m['name']} 0x88 已发(无回显)")
+            self.get_logger().info(f"ENABLE #{m['name']} 使能帧已发(档案已声明)")
             self._cmd_result(seq, mid, kind, True, "使能")
             return
         if kind == 6:
@@ -594,7 +779,10 @@ class CommNode(Node):
             rot = arm_angles.out2rot(spd, m)
             frame = arm_build.BUILD_V3["SPEED"](rot) if m["proto"] == "V3" else arm_build.BUILD_V44["SPEED"](50, rot)
             self._cancel_stop_repeat(mid)   # 新点动覆盖旧停止重发, 避免互相打架
-            self._send(mid, frame, source=source, kind="jog")
+            if not self._send(mid, frame, source=source, kind="jog",
+                              seq=seq, kind_num=kind):
+                # 没进队列就不能报成功；看门狗仍会在 350 ms 后兜底发 0x81。
+                return
             self._last_motion[mid] = time.monotonic()
             self._jog_until[mid] = (time.monotonic() + 0.35, seq)
             self.get_logger().info(f"JOG #{m['name']} {spd:+.2f}°/s")
@@ -616,8 +804,10 @@ class CommNode(Node):
             self._cmd_result(seq, mid, kind, False, why)
             return
         if kind == 3:
-            # 停止保持即恢复上力: 取消未完成的失能回显重发, 并清掉失能闩锁;
-            # 界面不再提供「使能」按钮, 下一次运动由客户端先发 kind=3 或直接按停止保持。
+            # 停止保持即恢复上力: 取消未完成的失能回显重发, 清掉失能闩锁。
+            # 2026-11-18 事故复盘: 这里原来还会先补一帧 0x88 再发 0x81。0x88 在
+            # X 系列手册无定义、实测无回显，而且会以安全优先级把紧随的 0x81 顶掉
+            # （队列一台一条，同级后来者替换）——停止帧反而发不出去。已删除。
             with self._disable_lock:
                 old = self._disables.cancel(mid)
             if old is not None:
@@ -625,9 +815,20 @@ class CommNode(Node):
             self._armed[mid] = True
             if hasattr(self.runner, "set_disabled"):
                 self.runner.set_disabled(mid, False)
-        self._send(mid, frame, priority=PRIORITY_SAFETY if kind in (3, 4, 7) else PRIORITY_ALGORITHM,
-                   source=source, kind=str(kind))
+        sent = self._send(mid, frame,
+                          priority=PRIORITY_SAFETY if kind in (3, 4, 7) else PRIORITY_ALGORITHM,
+                          source=source, kind=str(kind), seq=seq, kind_num=kind)
         self._move_wake.pop(mid, None)   # 新命令撤销旧的唤醒补发
+        if not sent:
+            # 帧没进队列：不能登记运动确认，也不能把"等待回显/成功"报给界面。
+            # kind=3 已经把 armed 置真，这里必须回滚，否则 node 以为已带力、
+            # 驱动其实仍在失能态，下一条位置帧会被静默忽略（事故同型）。
+            if kind == 3:
+                self._armed[mid] = False
+                if hasattr(self.runner, "set_disabled"):
+                    self.runner.set_disabled(mid, True)
+            self._moves.cancel(mid)
+            return
         if kind in (1, 5):
             # 绝对定位/回默认：登记确认计划，丢帧由 _tick_moves 唤醒后补发。
             # kind=5 的目标是控制器档案里的默认位置；相对移动(kind=2)没有绝对目标可比。
@@ -679,11 +880,266 @@ class CommNode(Node):
         response.msg = msg
         return response
 
+    # ---- 档案/配置服务（页面整页兼容：旧 controller 的服务契约） ----------
+    def _persist(self) -> None:
+        try:
+            self._reg_path.write_text(
+                json.dumps(self.store.motors, ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError as exc:
+            self.get_logger().error(f"档案落盘失败: {exc}")
+
+    def _ensure_view(self, mid: int) -> None:
+        m = self.store.get(mid)
+        if m is None:
+            return
+        self._motor_cfg[mid] = m
+        if mid not in self.views:
+            self.views[mid] = MotorView(mid)
+        book = getattr(self.runner, "book", None)
+        if book is not None and not any(c.motor_id == mid for c in book.motors):
+            cap = from_registry([m], self._profile, dynamic_hz=self._dynamic_hz).motors[0]
+            book.motors.append(cap)
+
+    @staticmethod
+    def _dict_to_entry(m: dict) -> RegistryEntry:
+        e = RegistryEntry()
+        n = float("nan")
+        e.id = int(m["id"])
+        e.name = m.get("name", "")
+        e.proto = m["proto"]
+        e.gear = float(m.get("gear", 1))
+        e.dir = int(m.get("dir", 1))
+        e.e0_deg = n if m.get("E0") is None else float(m["E0"])
+        e.e0_date = m.get("E0Date") or ""
+        e.e4_deg = float(m.get("E4") or 0.0)
+        e.lim_min_deg = n if m.get("limMinDeg") is None else float(m["limMinDeg"])
+        e.lim_max_deg = n if m.get("limMaxDeg") is None else float(m["limMaxDeg"])
+        e.lim_max_spd = n if m.get("limMaxSpd") is None else float(m["limMaxSpd"])
+        e.lim_max_iq = n if m.get("limMaxIq") is None else float(m["limMaxIq"])
+        e.default_pos_deg = n if m.get("defaultPosDeg") is None else float(m["defaultPosDeg"])
+        e.note = m.get("note") or ""
+        e.rest_deg = n if m.get("restDeg") is None else float(m["restDeg"])
+        e.rest_deg_date = m.get("restDegDate") or ""
+        e.turn_deg = n if m.get("turnDeg") is None else float(m["turnDeg"])
+        return e
+
+    @staticmethod
+    def _entry_to_dict(e: RegistryEntry) -> dict:
+        nan = float("nan")
+
+        def f(x):
+            return None if x != x else float(x)
+
+        return {
+            "id": int(e.id), "name": e.name, "proto": e.proto,
+            "gear": e.gear, "dir": int(e.dir),
+            "E0": f(e.e0_deg), "E0Date": e.e0_date or None, "E4": f(e.e4_deg),
+            "limMinDeg": f(e.lim_min_deg), "limMaxDeg": f(e.lim_max_deg),
+            "limMaxSpd": f(e.lim_max_spd), "limMaxIq": f(e.lim_max_iq),
+            "defaultPosDeg": f(e.default_pos_deg), "note": e.note or "",
+            "restDeg": f(e.rest_deg), "restDegDate": e.rest_deg_date or None,
+            "turnDeg": f(e.turn_deg),
+        }
+
+    def _on_get_registry(self, request, response):
+        response.ok = True
+        response.rev = self.store.rev
+        response.entries = [self._dict_to_entry(m) for m in self.store.motors]
+        return response
+
+    def _on_set_registry(self, request, response):
+        try:
+            entry = self._entry_to_dict(request.entry)
+            old = self.store.get(entry["id"])
+            if old is not None:
+                # 空值 = 本次不改这一项：界面设置页只改名称/协议/减速比/方向时，
+                # 不得用界面缓存里的旧值覆盖控制器已标定的 E0/E4/限位/参考位。
+                for k in ("E0", "E4", "limMinDeg", "limMaxDeg", "limMaxSpd",
+                          "limMaxIq", "defaultPosDeg", "restDeg", "turnDeg"):
+                    if entry.get(k) is None and old.get(k) is not None:
+                        entry[k] = old[k]
+                for k in ("E0Date", "restDegDate", "note"):
+                    if not entry.get(k) and old.get(k):
+                        entry[k] = old[k]
+            m = self.store.upsert(entry)
+            self._ensure_view(m["id"])
+            self._persist()
+            response.ok = True
+            response.msg = f"#{m['id']} 已写入(rev {self.store.rev})"
+        except ValueError as exc:
+            response.ok = False
+            response.msg = str(exc)
+        return response
+
+    def _on_remove_entry(self, request, response):
+        mid = int(request.motor_id)
+        if self.store.remove(mid):
+            self._motor_cfg.pop(mid, None)
+            self.views.pop(mid, None)
+            book = getattr(self.runner, "book", None)
+            if book is not None:
+                book.motors = [c for c in book.motors if c.motor_id != mid]
+            self._persist()
+            response.ok = True
+            response.msg = f"#{mid} 配置已删除(电机本身不受影响)"
+        else:
+            response.ok = False
+            response.msg = f"#{mid} 不在注册表中"
+        return response
+
+    def _on_set_limits(self, request, response):
+        try:
+            self.store.set_limits(
+                int(request.motor_id),
+                None if request.lim_min_deg != request.lim_min_deg else request.lim_min_deg,
+                None if request.lim_max_deg != request.lim_max_deg else request.lim_max_deg,
+                None if request.lim_max_spd != request.lim_max_spd else request.lim_max_spd,
+                None if request.lim_max_iq != request.lim_max_iq else request.lim_max_iq)
+            self._persist()
+            response.ok = True
+            response.msg = f"#{request.motor_id} 限幅已更新(rev {self.store.rev})"
+        except ValueError as exc:
+            response.ok = False
+            response.msg = str(exc)
+        return response
+
+    def _on_scan(self, request, response):
+        start = max(1, int(request.start_id))
+        end = min(32, int(request.end_id))
+        ids = list(range(start, end + 1))
+        # 不能用适配器 probe 的 reach 判在线：PCAN 会把本机发出的查询帧回显成 RX，
+        # 查询本身也满足「0x92 + 长度」，会把 1~32 全判成在线（2026-11-18 实测）。
+        # 只认总线线程真正解析过的遥测时间戳；未登记 ID 没有 view，就是无应答。
+        now = time.time()
+        online = [mid for mid in ids
+                  if (self.views.get(mid) is not None
+                      and self.views[mid].last_recv_ts is not None
+                      and now - self.views[mid].last_recv_ts < ONLINE_WINDOW_S)]
+        response.ok = True
+        response.online_ids = online
+        # 日志只给结论：在线列出来，其余用计数概括。1~32 逐条写“无应答”是噪音，
+        # 用户 2026-11-18 明确点过；详细名单本来也没人看。
+        if online:
+            response.diag = (f"在线 {len(online)} 台: " + " ".join(f"#{i}" for i in online)
+                             + f"；其余 {len(ids) - len(online)} 个无应答")
+        else:
+            response.diag = f"全部 {len(ids)} 个无应答"
+        return response
+
+    def _on_set_calib(self, request, response):
+        """界面的零点/偏移标定：只改 registry 显示坐标，不重写电机内部零位。
+
+        与旧 controller 同语义（不发 0x64/0x76）：V4 调 E4、V3 调 E0，并把限位、
+        上电参考位、默认位置一起平移，保持同一物理行程；结果可回滚、可复核。
+        """
+        mid = int(request.motor_id)
+        m = self.store.get(mid)
+        if m is None:
+            response.ok = False
+            response.msg = f"#{mid} 不在注册表中"
+            return response
+        v = self.views.get(mid)
+        if v is None or not isinstance(v.last_angle, (int, float)):
+            response.ok = False
+            response.msg = "尚未收到该电机角度反馈, 请稍候再操作"
+            return response
+        try:
+            result = apply_calibration(m, float(v.last_angle), float(request.calib_deg))
+        except ValueError as exc:
+            response.ok = False
+            response.msg = str(exc)
+            return response
+        self._persist()
+        # 立即把显示角改成目标值；下一次轮询会用新 E0/E4 重算，不会回到旧值。
+        v.last_angle = float(request.calib_deg)
+        response.ok = True
+        response.msg = f"#{m['name']} 已标定: 当前位置 = {float(request.calib_deg):.2f}° (只写档案)"
+        response.new_e0 = float(result["new_e0"])
+        response.new_e4 = float(result["new_e4"])
+        response.lim_min_deg = float(result["lim_min_deg"])
+        response.lim_max_deg = float(result["lim_max_deg"])
+        response.rest_deg = float(result["rest_deg"])
+        response.default_pos_deg = float(result["default_pos_deg"])
+        return response
+
+    def _on_set_zero(self, request, response):
+        """设零：V3 记 E0 档案（0x92 到位才记）；V4 三步 0x80→0x64→0x76。
+        与旧 controller 同语义；期间暂停总线调度，防止轮询把复位中的电机当静默。
+        2026-11-18 写路径复盘：三步都要检查 _send 的明确回执，帧没进队列就中止，
+        不能 sleep 12 秒后报"成功"——那正是事故里"发了但不知道发没发"的同型问题。"""
+        mid = int(request.motor_id)
+        m = self.store.get(mid)
+        if m is None:
+            response.ok = False
+            response.msg = f"#{mid} 不在注册表中"
+            return response
+        v = self.views.get(mid)
+        if v is None or not isinstance(v.last_angle, (int, float)):
+            response.ok = False
+            response.msg = "尚未收到该电机角度反馈, 请稍候再操作"
+            return response
+        pause = getattr(self.runner, "pause", None)
+        try:
+            if m["proto"] == "V3":
+                if v.angle_src != SRC_92:
+                    response.ok = False
+                    response.msg = "0x92 绝对角尚未到位, 设零可能记错圈数, 请稍候再试"
+                    return response
+                st = self.tracks.of(mid, m.get("E0"))
+                e0 = round(st.rotDeg * 100) / 100
+                m["E0"] = e0
+                m["E0Date"] = time.strftime("%Y-%m-%d")
+                st.E0 = e0
+                self._persist()
+                v.last_angle = 0.0
+                response.ok = True
+                response.msg = f"V3 零点已标定: 当前位置=0°, E0={e0}°(档案)"
+                response.new_e0 = e0
+                response.new_e4 = float("nan")
+                return response
+            if pause is not None:
+                pause(12.0)
+            self.get_logger().info(f"设零 #{m['name']} 1/3 失能(0x80)")
+            if not self._send(mid, bytes([0x80, 0, 0, 0, 0, 0, 0, 0]),
+                              priority=PRIORITY_SAFETY, kind="zero"):
+                response.ok = False
+                response.msg = "设零中止: 失能帧(0x80)未进队列，详见 /arm/write_stats"
+                return response
+            self._armed[mid] = False
+            time.sleep(0.5)
+            self.get_logger().info("设零 2/3 写零点(0x64)")
+            if not self._send(mid, bytes([0x64, 0, 0, 0, 0, 0, 0, 0]),
+                              priority=PRIORITY_SAFETY, kind="zero"):
+                response.ok = False
+                response.msg = "设零中止: 写零帧(0x64)未进队列，详见 /arm/write_stats"
+                return response
+            time.sleep(1.0)
+            self.get_logger().info("设零 3/3 复位(0x76), 电机约 10 秒不响应属正常")
+            if not self._send(mid, bytes([0x76, 0, 0, 0, 0, 0, 0, 0]),
+                              priority=PRIORITY_SAFETY, kind="zero"):
+                response.ok = False
+                response.msg = "设零中止: 复位帧(0x76)未进队列，详见 /arm/write_stats"
+                return response
+            time.sleep(10.0)
+            m["E4"] = 0.0
+            m["E0"] = None
+            self._persist()
+            v.last_angle = 0.0
+            v.angle_src = SRC_92
+            response.ok = True
+            response.msg = "V4 零点已写入固件: 归零并保持=成功; 回到原值=失败请重试"
+            response.new_e0 = float("nan")
+            response.new_e4 = 0.0
+            return response
+        finally:
+            if pause is not None:
+                pause(0.0)
+
     # ---- 退出 -----------------------------------------------------------
     def shutdown(self) -> None:
         self.stop_event.set()
         self.thread.join(timeout=3.0)
-        for t in (self.state_timer, self.status_timer):
+        for t in (self.state_timer, self.status_timer, self.write_stats_timer):
             try:
                 self.destroy_timer(t)
             except Exception:
@@ -697,12 +1153,17 @@ def _expand(p: str) -> str:
 def main(argv=None) -> int:
     rclpy.init(args=argv)
     node = CommNode()
+    # 服务回调里有扫描/设零这类 sleep 流程；单线程 executor 会把遥测一起卡住，
+    # 与旧 controller 一样用多线程 executor（总线在独立线程，不在此列）。
+    executor = MultiThreadedExecutor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.shutdown()
+        executor.shutdown()
         node.destroy_node()
         rclpy.try_shutdown()
     return 0

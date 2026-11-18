@@ -22,7 +22,7 @@ from arm_protocol.motor import MotorDeviceAdapter
 from .adapter import DeviceAdapter
 from .blackbox import BlackBox
 from .bus import BusPool
-from .command import CommandPort, PRIORITY_ALGORITHM
+from .command import CommandPort, PRIORITY_ALGORITHM, PRIORITY_SAFETY, SubmitResult
 from .imu_link import ImuSession
 from .recorder import SessionRecorder
 from .router import Assignment, assign
@@ -72,6 +72,15 @@ class MultiBusRunner:
 
         self.assigned = Assignment()
         self.pool = BusPool(self.devices or None)
+        # 设零/复位等独占流程期间暂停调度，避免把复位中的电机当静默触发安全层。
+        self._paused_until = 0.0
+        # 写路径回执（2026-11-18 复盘）：此前 _send_frame 的返回值、bus 为 None、
+        # 暂停丢帧全都是静默的，事故窗口无法证明帧是否上过总线。这里逐台逐命令
+        # 记 tx_fail，并保留失败原因；tx_ok 就是 self.sent（真正交给总线的那一帧）。
+        self.tx_fail: dict[tuple[int, int], int] = {}
+        self.tx_fail_last: dict[tuple[int, int], str] = {}
+        self.tx_fail_reasons: dict[str, int] = {}
+        self.submit_rejects: dict[str, int] = {}
         # 逐台 AIMD（用户 2026-11-17 定）：退让只降某一台，不再让整条总线陪跑。
         self.aimd: dict[int, AdaptiveScale] = {}
         self.sent: dict[tuple[int, int], int] = {}
@@ -118,24 +127,31 @@ class MultiBusRunner:
         return self.recv
 
     # ---- 写路径（第 2 段）------------------------------------------------
+    def _reject(self, reason: str) -> SubmitResult:
+        self.submit_rejects[reason] = self.submit_rejects.get(reason, 0) + 1
+        return SubmitResult(False, reason)
+
     def submit_command(self, mid: int, frame: bytes,
                        priority: int = PRIORITY_ALGORITHM,
                        ttl_ms: float | None = None, source: str = "",
-                       kind: str = "", now_ns: int | None = None) -> bool:
-        """把一条已组好的 8 字节写帧交给指令队列。
+                       kind: str = "", now_ns: int | None = None) -> SubmitResult:
+        """把一条已组好的 8 字节写帧交给指令队列，返回明确回执（ok + 原因）。
 
-        只读模式、非法 ID、盲发现电机一律拒绝。队列按优先级/时限/一台一条
-        决定何时发；真正发送仍在总线线程里（submit 可从 ROS 线程调用）。
+        只读模式、非法 ID、盲发现电机一律拒绝**并说明原因**（不再静默 False）。
+        队列按优先级/时限/一台一条决定何时发；真正发送仍在总线线程里。
         """
         if not self.allow_write or self.port is None:
-            return False
+            return self._reject("allow_write_off")
         if int(mid) in self.disabled and bytes(frame[:1]) not in (b"\x80", b"\x88"):
-            return False
+            return self._reject("motor_disabled")
         if int(mid) not in self.write_allowed:
-            return False
-        return self.port.submit(int(mid), bytes(frame), priority=priority,
-                                ttl_ms=ttl_ms, source=source, kind=kind,
-                                now_ns=now_ns)
+            return self._reject("blind_discovered")
+        res = self.port.submit_ex(int(mid), bytes(frame), priority=priority,
+                                  ttl_ms=ttl_ms, source=source, kind=kind,
+                                  now_ns=now_ns)
+        if not res.ok:
+            self.submit_rejects[res.reason] = self.submit_rejects.get(res.reason, 0) + 1
+        return res
 
     def reset_safety(self) -> bool:
         """人工复位安全闩锁；只清闩锁，不假装电机已恢复。"""
@@ -258,10 +274,57 @@ class MultiBusRunner:
             n += 1
         return n
 
-    def _send(self, bus: str, mid: int, cmd: int) -> None:
+    def pause(self, seconds: float) -> None:
+        """暂停总线调度（设零等独占流程）；0 表示立即恢复。
+
+        暂停只停「查询轮询 + 普通写帧」：安全帧（PRIORITY_SAFETY，0x80/0x81 等）
+        与已闩锁的停止帧必须照发——否则设零流程自己的 0x80 会被暂停吞掉，
+        0x81 停止也会在暂停窗口里静默丢失。
+        """
+        self._paused_until = time.monotonic() + max(0.0, float(seconds))
+
+    @property
+    def paused(self) -> bool:
+        return time.monotonic() < self._paused_until
+
+    def _note_tx_fail(self, mid: int, cmd: int, reason: str) -> None:
+        key = (int(mid), int(cmd) & 0xFF)
+        self.tx_fail[key] = self.tx_fail.get(key, 0) + 1
+        self.tx_fail_last[key] = reason
+        self.tx_fail_reasons[reason] = self.tx_fail_reasons.get(reason, 0) + 1
+
+    def write_stats(self) -> dict:
+        """写路径回执快照（给 /arm/write_stats 与 report.json）。"""
+        return {
+            "allow_write": self.allow_write,
+            "paused": self.paused,
+            "paused_left_ms": max(0.0, round((self._paused_until - time.monotonic()) * 1000.0, 1)),
+            "tx_ok": sum(self.sent.values()),
+            "tx_fail": sum(self.tx_fail.values()),
+            "tx_fail_reasons": dict(self.tx_fail_reasons),
+            "tx_fail_by_motor_cmd": {
+                f"{mid}:0x{cmd:02X}": {"fail": n, "last_reason": self.tx_fail_last.get((mid, cmd), "")}
+                for (mid, cmd), n in sorted(self.tx_fail.items())},
+            "submit_rejects": dict(self.submit_rejects),
+            "queue": self.port.stats() if self.port is not None else None,
+            "safety": ({"latched": self.safety.latched,
+                        "lock_reason": self.safety.lock_reason}
+                       if self.safety is not None else None),
+            "disabled": sorted(self.disabled),
+        }
+
+    def _send(self, bus: str, mid: int, cmd: int) -> bool:
+        """发一帧查询；失败要计数后**继续抛**（调用方据此重新发现总线）。"""
+        if self.paused:
+            self._note_tx_fail(mid, cmd, "paused")
+            return False
         can_id, payload = self.adapter.build_command(
             mid, cmd, self._proto.get(mid, "V44"))
-        t_ns = self.pool.send(bus, can_id, payload)
+        try:
+            t_ns = self.pool.send(bus, can_id, payload)
+        except Exception as exc:
+            self._note_tx_fail(mid, cmd, f"bus_error:{type(exc).__name__}")
+            raise
         self.sent[(mid, cmd)] = self.sent.get((mid, cmd), 0) + 1
         self.tx_ns.setdefault(mid, []).append(t_ns)
         if self.recorder:
@@ -270,25 +333,39 @@ class MultiBusRunner:
             self.blackbox.record(t_ns, can_id, payload, tx=True)
         if self.safety is not None:
             self.safety.note_query(mid, t_ns)
+        return True
 
-    def _send_frame(self, bus: str, mid: int, frame: bytes) -> None:
-        """发一条调用方拼好的写帧（0x9C/0x92/0x81 等，8 字节）。
+    def _send_frame(self, bus: str, mid: int, frame: bytes,
+                    priority: int = PRIORITY_ALGORITHM) -> SubmitResult:
+        """发一条调用方拼好的写帧（0x9C/0x92/0x81 等，8 字节），返回明确回执。
 
         与查询共用同一套「实际同台间隔」硬约束：宁可等，也不把同一台的帧连发。
         can_id 仍由适配器按协议给出，通信层不认识命令字以外的语义。
+        失败（暂停/失能闸/总线异常）一律计数并带原因返回，不再静默 return。
         """
+        cmd = int(frame[0]) if frame else 0
+        if self.paused and priority > PRIORITY_SAFETY:
+            # 暂停窗口里普通写帧不发；正常路径下调用方已按 max_priority 过滤，
+            # 走到这里说明是 due() 到 send 之间刚好进暂停的竞态，计数即可。
+            self._note_tx_fail(mid, cmd, "paused")
+            return SubmitResult(False, "paused")
         motor = self.book.by_id(mid)
         gap_s = (max(motor.min_self_gap_ms, motor.reply_window_ms) / 1000.0
                  if motor is not None else 0.002)
         earliest = self._last_tx.get(mid, -1e9) + gap_s
         if time.perf_counter() < earliest:
             self._wait_until(earliest)
-        if frame and int(frame[0]) == 0x81 and int(mid) in self.disabled:
-            return
-        cmd = int(frame[0]) if frame else 0
+        if cmd == 0x81 and int(mid) in self.disabled:
+            # 失能后 0x81 会把电机重新上力；拦下但必须记账（不能当没发生）。
+            self._note_tx_fail(mid, cmd, "motor_disabled")
+            return SubmitResult(False, "motor_disabled")
         can_id, _ = self.adapter.build_command(mid, cmd, self._proto.get(mid, "V44"))
         payload = bytes(frame[:8]).ljust(8, b"\x00")
-        t_ns = self.pool.send(bus, can_id, payload)
+        try:
+            t_ns = self.pool.send(bus, can_id, payload)
+        except Exception as exc:
+            self._note_tx_fail(mid, cmd, f"bus_error:{type(exc).__name__}")
+            return SubmitResult(False, f"bus_error:{type(exc).__name__}")
         self.sent[(mid, cmd)] = self.sent.get((mid, cmd), 0) + 1
         self.tx_ns.setdefault(mid, []).append(t_ns)
         self._last_tx[mid] = time.perf_counter()
@@ -296,6 +373,7 @@ class MultiBusRunner:
             self.recorder.record(t_ns, can_id, payload, tx=True)
         if self.blackbox:
             self.blackbox.record(t_ns, can_id, payload, tx=True)
+        return SubmitResult(True, "sent")
 
     @staticmethod
     def _wait_until(t: float) -> None:
@@ -312,6 +390,54 @@ class MultiBusRunner:
                 return
             if d > 0.0008:
                 time.sleep(d - 0.0005)
+
+    # ---- 第 2 段写路径服务（正常/暂停共用） ------------------------------
+    def _service_write_path(self, now_perf_ns: int, poll_silence: bool = True) -> None:
+        """安全层优先于指令队列；安全帧永远不被暂停吞掉。
+
+        2026-11-18 复盘：暂停窗口里原来的实现直接 return，导致
+          (a) 设零流程自己发的 0x80 被丢（"安全"帧被当成普通帧）；
+          (b) 已闩锁的 0x81 停止帧在暂停期间不再重发；
+          (c) bus 为 None 的到期指令静默 continue，谁都不知道它没发。
+        poll_silence=False 只在暂停时用：不把复位中的电机判成静默闩锁。
+        """
+        if self.safety is not None:
+            if poll_silence:
+                for ev in self.safety.poll(now_perf_ns):
+                    if not self.quiet:
+                        print(f"[multi] 安全 {ev.kind} #{ev.motor_id} "
+                              f"{ev.reason}", flush=True)
+            if self.port is not None:
+                self.port.latch(self.safety.latched)
+            if self.safety.latched:
+                for fr in self.safety.stop_frames(now_perf_ns):
+                    bus = self.assigned.mapping.get(fr.motor_id)
+                    if bus is None:
+                        self._note_tx_fail(fr.motor_id, fr.command, "unmapped_bus")
+                        continue
+                    self._wait_until(fr.at_ns / 1e9)
+                    self._send_frame(
+                        bus, fr.motor_id,
+                        bytes([fr.command, 0, 0, 0, 0, 0, 0, 0]),
+                        priority=PRIORITY_SAFETY)
+
+        if self.port is None or self.port.latched:
+            return
+        # 暂停期间只放安全帧；普通指令留在队列里，由 TTL 决定去留（不在这里丢）。
+        max_priority = PRIORITY_SAFETY if self.paused else None
+        # 注意时基：指令队列的 TTL 用 monotonic_ns（submit 侧同一时基）；
+        # 安全层用 perf_counter_ns（NOTE: Linux 上两者同为 CLOCK_MONOTONIC，Windows
+        # 单测里不是——所以这里不能把两个时基混用一个参数）。
+        for it in self.port.due(time.monotonic_ns(), max_priority=max_priority):
+            bus = self.assigned.mapping.get(it.motor_id)
+            if bus is None:
+                # 电机没落位（离线/未发现）：这一帧发不出去，必须留痕。
+                self._note_tx_fail(it.motor_id, int(it.frame[0]) if it.frame else 0,
+                                   "unmapped_bus")
+                continue
+            res = self._send_frame(bus, it.motor_id, it.frame, priority=it.priority)
+            if res.ok:
+                self.port.note_sent(it.motor_id)
 
     # ---- 主循环 ---------------------------------------------------------
     def run(self, minutes: float, window_s: float = 1.0,
@@ -363,31 +489,16 @@ class MultiBusRunner:
                 win_end = w0 + window_s
                 aborted = False
                 while time.perf_counter() < win_end:
-                    # 第 2 段：安全层先判（静默/连续无回复→闩锁），闩锁则插队发 0x81。
-                    if self.safety is not None:
-                        for ev in self.safety.poll(time.perf_counter_ns()):
-                            if not self.quiet:
-                                print(f"[multi] 安全 {ev.kind} #{ev.motor_id} "
-                                      f"{ev.reason}", flush=True)
-                        if self.port is not None:
-                            self.port.latch(self.safety.latched)
-                        if self.safety.latched:
-                            stop_now = time.perf_counter_ns()
-                            for fr in self.safety.stop_frames(stop_now):
-                                bus = self.assigned.mapping.get(fr.motor_id)
-                                if bus is None:
-                                    continue
-                                self._wait_until(fr.at_ns / 1e9)
-                                self._send_frame(
-                                    bus, fr.motor_id,
-                                    bytes([fr.command, 0, 0, 0, 0, 0, 0, 0]))
-                    if self.port is not None and not self.port.latched:
-                        for it in self.port.due(time.monotonic_ns()):
-                            bus = self.assigned.mapping.get(it.motor_id)
-                            if bus is None:
-                                continue
-                            self._send_frame(bus, it.motor_id, it.frame)
-                            self.port.note_sent(it.motor_id)
+                    if self.paused:
+                        # 暂停（设零/复位等独占流程）：不排查询、不做静默判定，
+                        # 但仍要抽包（0x80 回显要靠它），并且安全帧必须照发——
+                        # 设零流程自己的 0x80 就是安全帧，不能一边暂停一边把它吞掉。
+                        self._pump()
+                        self._service_write_path(time.perf_counter_ns(),
+                                                 poll_silence=False)
+                        time.sleep(0.01)
+                        continue
+                    self._service_write_path(time.perf_counter_ns())
                     best = None
                     for bus, p in plan.items():
                         if idx[bus] < len(p.slots):
@@ -532,6 +643,7 @@ class MultiBusRunner:
             "cpu_pct": self._cpu_pct,
             "safety": self.safety.snapshot() if self.safety is not None else None,
             "command_port": self.port.stats() if self.port is not None else None,
+            "write_path": self.write_stats(),
             "buses": self._last_bus_stats,
             "assignment": self.assigned.to_dict(),
             "per_motor": per,
