@@ -4,6 +4,12 @@
   var U = APP.util, bus = APP.bus, log = APP.log, mock = APP.mock, store = APP.store;
   var UI = APP.ui = { sel: null, tab: "状态", chart: null };
 
+  /* 只读栈判据走 core.js 的同一口径（mode=6 + lock_reason=3）：写路径未开启是当前配置，
+     不是故障。顶栏这类“整组动作”在入口先拦，不留给 core 逐台重复拦。 */
+  function readOnlyStackUI() {
+    return !!(APP.real && APP.real.readOnlyStack && APP.real.readOnlyStack());
+  }
+
   function initSplitters() {
     U.$$(".splitter").forEach(function (sp) {
       var key = sp.getAttribute("data-split"), vert = sp.classList.contains("v");
@@ -1318,6 +1324,9 @@
       card.appendChild(hint("点动用输入映射里的「点动+ / 点动−」键；按住连续、松开立即 stop-hold。"));
       card.appendChild(hint("绝对 = 直接走到这个角度；相对 = 在当前角度上加减（到限位会被夹住）。"));
       card.appendChild(hint("锁定中时，这里的运动指令会被拦截。"));
+      if (readOnlyStackUI()) {
+        card.appendChild(hint("当前是只读栈（写路径未开启）：这里的定位 / 停止 / 失能 / 点动都会在界面侧被拦下，不会发给控制器。"));
+      }
       host.appendChild(card);
     }
 
@@ -2472,6 +2481,12 @@
       });
     };
     U.$("#btnStopDisable").onclick = function () {
+      /* 只读栈：界面和手柄都发不出失能（手柄整组失能也会被节点拒），
+         在入口拦住，别让按钮闪光与日志把“没发”说成“已下发”。 */
+      if (readOnlyStackUI()) {
+        log.error("只读栈：失能未下发（写路径未开启，不是故障）；整臂不会因这个按钮失能，需现场断电或急停处理");
+        return;
+      }
       mock.motors.forEach(function (m) { mock.disable(m.id); });
       if (APP.real && APP.real.gamepadCtl) APP.real.gamepadCtl({ stopDisable: true });
       UI.flashStopDisable("界面");
@@ -2522,6 +2537,10 @@
       /* 顶栏也走“末端→基座逐台”的序列；过去这里调 goDefaultAll() 会四台同时下发，
          大臂/小臂一起动，路径不可控。回默认是运动指令，先确认路径无障碍。 */
       if (mock.estop) { log.error("已锁定：已拦截回默认位置"); return; }
+      if (readOnlyStackUI()) {
+        log.error("只读栈：回默认位置未下发（写路径未开启，不是故障）；不会移动任何关节");
+        return;
+      }
       UI.confirm("回默认位置", "按末端→基座顺序逐台回默认位置，间隔 1 秒。\n确认移动路径上无障碍？", "回默认").then(function (ok) {
         if (!ok) return;
         mock.goDefaultAllSeq(1000);

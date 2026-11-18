@@ -401,9 +401,36 @@ window.APP = window.APP || {};
   };
   APP.Motor = Motor;
 
+  /* 只读栈判据：mode=6 + lock_reason=3。这是**当前配置**（节点 allow_write=false、
+     网关 allow_joint_cmd=false），不是故障：网关在 0x07 处整帧丢弃运动类命令，
+     而桥写入即返回 ok:true，界面拿不到任何“被拒”的回执（2026-11-18 P3-E 审计）。
+     所以所有运动/停止/失能/使能入口都必须在界面侧断掉：不发帧、不打 TX、不挂看护。 */
+  function isReadOnlyStack() {
+    /* 必须同时是真机在跑：切到虚拟数据后 REAL.status 还是上一轮的真机状态，
+       不判 REAL.active 会把虚拟总线的运动/失能也误拦掉。 */
+    if (!REAL.active) return false;
+    var st = REAL.status;
+    return !!(st && Number(st.mode) === 6 && Number(st.lock_reason) === 3);
+  }
+  /* 只读栈拦截提示：同一动作 2 s 内只记一次，避免逐台序列/按住点动把日志刷爆。
+     返回 true 表示已拦下，调用方必须直接 return（不得再动本地“已下发”状态）。 */
+  var _readOnlyNoticeAt = {};
+  function readOnlyBlocked(what) {
+    if (!isReadOnlyStack()) return false;
+    var key = String(what || "运动");
+    var now = Date.now();
+    if (!_readOnlyNoticeAt[key] || now - _readOnlyNoticeAt[key] > 2000) {
+      _readOnlyNoticeAt[key] = now;
+      log.error("只读栈：" + key + "未下发（写路径未开启，不是故障；整臂状态没有变化）");
+    }
+    return true;
+  }
+
   /* 真机语义指令：real_bridge 未以 --allow-commands 启动时会被 403 拒绝，这里只负责发。 */
   function sendRealCmd(id, kind, deg, spd) {
     if (!(APP.real && APP.real.active)) return false;
+    /* 只读栈最后一道闸：任何漏网的入口都不许打出一帧“像已发送”的指令。 */
+    if (isReadOnlyStack()) return false;
     /* 上电位置确认门：确认前只放行停止保持（3）与失能（4），其余一律拦下 */
     if (REAL.restGate && [1, 2, 5, 6, 7].indexOf(Number(kind)) >= 0) {
       log.error("需先确认上电位置：已拦截运动指令（摆好电机后在提示框里确认）");
@@ -433,7 +460,8 @@ window.APP = window.APP || {};
      第一条运动常被拒（用户 2026-11-12 报"切电机后第一次推杆必被拒"），缺的就是这一步。
      控制器收到紧随其后的运动帧会取消 0x81 的重发，不会互相打架。 */
   function preArm(m) {
-    if (!m || !(APP.real && APP.real.active)) return;
+    /* 只读栈连运动前置的停止保持也发不出去：别让调用方以为已经“恢复上力”。 */
+    if (!m || !(APP.real && APP.real.active) || isReadOnlyStack()) return;
     var id = Number(m.id);
     sendRealCmd(id, 3, 0, 0);
     REAL.armedKnown[id] = true;
@@ -449,6 +477,8 @@ window.APP = window.APP || {};
   function autoRearm(id) {
     var m = mock.find(id);
     if (!m) return;
+    /* 只读栈没有帧出去，也就不会有“控制器拒绝失能”的回执可救。 */
+    if (isReadOnlyStack()) return;
     var now = Date.now();
     if (REAL.rearmAt[id] && now - REAL.rearmAt[id] < 1500) return;
     REAL.rearmAt[id] = now;
@@ -473,7 +503,7 @@ window.APP = window.APP || {};
   var MOVE_WATCH_MS = 900, MOVE_WATCH_MAX = 2;
   function clearMoveWatch(id) { delete REAL.moveWatch[Number(id)]; }
   function watchMove(m, target, kind) {
-    if (!(APP.real && APP.real.active)) return;
+    if (!(APP.real && APP.real.active) || isReadOnlyStack()) return;
     REAL.moveWatch[Number(m.id)] = {
       target: Number(target), kind: Number(kind) || 1,
       at: Date.now(), tries: 0,
@@ -483,6 +513,8 @@ window.APP = window.APP || {};
   function checkMoveWatch(m) {
     var w = REAL.moveWatch[Number(m.id)];
     if (!w || m.realDeg == null) return;
+    /* 只读栈没有“已下发”这回事：清掉监视，绝不重发、也不把原因归到电机。 */
+    if (isReadOnlyStack()) { clearMoveWatch(m.id); return; }
     var now = Date.now();
     if (now - w.at < MOVE_WATCH_MS) return;
     var left = Math.abs(w.target - m.realDeg);
@@ -490,7 +522,7 @@ window.APP = window.APP || {};
     if (left <= 0.5 || moved >= 0.3) { clearMoveWatch(m.id); return; }   // 已到位或已在动
     if (w.tries >= MOVE_WATCH_MAX) {
       clearMoveWatch(m.id);
-      log.error("#" + m.id + " " + m.name + "：定位命令重发后仍未移动（电机侧没执行，请检查驱动器状态与限位）");
+      log.error("#" + m.id + " " + m.name + "：定位命令已发出，但重发后电机侧仍没执行，请检查驱动器状态与限位");
       return;
     }
     w.tries++;
@@ -893,12 +925,21 @@ window.APP = window.APP || {};
         /* 急停本身发 kind=3(stop-hold)，等于恢复上力；界面不再要求另行点「使能」。 */
         this.motors.forEach(function (m) { m.disabled = false; });
         if (!fromGamepad) {
-          this.motors.forEach(function (m) { m.targetOut = m.angle(); sendRealCmd(m.id, 3, 0, 0); });
+          var _roEstop = isReadOnlyStack();
+          this.motors.forEach(function (m) {
+            m.targetOut = m.angle();
+            if (!_roEstop) sendRealCmd(m.id, 3, 0, 0);
+          });
         }
       }
       if (!fromGamepad) {
-        if (on) log.error("已锁定：全部运动指令已锁定，保持当前位置；解除后才能再动");
-        else log.ok("已解除锁定：可以继续下发运动指令");
+        if (on) {
+          if (isReadOnlyStack()) {
+            log.error("已锁定（仅本界面）：只读栈不会向整臂发停止保持，整臂状态没有变化；解除前本界面不再下发运动");
+          } else {
+            log.error("已锁定：全部运动指令已锁定，保持当前位置；解除后才能再动");
+          }
+        } else log.ok("已解除锁定：可以继续下发运动指令");
         if (APP.real && APP.real.gamepadCtl) APP.real.gamepadCtl({ estop: this.estop });
       } else if (was !== this.estop) {
         log.warn(this.estop ? "手柄已锁定并同步到界面：保持停止" : "手柄已解除锁定：界面同步放行");
@@ -946,13 +987,16 @@ window.APP = window.APP || {};
       var m = this.find(id);
       if (!m) return;
       if (this.estop) { log.error("已锁定：已拦截运动指令（先解除锁定）"); return; }
+      if (readOnlyBlocked("定位")) return;
       preArm(m);
       if (!force && APP.limit && !APP.limit.block(m, { deg: Number(deg) })) return;
       if (!force && !m.inLimit(deg)) { log.error("移动到 " + U.fmt(deg) + "° 被拦截：" + m.name + " 超出软限位 [" + m.limMinDeg + ", " + m.limMaxDeg + "]"); return; }
       if (!m.online) { log.error(m.name + " 离线，命令未发送"); return; }
+      /* 只有真发出去才挂移动看护、才打 TX：上电确认门开着或链路未就绪时
+         这一帧根本没下发，900 ms 后不能把原因归到“电机没执行”（P3-E M3）。 */
+      if (!sendRealCmd(id, 1, deg, 0)) return;
       m.targetOut = deg;
       m.lastMotionMs = Date.now();
-      sendRealCmd(id, 1, deg, 0);
       watchMove(m, deg, 1);
       log.tx("TX 定位 " + m.name + " 目标 " + U.fmt(deg, 2) + "°（多圈绝对角）");
     },
@@ -967,6 +1011,7 @@ window.APP = window.APP || {};
     stop: function (id) {
       var m = this.find(id);
       if (!m) return;
+      if (readOnlyBlocked("停止保持")) return;
       m.targetOut = m.angle();
       sendRealCmd(id, 3, 0, 0);
       clearMoveWatch(id);                   // 用户已叫停：不再校验/补发此前的定位
@@ -977,6 +1022,8 @@ window.APP = window.APP || {};
     disable: function (id) {
       var m = this.find(id);
       if (!m) return;
+      /* 只读栈：0x80 到不了控制器。既不打 TX，也不改本地“已失能”状态。 */
+      if (readOnlyBlocked("失能")) return;
       /* 取消正在跑的点动定时器，再发 0x80；否则定时器下一帧又发 kind=6 把电机推起来。
          jogStop 会在 1 s 内排 5 次 0x81 stop-hold；失能必须在它之后发 0x80，
          且要用 stopToken 取消这些 0x81，否则 0x80 后又被 0x81 重新施力。 */
@@ -1078,6 +1125,7 @@ window.APP = window.APP || {};
       bus.emit("motor-cfg-changed", m);
     },
     goDefault: function (id) {
+      if (readOnlyBlocked("回默认位置")) return;
       var list = id == null ? this.motors : [this.find(id)];
       var self = this;
       list.forEach(function (m) {
@@ -1240,6 +1288,7 @@ window.APP = window.APP || {};
     /* 按电机编号从后往前依次回默认位置（每台间隔 stepMs，前一台到不了位不影响后一台） */
     goDefaultAllSeq: function (stepMs, force) {
       if (this.estop) { log.error("已锁定：已拦截『回默认位置』"); return; }
+      if (readOnlyBlocked("回默认位置")) return;
       var self = this, gap = Math.max(0, Number(stepMs) || 200);
       var snap = (store.cfg.poses || {}).def;
       var list = this.motors.slice().sort(function (a, b) { return b.id - a.id; });
@@ -1255,6 +1304,7 @@ window.APP = window.APP || {};
     },
     goDefaultAll: function () {
       if (this.estop) { log.error("已锁定：已拦截『回默认位置』"); return; }
+      if (readOnlyBlocked("回默认位置")) return;
       var snap = (store.cfg.poses || {}).def;
       var self = this, n = 0;
       if (snap) {
@@ -1277,7 +1327,9 @@ window.APP = window.APP || {};
     scan: function () {
       var self = this;
       if (APP.real && APP.real.active && APP.real.link) {
-        log.info("开始扫描 1~32 号（只读探测）…");
+        /* 只读盘点：新栈的 /scan 是显式降级（不发探测帧，只报已注册/已有视图），
+           首行不能写“探测”，否则用户以为已经扫过一遍总线（P3-E M6）。 */
+        log.info("只读盘点 1~32 号：本栈不探测总线，只报已注册/已有视图，不会发现新电机…");
         return APP.real.scan(1, 32).then(function (j) {
           if (!j || !j.ok) {
             log.error("扫描失败：" + ((j && (j.error || j.msg)) || "控制器未确认"));
@@ -1285,8 +1337,9 @@ window.APP = window.APP || {};
           }
           var ids = (j.online_ids || []).map(Number);
           self.motors.forEach(function (m) { m.online = ids.indexOf(Number(m.id)) >= 0; });
-          log.ok("扫描完成：在线 " + ids.length + " 台 [" + ids.join(", ") + "]，注册表 " +
+          log.ok("盘点完成：在线 " + ids.length + " 台 [" + ids.join(", ") + "]，注册表 " +
             self.motors.length + " 台");
+          log.info("本栈不探测总线：以上是已有视图与注册表，未发现新电机（接线/新装电机要么走写路径，要么用旧栈探测）");
           if (j.diag) log.info(j.diag);
           bus.emit("motors-changed");
           return j;
@@ -1337,6 +1390,8 @@ window.APP = window.APP || {};
   }
 
   APP.real = {
+    /* 只读栈（mode=6 + lock_reason=3）：界面侧所有运动入口的统一判据。 */
+    readOnlyStack: function () { return isReadOnlyStack(); },
     get active() { return REAL.active; },
     get status() { return REAL.status; },
     get link() { return REAL.link; },
@@ -1439,7 +1494,9 @@ window.APP = window.APP || {};
                                      body: JSON.stringify(body) })
         .then(function (r) { return r.json(); }).then(function (j) {
           if (!j || !j.ok) log.warn("限幅同步到 Jetson 失败：" + ((j && j.error) || "未知原因"));
-          else log.info("限幅已同步到 Jetson controller：" + id);
+          /* 桥 send_limits 写入即返回，控制器回执不回传界面：只能报“已发送”，
+             不能报“已同步”（P3-E M5；要报同步得让桥像 send_calib 一样等 ACK）。 */
+          else log.info("限幅已发送给 Jetson controller：" + id + "（桥只确认已写入，控制器还没回执，界面不能保证已生效）");
         }).catch(function (e) { log.warn("限幅同步请求失败：" + e.message); });
     },
     resetSafety: function () {
@@ -1570,6 +1627,12 @@ window.APP = window.APP || {};
       var id = Number(mid);
       var s = (seq == null ? null : Number(seq));
       this._clearDisableWatch(id);
+      /* 只读栈：gateway 在 0x07 处整帧丢弃，控制器不会产生任何回执。
+         这里挂 2.5 s 看护只会把“根本没发”报成“失能没有成功”，把原因错归到电机（P3-E M2）。 */
+      if (isReadOnlyStack()) {
+        log.warn("只读栈：失能未下发到控制器，不启动 2.5 s 确认看护（不是电机/总线故障）");
+        return;
+      }
       /* 控制器结果可能比 /cmd 的 HTTP 响应先到（SSE 与 HTTP 两条路）；
          已经见过的序号不要再挂超时，否则会误报“没收到执行确认”。 */
       if (s != null && REAL.disableDone[s]) return;
@@ -1577,7 +1640,7 @@ window.APP = window.APP || {};
       rec.timer = setTimeout(function () {
         if (REAL.disableWatch[id] !== rec) return;
         delete REAL.disableWatch[id];
-        log.error("失能没有收到执行确认：#" + id + "；请立即锁定并检查链路");
+        log.error("失能命令已发出，但 2.5 s 内没有收到执行确认：#" + id + "；请立即锁定并检查电机与总线");
         bus.emit("disable-failed", { motor_id: id, reason: "没收到执行确认" });
       }, 2500);
       REAL.disableWatch[id] = rec;
@@ -1597,7 +1660,12 @@ window.APP = window.APP || {};
           log.error("真机指令被拒：" + ((j && j.error) || "未知原因"));
           if (cmd.kind === 4) bus.emit("disable-failed", { motor_id: cmd.motor_id, reason: (j && j.error) || "发送被拒" });
         } else if (cmd.kind === 4) {
-          self._armDisableWatch(cmd.motor_id, j.seq);
+          /* 只读栈只可能“桥收到了”，永远到不了控制器：不挂看护，也不弹红条。 */
+          if (isReadOnlyStack()) {
+            log.warn("只读栈：失能未下发到控制器（写路径未开启，不是故障）");
+          } else {
+            self._armDisableWatch(cmd.motor_id, j.seq);
+          }
         }
       }).catch(function (e) {
         log.warn("真机指令发送失败：" + e.message);
@@ -1808,6 +1876,8 @@ window.APP = window.APP || {};
   function jogTick() {
     if (mock.estop) { jogStop(JOG.id); return; }
     if (!JOG.id || !JOG.dir) return;
+    /* 只读栈兜底：点动帧一帧都发不出去，直接收掉定时器（jogStart 已先拦）。 */
+    if (isReadOnlyStack()) { jogStop(JOG.id); return; }
     var m = mock.find(JOG.id);
     if (!m) { jogStop(JOG.id); return; }
     if (m.disabled) { jogStop(JOG.id); return; }
@@ -1829,6 +1899,7 @@ window.APP = window.APP || {};
   function jogStart(id, dir, speedDps) {
     var m = mock.find(id); if (!m) return false;
     if (mock.estop) { log.error("已锁定：已拒绝点动（先解除锁定）"); return false; }
+    if (readOnlyBlocked("点动")) return false;
     preArm(m);
     clearMoveWatch(id);                       // 点动接管：位置校验让位，避免和点动抢
     if (!m.online) { log.error(m.name + " 离线，点动未发送"); return false; }
@@ -1861,16 +1932,22 @@ window.APP = window.APP || {};
     delete REAL.lastMotion[Number(sid)];   // 松手即停：不给自动救回留可重发的点动帧
     var token = ++JOG.stopToken;
     if (APP.real && APP.real.active) {
-      sendRealCmd(sid, 3, 0, 0);
-      // 速度模式松手停不能只发一次：旧界面同样在 1s 内重发 5 次 0x81，
-      // 防偶发丢一帧后电机一直转（2026-11-11 真机反馈“偶尔一直运动”）。
-      for (var i = 1; i <= 5; i++) setTimeout(function () {
-        if (JOG.stopToken === token) sendRealCmd(sid, 3, 0, 0);
-      }, i * 200);
+      if (isReadOnlyStack()) {
+        /* 只读栈：点动帧本来就没出去，这里也不能声称“已发 stop-hold（含重发）”。 */
+        log.warn("点动停止：" + (m ? m.name : ("#" + sid)) + " 只读栈不发停止保持（点动帧本来就没有下发）");
+      } else {
+        sendRealCmd(sid, 3, 0, 0);
+        // 速度模式松手停不能只发一次：旧界面同样在 1s 内重发 5 次 0x81，
+        // 防偶发丢一帧后电机一直转（2026-11-11 真机反馈“偶尔一直运动”）。
+        for (var i = 1; i <= 5; i++) setTimeout(function () {
+          if (JOG.stopToken === token) sendRealCmd(sid, 3, 0, 0);
+        }, i * 200);
+        log.warn("点动停止：" + (m ? m.name : ("#" + sid)) + " 已发 stop-hold（含重发）");
+      }
     } else {
       mock.stop(sid);
+      log.warn("点动停止：" + (m ? m.name : ("#" + sid)) + " 已发 stop-hold（含重发）");
     }
-    log.warn("点动停止：" + (m ? m.name : ("#" + sid)) + " 已发 stop-hold（含重发）");
     JOG.id = 0; JOG.dir = 0;
   }
 
@@ -1906,9 +1983,10 @@ window.APP = window.APP || {};
     },
     _stop: function (m) {
       m.targetOut = m.angle();
-      if (REAL.active) sendRealCmd(m.id, 3, 0, 0);
-      else { m.velDps = 0; m.raw = m.out2rot(m.angle()); }
-      log.tx("TX 限幅自动停止 " + m.name);
+      if (REAL.active && !isReadOnlyStack()) sendRealCmd(m.id, 3, 0, 0);
+      else if (!REAL.active) { m.velDps = 0; m.raw = m.out2rot(m.angle()); }
+      if (REAL.active && isReadOnlyStack()) log.warn("限幅自动停止：" + m.name + " 只读栈没有可停的运动，未发停止保持");
+      else log.tx("TX 限幅自动停止 " + m.name);
     },
     _blockMsg: function (m, msg) {
       log.error(msg);
@@ -2106,6 +2184,7 @@ window.APP = window.APP || {};
        恢复动作绕过 limitBlock（报警电机处于锁定态，拦截会阻止恢复）。 */
     recoverDefault: function () {
       if (mock.estop) { log.error("已锁定：已拦截限幅恢复回默认位置"); return; }
+      if (readOnlyBlocked("回默认位置")) return;
       var self = this;
       var withDef = [], noDef = [];
       mock.motors.forEach(function (m) {
