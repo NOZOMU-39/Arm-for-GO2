@@ -1,7 +1,7 @@
 # AGENTS.md — arm_communication（AI 使用说明书）
 
 > 最后更新：2026-11-18；体量：≤12 KB/180 行；人类说明见 README.md；细节见 日志/索引.md
-> 通信层；旧栈保留回退；新栈 P0 离线修复（133 tests）、P1 10min 通过、P2 首项未通过；自动 0x88 已禁用。
+> 通信层；旧栈保留回退；新栈 P0 离线修复（138 tests）、P1 10min 通过、P2 首项中止/离线未复现、待重试；自动 0x88 已禁用。
 
 ## 0. 定位与边界
 
@@ -9,7 +9,7 @@
 - 分层：`arm_communication` 只做通信优化（总线池、调度、AIMD、录制、状态缓存）；所有设备协议、能力档案、探针/组帧/解析在 `arm_protocol`（新增设备族加适配器，不改通信层）；`arm_controller` 只做算法 `step(快照,dt)→指令`；`can_bridge` 纯 CAN I/O。
 - 接缝：`adapter.py` 定义 `DeviceAdapter` Protocol（scan_ids/probe/default_capability/build_command/reply_ids/parse_reply）；`arm_protocol.motor.MotorDeviceAdapter` 是电机实现；通信层不得出现命令字。
 - 对外三个窄口：状态快照给算法、指令口收算法/遥控/界面、降频遥测给 tcp_gateway。界面、ToDesk、手柄、IMU、摄像头不进本包线程与锁。
-- 第 2 段写路径已接线但真机未过；自动 0x88 已删；V3 停止保持/停止独立通道/先停后 0x80/0x9A 联锁，133 tests；生产 allow_write=false；第 3 段算法默认空。
+- 第 2 段写路径已接线但真机未过；自动 0x88 已删；V3 停止保持/停止独立通道/先停后 0x80/0x9A 联锁，138 tests；生产 allow_write=false；第 3 段算法默认空。
 
 ## 1. 结论表
 
@@ -20,8 +20,8 @@
 | 有效 | 不许写死 ID、型号、速率、帧间隔；不许给 #3 开特例；配置不存电机↔总线绑定。 | 用户批准 | 2026-11-14/17 用户原话；router.py | 全部阶段 |
 | 有效 | 一次实验一个 session；原始帧落盘、解析值事后重算；总配额 5 GB，满 90% 覆盖最旧；.keep 永不自动删。 | 用户批准 | 2026-11-14 用户定；recorder.py | recorder 运行 |
 | 作废 | 2026-11-15 单总线：10 min 未过（#3 30 Hz、0x9C 丢 21.8%）；2h #3 丢 23.88%；双总线取代。 | 未批 | 旧文；日志 | 四台同总线 |
-| 作废 | 2026-11-17 “写路径已接线、台架过”作废：11-18 真机 0x80 后不执行、0x88 无效、静默丢帧；已离线修复待台架。 | 未批 | 事故/修复；53 tests | 台架通过前 |
-| 有效 | 0x88 仅 MC V2.4；X 系列无定义/无回显；已删自动 0x88，kind=7 仅 enable0x88=true 才发。0x70/0x9A 只做诊断、不再放行；kind=3 立即回“已入队”，停住由 StopHoldTracker 按角度/速度确认；V3 停止保持补 0xA4；停止帧走独立通道。 | 未批 | P0 A/B/C/D；133 tests | 真机台架前 |
+| 作废 | 2026-11-17 “写路径已接线、台架过”作废：11-18 真机 0x80 后不执行、0x88 无效、静默丢帧；已离线修复待台架。 | 未批 | 事故/修复；138 tests | 台架通过前 |
+| 有效 | 0x88 仅 MC V2.4；X 系列无定义/无回显；已删自动 0x88，kind=7 仅 enable0x88=true 才发。0x70/0x9A 只做诊断、不再放行；kind=3 立即回“已入队”，停住由 StopHoldTracker 按角度/速度确认；V3 停止保持补 0xA4；停止帧走独立通道；旧角度/无 recv_ts 不得当停住证据；`states` 自计数进 write_stats。 | 未批 | P0 A/B/C/D + P2 离线复核；138 tests | 真机台架前 |
 | 有效 | 2026-11-17 10 min 双总线通过：1/2/4→32、3→33；频率/丢帧/CPU 数字见日志。 | 未批 | 会话 `2026-11-17T21-08-40_accept_switch_10min` | 两块 PCAN |
 | 有效 | 残丢根因＝1 Hz 边界 5 连发（w0 在 plan 前；gap<0.5 ms 丢 36/49%）；设备底噪 0.025–0.07%。修复：w0 后置、last_tx 硬卡、过期槽丢弃、`_wait_until` 忙等、逐台 AIMD/EWMA、未回包计数、report 快照。 | 未批 | P1 复算；27 pytest | 双总线 |
 | 有效 | #1 显示 -125.1° 的根因：`MultiBusRunner._pump` 调 `parse_reply(..., None)` 漏传 registry cfg，V3 原始角未除 gear/dir，`v3_apply_92` 又乘回；已改为传 cfg。未改任何位置/角度数据。 | 未批 | 2026-11-17 复现/修复；multi.py | V3 电机 |

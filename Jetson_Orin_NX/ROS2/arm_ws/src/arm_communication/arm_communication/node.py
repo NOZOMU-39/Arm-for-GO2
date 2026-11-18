@@ -60,7 +60,7 @@ from .recovery import (
     STATE_OK, ModeProbe, StopHoldTracker,
 )
 from .runner import ReadOnlyRunner, _load_registry
-from .write_stats import TxStats, drive_err_block, error_flag
+from .write_stats import StatePubStats, TxStats, drive_err_block, error_flag
 
 ONLINE_WINDOW_S = 0.6          # 超过这么久没收到该台任何回复，判离线
 LOCK_REASON_OTHER = 3          # 只读/安全层闩锁，未接管写路径
@@ -147,6 +147,10 @@ class CommNode(Node):
         # 写路径回执（2026-11-18 复盘）：逐台逐命令 tx_ok/tx_fail + 失败原因。
         # 以前 _send 的返回值被所有调用点忽略，事故窗口无法证明帧是否上过总线。
         self.tx = TxStats()
+        # 状态发布存活计数（2026-11-18 P2 复盘）：/arm/motor_states 到底发没发，
+        # 由节点自己数，不靠一条 2 s 超时的 ros2 topic echo 来判（Humble 的 echo
+        # 启动时看不到 publisher 会退化成 BEST_EFFORT，与 RELIABLE 发布不兼容）。
+        self.state_stats = StatePubStats()
         self._fail_log_at: dict[tuple, float] = {}
         # 0x9A 的 err 位与 0x70 的运行模式：MotorState.error 与 /arm/write_stats 都要用。
         self._drive_err: dict[int, int] = {}
@@ -393,8 +397,13 @@ class CommNode(Node):
             return
         now = time.time()
         stamp = self.get_clock().now().to_msg()
+        published = 0
+        skipped = 0
         for mid, view in self.views.items():
             if view.last_angle is None:
+                # 还没有任何角度反馈（0x9C/0x92）就发不出一条有意义的 MotorState。
+                # 这不是"状态发布停了"：计数会进 /arm/write_stats 的 states 字段。
+                skipped += 1
                 continue
             st = MotorState()
             st.header = Header(stamp=stamp, frame_id="")
@@ -408,6 +417,11 @@ class CommNode(Node):
             # 驱动错误位来自 0x9A 的 err 字段（online 由 0x9A/0x9C/0x92 心跳决定）。
             st.error = error_flag(st.online, view.alarm, self._drive_err.get(mid, 0))
             self.pub_state.publish(st)
+            published += 1
+        if skipped:
+            self.state_stats.skipped(skipped)
+        if published:
+            self.state_stats.published(published)
 
     def _publish_status(self) -> None:
         if self.stop_event.is_set() or not rclpy.ok():
@@ -461,6 +475,9 @@ class CommNode(Node):
             "probe": self._probe.snapshot(time.monotonic()),
             # 停止保持验收（停止帧发了几次、角度/速度是否已停住、超时升级）
             "stop_hold": self._hold.snapshot(time.monotonic(), online=online_ids),
+            # 状态发布存活（2026-11-18 P2 复盘）：published 只增不减、last_age_ms 是
+            # 距上一次成功发布的毫秒数——"这条话题还活着吗"不再靠 CLI 猜。
+            "states": self.state_stats.snapshot(time.monotonic()),
             "motors": {},
         }
         for mid, view in self.views.items():

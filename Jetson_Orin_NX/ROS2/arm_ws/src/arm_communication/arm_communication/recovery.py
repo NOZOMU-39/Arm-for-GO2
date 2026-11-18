@@ -328,9 +328,14 @@ class StopHoldTracker(object):
     def observe(self, mid: int, now: float, angle, spd=None, recv_ts=None) -> str:
         """喂一次反馈（角度/速度）。返回当前状态；缺角度=没有证据，等超时。
 
-        recv_ts：这条角度反馈的采样时刻（node 传角度帧的到达时刻）。
+        recv_ts：这条角度反馈的采样时刻（node 传角度帧的到达时刻，与 now 同一时钟，
+                即 time.monotonic 秒）。
         同一时刻的回包重复喂**不算新证据**——否则"角度帧断了、值停在原处"会被
         误判成"角度没变 = 停住"，然后拿这条假证据去放行 0x80（自由落体）。
+
+        2026-11-18 P2 复盘补的一个洞：recv_ts=None 曾被视为"不去重"直接放行，
+        于是同一个旧角度值反复喂也能累出一个"停住"窗口——这与上面的安全承诺
+        相反。现在 recv_ts 缺失一律按"这一拍没有新的角度帧"处理，只等超时。
         """
         with self._lock:
             h = self._rec.get(int(mid))
@@ -338,10 +343,18 @@ class StopHoldTracker(object):
                 return HOLD_NONE
             if h.state != HOLD_PENDING:
                 return h.state
-            if recv_ts is not None:
-                if h.recv_ts == recv_ts:
-                    return h.state          # 没有新的角度帧，不作"停住"证据
-                h.recv_ts = recv_ts
+            if recv_ts is None:
+                # 没有采样时刻就无法证明这是 begin 之后的新帧：不作"停住"证据。
+                # node 总是传 0x9C/0x92 的到达时刻，缺失即"这一拍没有新角度帧"。
+                return h.state
+            if float(recv_ts) < h.begin_t:
+                # 这条角度帧采样于 begin 之前：它是"发停止帧之前的状态"，不能拿它
+                # 证明"发完之后没动"。正常 50 Hz 的 _tick_hold 会让它自然过期；
+                # 这是给"写路径被卡住 ≥settle_s 后才第一次 observe"的兜底。
+                return h.state
+            if h.recv_ts == recv_ts:
+                return h.state              # 没有新的角度帧，不作"停住"证据
+            h.recv_ts = recv_ts
             h.spd = float(spd) if _finite(spd) else None
             if not _finite(angle):
                 return h.state
