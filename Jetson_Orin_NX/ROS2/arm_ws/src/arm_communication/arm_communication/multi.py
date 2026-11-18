@@ -134,15 +134,21 @@ class MultiBusRunner:
     def submit_command(self, mid: int, frame: bytes,
                        priority: int = PRIORITY_ALGORITHM,
                        ttl_ms: float | None = None, source: str = "",
-                       kind: str = "", now_ns: int | None = None) -> SubmitResult:
+                       kind: str = "", now_ns: int | None = None,
+                       reading: bool = False) -> SubmitResult:
         """把一条已组好的 8 字节写帧交给指令队列，返回明确回执（ok + 原因）。
 
         只读模式、非法 ID、盲发现电机一律拒绝**并说明原因**（不再静默 False）。
         队列按优先级/时限/一台一条决定何时发；真正发送仍在总线线程里。
+
+        reading=True 表示"只读查询帧"（0x70 运行模式、0x9A 状态等）：
+        失能闸只为挡住会重新上力的写帧（0x81 等）。若查询帧也被失能闸拦下，
+        0x70 恢复门就永远读不到 runmode，恢复流程会把自己锁死。
         """
         if not self.allow_write or self.port is None:
             return self._reject("allow_write_off")
-        if int(mid) in self.disabled and bytes(frame[:1]) not in (b"\x80", b"\x88"):
+        if (not reading) and int(mid) in self.disabled \
+                and bytes(frame[:1]) not in (b"\x80", b"\x88"):
             return self._reject("motor_disabled")
         if int(mid) not in self.write_allowed:
             return self._reject("blind_discovered")

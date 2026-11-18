@@ -9,7 +9,7 @@
 - 分层：`arm_communication` 只做通信优化（总线池、调度、AIMD、录制、状态缓存）；所有设备协议、能力档案、探针/组帧/解析在 `arm_protocol`（新增设备族加适配器，不改通信层）；`arm_controller` 只做算法 `step(快照,dt)→指令`；`can_bridge` 纯 CAN I/O。
 - 接缝：`adapter.py` 定义 `DeviceAdapter` Protocol（scan_ids/probe/default_capability/build_command/reply_ids/parse_reply）；`arm_protocol.motor.MotorDeviceAdapter` 是电机实现；通信层不得出现命令字。
 - 对外三个窄口：状态快照给算法、指令口收算法/遥控/界面、降频遥测给 tcp_gateway。界面、ToDesk、手柄、IMU、摄像头不进本包线程与锁。
-- 第 2 段写路径已接线但真机未过（2026-11-18 事故）；自动 0x88 已删；生产 allow_write=false；第 3 段算法已接（默认空），只读只算不发。结论表外不算事实，过程进 日志/。
+- 第 2 段写路径已接线但真机未过（2026-11-18 事故）；自动 0x88 已删；生产 allow_write=false；第 3 段算法已接（默认空），只读只算不发。
 
 ## 1. 结论表
 
@@ -21,13 +21,13 @@
 | 有效 | 一次实验一个 session；原始帧落盘、解析值事后重算；总配额 5 GB，满 90% 覆盖最旧；.keep 永不自动删。 | 用户批准 | 2026-11-14 用户定；recorder.py | recorder 运行 |
 | 作废 | 2026-11-15 单总线：10 min 未过（#3 30 Hz、0x9C 丢 21.8%）；2h #3 丢 23.88%；双总线取代。 | 未批 | 旧文；日志 | 四台同总线 |
 | 作废 | 2026-11-17 “写路径已接线、台架过”作废：11-18 真机 0x80 后不执行、0x88 无效、静默丢帧；已离线修复待台架。 | 未批 | 事故/修复；53 tests | 台架通过前 |
-| 有效 | 0x88 仅 MC V2.4；X 系列无定义/无回显；新栈已删自动 0x88，kind=7 仅 enable0x88=true 才发。 | 未批 | task-5/4；53 tests | 能力档案/真机证据 |
-| 有效 | 2026-11-17 10 min 双总线：1/2/4→32、3→33；0x92/0x9C 145.5 Hz、每命令 0 丢、CPU 50.3%；判据见日志。 | 未批 | 会话 `2026-11-17T21-08-40_accept_switch_10min` | 两块 PCAN |
-| 有效 | 残丢根因＝1 Hz 边界 5 连发（w0 在 plan 前；gap<0.5 ms 丢 36/49%）；设备底噪 0.025–0.07%。修复：w0 后置、last_tx 硬卡、过期槽丢弃、`_wait_until` 忙等、逐台 AIMD/EWMA、未回包计数、report 快照。2.0 ms 不是 bug。 | 未批 | P1 复算；27 pytest | 双总线 |
-| 有效 | #1 显示 -125.1° 的根因：`MultiBusRunner._pump` 调 `parse_reply(..., None)` 漏传 registry cfg，V3 原始角未除 gear/dir，`v3_apply_92` 又乘回；已改为传 cfg，显示 2.775°。未改任何位置/角度数据。 | 未批 | 2026-11-17 复现/修复；multi.py | V3 电机 |
-| 有效 | 2026-11-17 1234 同总线：1/2 0 丢但 114/105 Hz；#3 0x9C 29.5%/0x92 20.3%；未通过；#3 独占 33 时 145.5/0，故留 33，无特判。 | 未批 | session `2026-11-17T21-..._accept_124_10min` | 该 #3 单元 |
-| 有效 | 电机跨已打开总线热插拔：总线集合不变时旧 rescan 看不到；已改为已落位电机 2 s 无回包即重探测（5 s 重平衡点），探测确认可达的电机先记基准时刻。27 pytest；用户物理拔插验证通过；软件 unbind 32 验证：1/2/4 离线、#3 继续、bind 后 4/4。 | 未批 | multi.py `_stale_motors`；test_multi_router | 每次改线 |
-| 有效 | 开机 CH340 EIO/挂起：root oneshot `imu-hub-reset.service`（Before=imu-daemon）复位父 HUB 1-3.2；daemon(nvidia) 无权 ioctl reset，只做超时 open+批量重试。19:35 手动复位后 1000.1/999.3 Hz。 | 未批 | journal；systemd/imu-hub-reset.service | 每次开机 |
+| 有效 | 0x88 仅 MC V2.4；X 系列无定义/无回显；已删自动 0x88，kind=7 仅 enable0x88=true 才发。0x70 恢复门（task-11）：kind=3 后 10 Hz 查 0x70，runmode=3 且 0x9A err=0 才放行 1/2/5/6，2 s 读不到判失败保持禁行，不发 0x88。 | 未批 | task-5/4/11；recovery.py；69 tests | 能力档案/真机证据 |
+| 有效 | 2026-11-17 10 min 双总线通过：1/2/4→32、3→33；频率/丢帧/CPU 数字见日志。 | 未批 | 会话 `2026-11-17T21-08-40_accept_switch_10min` | 两块 PCAN |
+| 有效 | 残丢根因＝1 Hz 边界 5 连发（w0 在 plan 前；gap<0.5 ms 丢 36/49%）；设备底噪 0.025–0.07%。修复：w0 后置、last_tx 硬卡、过期槽丢弃、`_wait_until` 忙等、逐台 AIMD/EWMA、未回包计数、report 快照。 | 未批 | P1 复算；27 pytest | 双总线 |
+| 有效 | #1 显示 -125.1° 的根因：`MultiBusRunner._pump` 调 `parse_reply(..., None)` 漏传 registry cfg，V3 原始角未除 gear/dir，`v3_apply_92` 又乘回；已改为传 cfg。未改任何位置/角度数据。 | 未批 | 2026-11-17 复现/修复；multi.py | V3 电机 |
+| 有效 | 2026-11-17 1234 同总线未通过：#3 0x9C/0x92 丢 20–29% 且拖低 1/2 频率；#3 独占 33 时 0 丢，故留 33，无特判。 | 未批 | session `2026-11-17T21-..._accept_124_10min` | 该 #3 单元 |
+| 有效 | 电机跨已打开总线热插拔：总线集合不变时旧 rescan 看不到；已改为已落位电机 2 s 无回包即重探测（5 s 重平衡点），探测确认可达的电机先记基准时刻。27 pytest；用户物理拔插与软件 unbind 32 验证通过。 | 未批 | multi.py `_stale_motors`；test_multi_router | 每次改线 |
+| 有效 | 开机 CH340 EIO/挂起：root oneshot `imu-hub-reset.service`（Before=imu-daemon）复位父 HUB 1-3.2；daemon(nvidia) 无权 ioctl reset，只做超时 open+批量重试。 | 未批 | journal；systemd/imu-hub-reset.service | 每次开机 |
 | 有效 | 2026-11-18 01:41 回滚旧栈：arm-motion active；新栈 disabled；部署 unit allow_write=false。 | 未批 | 2026-11-18；systemctl | 当前栈 |
 | 有效 | can_bridge 已库化；device.py 用 flock + 扫 /proc/*/fd 挡第二主；旧栈/新栈同抢一条总线会一起丢帧。 | 未批 | 2026-11-15 设备独占闸 | chardev |
 | 有效 | 录制格式 ARMREC01 + 版本；每条 22 B：u64 t_ns、u32 can_id、u8 dlc、u8 flags、8 B data；flags bit0=发送。 | 未批 | recorder.py | 格式版本不变 |
@@ -105,7 +105,7 @@ Jetson_Orin_NX/tools/diag/acceptance_10min.sh
 | 电机换到另一条已打开总线后界面 3/4 | 总线集合不变，rescan 看不到 | 已加 2 s 静默重探测；5–7 s 自恢复 |
 | 拔 USB-CAN 后 active 无数据 | 旧 node 异常后 spin | os._exit(1) |
 | 界面红条「整臂锁定」 | 只读 node 的 mode=6 | 预期；不要点「复位整臂锁定」 |
-| 0x80 回显但仍有保持力 / 失能后又被上力 | 回显只代表应答；0x81 未必回位置环；0x70 实测 #2 runmode=0 | 0x88 已删；恢复待台架：0x80→0x81→0x70=3→0xA4，读不到 3 停 |
+| 0x80 回显但仍有保持力 / 失能后又被上力 | 回显只代表应答；0x81 未必回位置环；0x70 实测 #2 runmode=0 | 0x88 已删；恢复门：0x80→0x81→0x70=3（且 0x9A err=0）→0xA4，读不到 3 判失败并保持禁行 |
 | Jetson registry 与仓库/源码不一致 | 节点读部署副本 `~/ROS2/arm_ws/config/registry.json`；源码/仓库只是种子 | #2 E4 已批 299.99→**310.28**（93.76°）；不动零点 |
 
 ## 6. 日志与细节
