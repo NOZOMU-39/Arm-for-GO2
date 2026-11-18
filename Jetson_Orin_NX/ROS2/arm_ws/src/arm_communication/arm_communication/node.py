@@ -62,7 +62,12 @@ from .recovery import (
 from .runner import ReadOnlyRunner, _load_registry
 from .write_stats import StatePubStats, TxStats, drive_err_block, error_flag
 
-ONLINE_WINDOW_S = 0.6          # 超过这么久没收到该台任何回复，判离线
+# 在线超时窗（秒）：与旧栈 controller_node.py:57 OFFLINE_AFTER=2.0 对齐（P3-C）。
+# 0.6 s 会把一次总线重探测分片（≈60 ms）之后的迟到回包判成离线；旧栈的全局
+# 全失联确认另由 supervisor.OFFLINE_CONFIRM_SEC=2.0 承担，两段相加 ≈4 s 与旧栈同口径。
+# **不放松安全判据**：停止确认只认新的角度帧（StopHoldTracker），runner 安全层的
+# stale/lock 阈值（safety.py）与本窗无关。
+ONLINE_WINDOW_S = 2.0
 LOCK_REASON_OTHER = 3          # 只读栈（写路径未开启），非故障
 # 写路径下安全层闩锁：与只读栈分开，界面必须给“复位整臂锁定”且不得跳过 restGate。
 # ArmStatus.lock_reason 是 uint8，沿用既有字段，不扩 .msg、不改网关帧格式。
@@ -376,8 +381,8 @@ class CommNode(Node):
             if abs(spd) < 1e-6:
                 return
             lo, hi = m.get("limMinDeg"), m.get("limMaxDeg")
-            # 2026-11-17 教训：旧 kind=6 用 1.0° 余量，会放行 94.71 这种“越 94 上限 0.7°”的点动；
-            # 算法侧点动不允许再吃余量，必须严格在限位内。
+            # 算法侧点动（不是界面 kind=6）：不吃限位余量，必须严格在限位内。
+            # 界面 kind=6 为与旧栈对齐保留 1.0° 提前拦截（见 _handle_joint_cmd 的 margin）。
             if spd > 0 and isinstance(hi, (int, float)) and math.isfinite(float(hi)) and cur_angle >= float(hi):
                 return
             if spd < 0 and isinstance(lo, (int, float)) and math.isfinite(float(lo)) and cur_angle <= float(lo):
@@ -404,28 +409,38 @@ class CommNode(Node):
         now = time.time()
         stamp = self.get_clock().now().to_msg()
         published = 0
-        skipped = 0
+        placeholders = 0
         for mid, view in self.views.items():
-            if view.last_angle is None:
-                # 还没有任何角度反馈（0x9C/0x92）就发不出一条有意义的 MotorState。
-                # 这不是"状态发布停了"：计数会进 /arm/write_stats 的 states 字段。
-                skipped += 1
-                continue
             st = MotorState()
             st.header = Header(stamp=stamp, frame_id="")
             st.motor_id = mid
             st.online = view.last_recv_ts is not None and (now - view.last_recv_ts) < ONLINE_WINDOW_S
-            st.deg = float(view.last_angle)
-            st.vel_dps = float(view.last_spd) if view.last_spd is not None else 0.0
-            st.current_a = float(view.last_iq) if view.last_iq is not None else 0.0
+            # 从未收到过角度帧（0x9C/0x92）的台也要每拍发一条 **NaN 占位**：
+            # 旧栈 controller_node.py:670-694 对注册表里每台都发，deg/vel/current 用 NaN
+            # 表示"未知"。新栈原来直接 continue，界面按 motor_id 渲染整臂时这台会凭空
+            # 消失，分不清"从未有反馈"与"状态发布停了"。NaN 是契约里的"未知"，
+            # 不是 0（0 会被当成真实角度画曲线/判限位）。
+            if view.last_angle is None:
+                unknown = float("nan")
+                st.deg = unknown
+                st.vel_dps = unknown
+                st.current_a = unknown
+                placeholders += 1
+            else:
+                st.deg = float(view.last_angle)
+                st.vel_dps = float(view.last_spd) if view.last_spd is not None else 0.0
+                st.current_a = float(view.last_iq) if view.last_iq is not None else 0.0
             st.angle_src = view.angle_src
             # 真 error（0 正常 / 1 通信超时 / 2 越限或驱动错误位），不再硬编码 0。
-            # 驱动错误位来自 0x9A 的 err 字段（online 由 0x9A/0x9C/0x92 心跳决定）。
+            # 驱动错误位来自 0x9A 的 err 字段（online 由 0x9A/0x9C/0x92 心跳决定）：
+            # 从没回过的台 → online=False → error=1；只回 0x9A 心跳的台 → error=0 但 deg=NaN。
             st.error = error_flag(st.online, view.alarm, self._drive_err.get(mid, 0))
             self.pub_state.publish(st)
             published += 1
-        if skipped:
-            self.state_stats.skipped(skipped)
+        if placeholders:
+            # 键名仍是 write_stats 的 skipped_no_angle（那一层不在本次改动范围），
+            # 语义已变为"这一拍有几条 NaN 占位 = 该台从未有过角度帧"，不再是"跳过没发"。
+            self.state_stats.skipped(placeholders)
         if published:
             self.state_stats.published(published)
 
@@ -957,7 +972,7 @@ class CommNode(Node):
         #      更急者留"直接顶掉，submit 返回 False，结果既没使能也没运动；
         #   3) 真正的失能态恢复路径是 kind=3 停止保持（0x81 恢复上力），旧客户端
         #      本来就先发 kind=3 再运动，不需要偷偷加帧。
-        # 需要某设备族使能时，由该台能力档案声明 enable0x88（见 kind==7），绝不自动发。
+        # 需要某设备族使能时，由该台注册表档案声明 enable0x88=true（见 kind==7），绝不自动发。
         if not command_allowed(kind, self._armed.get(mid)):
             # 失能后只放行 kind=3(停止保持, 会恢复上力)/4(幂等失能)/7(显式使能)。
             why = "已失能，需先停止保持或使能"
@@ -1009,12 +1024,14 @@ class CommNode(Node):
             # 使能帧由控制器 plan_command(kind=7) 给出（本层不写死命令字）。
             # 但 0x88 只在 MC 系列 V2.4 手册有定义，X 系列手册全文 0 命中、实测无
             # 回显；没有能力档案证据就不能发，否则等于发一条对端不认识的帧再报
-            # "使能成功"。某设备族确实需要时，由该台档案声明 enable0x88=true。
+            # "使能成功"。某设备族确实需要时，在 registry.json 该台写 enable0x88=true
+            # （registry.normalize 保留该键，默认 false）；X 系列默认仍是明确拒绝。
             if not bool(m.get("enable0x88")):
-                self._last_alarm = f"#{m['name']} kind=7 被拒: 能力档案未声明使能帧"
+                self._last_alarm = f"#{m['name']} kind=7 被拒: 注册表未声明 enable0x88"
                 self.get_logger().warn(self._last_alarm)
                 self._cmd_result(seq, mid, kind, False,
-                                 "本机型未声明 0x88 使能(手册无定义)；请用 kind=3 停止保持恢复上力")
+                                 "本机型未声明 0x88 使能(手册无定义)；请用 kind=3 停止保持恢复上力"
+                                 "（确需时在 registry.json 该台写 enable0x88=true）")
                 return
             _ok, _why, enable_frame = plan_command(m, None, 7, 0.0, 0.0)
             sent = self._send(mid, enable_frame, priority=PRIORITY_SAFETY,
@@ -1052,12 +1069,13 @@ class CommNode(Node):
             if abs(spd) < 1e-6:
                 self._cmd_result(seq, mid, kind, False, "速度 0，应使用 STOP_HOLD(kind=3)")
                 return
-            # 越限锁定态把同向拦截余量从 1° 放大到 2°(与 monitor_limit 的回差一致),
+            # 越限锁定态把同向拦截余量从 1.0° 放大到 2.0°(与 monitor_limit 的回差一致),
             # 让控制器在报警未解除前更硬地拦住继续往限位里推；反向退出仍放行。
+            # 正常态余量 1.0° 与旧栈 controller_node.py:598 对齐（P3-C）：距限位 1° 内
+            # 就拒发同向点动，而不是贴住限位才拒。余量方向是"提前拦"，值越大越保守，
+            # 所以 0 → 1.0 只会更早拦截，不会放宽（反向退出不受影响）。
             lo, hi = m.get("limMinDeg"), m.get("limMaxDeg")
-            # 2026-11-17 教训：旧 1.0° 余量会放行 94.71 这种“越 94 上限 0.7°”的点动；
-            # 正常态不再吃余量，只有越限锁定态保留 2° 更早拦截。
-            margin = 2.0 if (v is not None and v.alarm.get("ang")) else 0.0
+            margin = 2.0 if (v is not None and v.alarm.get("ang")) else 1.0
             if spd > 0 and isinstance(hi, (int, float)) and math.isfinite(float(hi)) and float(cur_angle) >= float(hi) - margin:
                 self._cmd_result(seq, mid, kind, False, f"已到上限 {hi}°，正向点动拦截")
                 return
@@ -1336,6 +1354,10 @@ class CommNode(Node):
                 for k in ("E0Date", "restDegDate", "note"):
                     if not entry.get(k) and old.get(k):
                         entry[k] = old[k]
+                # enable0x88 不在 RegistryEntry.msg 契约里（本包不改 .msg）：界面整页保存
+                # 带不出这个键，必须从旧档案沿用；否则一次改名就会把使能声明抹成 false，
+                # kind=7 重新变成恒拒。
+                entry["enable0x88"] = bool(old.get("enable0x88"))
             m = self.store.upsert(entry)
             self._ensure_view(m["id"])
             self._persist()
@@ -1379,26 +1401,49 @@ class CommNode(Node):
         return response
 
     def _on_scan(self, request, response):
+        """扫描服务：**显式降级** —— 只报本节点已有的视图，不发任何探测帧。
+
+        为什么不接真探测（2026-11-18 P3-C 决策）：
+          旧栈在服务回调里逐 ID 发 0x9A 再睡 70 ms（controller_node.py:827-846），
+          那是"单线程轮询 + 服务里随便 sleep"的模型；新栈的读取全部在总线线程，
+          runner 的重探测（multi._service_probe）只在窗口末尾分片执行，没有可从 ROS
+          回调线程安全调用的同步探针，而且 BusPool.collect() 没有锁——两个线程同时
+          抽包会把对方的真实回包抽走（丢帧、误判离线）。multi.py 不在 P3-C 的改动
+          范围，所以本次只做降级：**明确回答"没探测"**，绝不拿旧视图冒充"扫过了"。
+          界面要发现新电机，应把它写进注册表（GetRegistry/SetRegistry），由 runner
+          启动盲扫与 5 s 重探测接管。
+
+        另外不能用适配器 probe 的 reach 判在线：PCAN 会把本机发出的查询帧回显成 RX，
+        查询本身也满足「0x92 + 长度」，会把 1~32 全判成在线（2026-11-18 实测）。
+        只认总线线程真正解析过的遥测时间戳；未登记 ID 没有 view，就是无视图。
+        """
         start = max(1, int(request.start_id))
         end = min(32, int(request.end_id))
         ids = list(range(start, end + 1))
-        # 不能用适配器 probe 的 reach 判在线：PCAN 会把本机发出的查询帧回显成 RX，
-        # 查询本身也满足「0x92 + 长度」，会把 1~32 全判成在线（2026-11-18 实测）。
-        # 只认总线线程真正解析过的遥测时间戳；未登记 ID 没有 view，就是无应答。
         now = time.time()
         online = [mid for mid in ids
                   if (self.views.get(mid) is not None
                       and self.views[mid].last_recv_ts is not None
                       and now - self.views[mid].last_recv_ts < ONLINE_WINDOW_S)]
+        registered = [mid for mid in ids if mid in self._motor_cfg]
+        stats = getattr(self.runner, "probe_stats", None)
+        probe = stats() if callable(stats) else {}
+        cycles = int(probe.get("cycles", 0) or 0)
         response.ok = True
         response.online_ids = online
         # 日志只给结论：在线列出来，其余用计数概括。1~32 逐条写“无应答”是噪音，
         # 用户 2026-11-18 明确点过；详细名单本来也没人看。
+        reg_txt = (" ".join(f"#{i}" for i in registered) if registered else "无")
+        diag = (f"未探测(显式降级)：本次没有向总线发 0x9A/0x92 探测帧，"
+                f"只报已注册/已有视图，因此本调用不会发现新电机；"
+                f"注册 {len(registered)} 台[{reg_txt}]，"
+                f"其中在线 {len(online)} 台")
         if online:
-            response.diag = (f"在线 {len(online)} 台: " + " ".join(f"#{i}" for i in online)
-                             + f"；其余 {len(ids) - len(online)} 个无应答")
-        else:
-            response.diag = f"全部 {len(ids)} 个无应答"
+            diag += "[" + " ".join(f"#{i}" for i in online) + "]"
+        diag += (f"；其余 {len(ids) - len(online)} 个 ID 未注册或无视图")
+        if probe:
+            diag += f"；后台重探测已执行 {cycles} 轮"
+        response.diag = diag
         return response
 
     def _on_set_calib(self, request, response):
