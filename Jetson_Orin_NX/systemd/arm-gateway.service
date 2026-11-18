@@ -1,8 +1,11 @@
 [Unit]
 Description=Arm for GO2 TCP gateway (只读：界面可看，不可写)
 Documentation=file:/home/nvidia/ROS2/arm_ws/src/tcp_gateway/README.md
-After=network.target arm-communication.service
-# 通信节点与网关解耦：网关只做 TCP/ROS 桥；第 2 段写控制上线时只换这里的开关。
+# 单主互斥（P3-D）：网关属于新栈，与旧栈 arm-motion 互斥，避免旧栈网关/手动网关同抢 8888。
+Conflicts=arm-motion.service
+# 网关在通信节点之后启动。两个 unit 一起起：systemctl start arm-communication arm-gateway。
+# 故意不写 Wants=：单起网关不会顺手把节点拉起来，避免误 start 把新栈带起来。
+After=network.target arm-communication.service arm-motion.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -15,6 +18,9 @@ Restart=on-failure
 RestartSec=2
 KillSignal=SIGINT
 TimeoutStopSec=10
-
+# 部署安全默认（成对）：allow_can_send:=false（界面不得直写 CAN）+ allow_joint_cmd:=false
+# （界面不进入关节写路径），与 arm-communication 的 allow_write:=false 配对；
+# 改一侧必须同时评估另一侧，否则“只读节点 + 可写网关”会互相拆台。
+# 不 enable：与节点一样由人工 systemctl start。
 [Install]
 WantedBy=multi-user.target

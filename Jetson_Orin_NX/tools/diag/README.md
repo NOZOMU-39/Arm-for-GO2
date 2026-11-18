@@ -223,3 +223,20 @@ bash acceptance_10min.sh 10
 2026-11-15 15:18–15:28 实跑：919.4 帧/s、录制零丢、#1/#4 零丢、#2 0.1–0.2%、#3 仅 30 Hz 且 `0x9C` 丢 21.8%
 → **第 1 段未通过**，卡点仍是 #3（等第二块 USB-CAN）。
 
+## 单主预检：single_master_preflight.sh（P3-D）
+
+新栈两个 unit 带 `Conflicts=arm-motion.service`，但那只对 systemd 管的旧栈有效；
+手动起的 arm_bringup、临时探针、残留 node 它都看不见。起 systemd 新栈之前先跑：
+
+```bash
+sudo -v
+bash single_master_preflight.sh
+```
+
+它只读检查：两个 unit 的互斥与只读参数（allow_write/blackbox/device、
+allow_can_send/allow_joint_cmd）、三服务状态、残留进程、两路 /dev/pcanusb* 的 fuser、
+8888 监听、/proc/pcan 基线；任一失败退出码 1，不改系统。起栈前落基线、跑完对比用
+`--baseline-out` / `--compare`。用法、检查项与双主演练见
+[single_master_preflight.md](single_master_preflight.md)。
+台架起停的前后检查仍走 stack_preflight.sh。
+
