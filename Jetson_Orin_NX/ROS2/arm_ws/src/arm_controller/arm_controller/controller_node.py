@@ -34,7 +34,7 @@ from arm_protocol import parse as arm_parse
 from arm_protocol.bytes_ops import pad8
 
 from .calib import apply_calibration
-from .commands import plan_command
+from .commands import plan_command, plan_hold_frame
 from .enable_guard import DisableTracker, command_allowed
 from .move_confirm import MoveConfirm
 from .stop_guard import StopRepeater
@@ -293,32 +293,56 @@ class ArmControllerNode(Node):
             except Exception as exc:  # noqa: BLE001
                 self.get_logger().error(f"JOG 看门狗 #{mid} 停车失败: {exc}")
 
+    def _hold_frame_for(self, mid: int) -> bytes | None:
+        """V3 停止保持要补的 0xA4 保持帧；非 V3/角度未知/相位未开张 → None(只发 0x81)。
+
+        2026-11-18 真机 #1: 0x81 只"停"不保持，手能推动；补 0xA4 到当前显示角才顶得住。
+        目标角只用控制器已有反馈(views[mid].last_angle)，取不到就退回纯 0x81。
+        """
+        m = self._motor(mid)
+        if m is None or m.get("proto") != "V3":
+            return None
+        v = self.views.get(int(mid))
+        cur = v.last_angle if v is not None else None
+        ready = self.tracks.of(int(mid)).lastEnc is not None
+        hold, why = plan_hold_frame(m, cur, ready)
+        if hold is None:
+            self.get_logger().error(f"V3 保持帧未生成 #{m['name']}: {why}")
+        return hold
+
     def _send_stop_and_repeat(self, mid: int):
-        """立即发一帧 0x81，并登记 controller 侧重发。"""
+        """立即发一帧 0x81，并登记 controller 侧重发(V3 重发改发位置保持帧)。"""
+        hold = self._hold_frame_for(mid)
         with self._stop_lock:
             self._send(mid, pad8(bytes([0x81])))
-            self._stops.start(mid, time.monotonic())
+            self._stops.start(mid, time.monotonic(), hold_frame=hold)
 
-    def _begin_stop_repeat(self, mid: int):
-        """stop 帧已经发出，只登记后续重发。"""
+    def _begin_stop_repeat(self, mid: int, hold_frame: bytes | None = None):
+        """stop 帧已经发出，只登记后续重发(V3 传保持帧 → 重发保持帧, 不再发 0x81)。"""
         with self._stop_lock:
-            self._stops.start(mid, time.monotonic())
+            self._stops.start(mid, time.monotonic(), hold_frame=hold_frame)
 
     def _cancel_stop_repeat(self, mid: int):
         with self._stop_lock:
             self._stops.cancel(mid)
 
     def _tick_stops(self):
-        """补发 0x81: 单帧可能被电机忽略，客户端重发不可依赖。"""
+        """补发停止帧: 单帧可能被电机忽略，客户端重发不可依赖。
+
+        V3 登记了位置保持帧时重发的是同一条 0xA4 保持帧而不是 0x81——再发 0x81 会把
+        位置环打掉，锁定后又变成"停在哪算哪"，顶不住手扳。
+        """
         with self._stop_lock:
             due = self._stops.tick(time.monotonic())
-        for mid in due:
+            plans = [(mid, self._stops.hold_of(mid)) for mid in due]
+        for mid, hold in plans:
             try:
-                self._send(mid, pad8(bytes([0x81])))
+                self._send(mid, hold if hold is not None else pad8(bytes([0x81])))
             except Exception as exc:  # noqa: BLE001
                 self.get_logger().error(f"STOP 重发 #{mid} 失败: {exc}")
             else:
-                self.get_logger().warn(f"STOP 重发 #{mid}: 0x81")
+                self.get_logger().warn(
+                    f"STOP 重发 #{mid}: " + ("0xA4 位置保持帧" if hold is not None else "0x81"))
 
     def _tick_moves(self):
         """位置帧确认: 电机偶发收下 0xA4 却不执行（2026-11-12 真机 #3）。
@@ -606,6 +630,7 @@ class ArmControllerNode(Node):
             self.get_logger().warn(self._last_alarm)
             self._cmd_result(seq, mid, kind, False, why)
             return
+        hold_frame = None
         if kind == 3:
             # 停止保持即恢复上力: 取消未完成的失能回显重发, 并清掉失能闩锁;
             # 界面不再提供「使能」按钮, 下一次运动由客户端先发 kind=3 或直接按停止保持。
@@ -614,6 +639,11 @@ class ArmControllerNode(Node):
             if old is not None:
                 self._cmd_result(old, mid, 4, False, "停止保持取消了未完成的失能")
             self._armed[mid] = True
+            # V3 的 0x81 只停不保持(2026-11-18 真机 #1): 首帧 0x81 之后补一帧 0xA4
+            # 到当前显示角顶住。角度未知时 hold_frame=None, 退回纯 0x81 并记错误。
+            hold_frame, hold_why = plan_hold_frame(m, cur_angle, v3_ready)
+            if hold_frame is None and m["proto"] == "V3":
+                self.get_logger().error(f"V3 保持帧未生成 #{m['name']}: {hold_why}")
         self._send(mid, frame)
         self._move_wake.pop(mid, None)   # 新命令撤销旧的唤醒补发
         if kind in (1, 5):
@@ -629,7 +659,8 @@ class ArmControllerNode(Node):
             self._moves.cancel(mid)   # 相对移动/停止/失能/点动/使能都撤掉旧计划
         if kind == 3:
             # 停止保持: 首帧已发, controller 自己再补 10 帧(50ms, 约0.5s); 不依赖客户端重发。
-            self._begin_stop_repeat(mid)
+            # V3 有保持帧时: 80ms 后补第一帧 0xA4, 之后重发同一条保持帧(不再发 0x81)。
+            self._begin_stop_repeat(mid, hold_frame)
         if kind in (1, 2, 5):
             self._last_motion[mid] = time.monotonic()
         self.get_logger().info(f"JointCmd #{m['name']} kind={kind}: {why}")

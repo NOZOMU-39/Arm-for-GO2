@@ -8,8 +8,12 @@
   - V3 发送前必须相位已开张(lastEnc 就绪)——否则拒绝(发不出正确固件角目标);
   - 发送前 limitBlock(显示语义校验: 目标 deg 与 eff_spd);
   - STOP_HOLD(0x81)/DISABLE(0x80) 为安全指令, 豁免 limitBlock(JS 同: 越限锁定态也能停/失能)。
+  - V3 的 0x81 只是"停", 不保持位置(2026-11-18 真机 #1: 锁定后手能推动); V3 停止保持
+    需要控制器再补一帧 0xA4 到当前显示角顶住(plan_hold_frame); V4/V43 的 0x81 本身即保持。
 """
 from __future__ import annotations
+
+import math
 
 from arm_protocol import build as ab
 from arm_protocol.angles import e4_of, out2rot, spd2rot
@@ -17,6 +21,8 @@ from .limit import limit_block
 
 DEFAULT_SPD = 60.0      # 默认运动速度 °/s(JS sendToAngle/moveToAngle 同款)
 HOME_SPD = 60.0         # 回默认位置速度(JS btnMoveDefault 走 moveToAngle 默认 60)
+# STOP_HOLD 的 V3 位置保持帧速度: 取用户真机确认"能顶住手扳"的 kind=1 默认 60 °/s 同值
+HOLD_SPD = DEFAULT_SPD
 
 
 def _eff_spd(spd_dps: float, m: dict) -> float:
@@ -75,3 +81,29 @@ def plan_command(m: dict, alarm: dict | None, kind: int, deg: float, spd_dps: fl
     proto_deg = round(out2rot(deg - e4_of(m), m) * 100) / 100
     return True, f"V4 绝对定位 {deg}°(协议角 {proto_deg}°)", \
         ab.v44_pos(0xA4, spd2rot(spd, m), proto_deg)
+
+
+def plan_hold_frame(m: dict, cur_angle=None, v3_ready: bool = False
+                    ) -> tuple[bytes | None, str]:
+    """STOP_HOLD(0x81) 之后要补的位置保持帧(只有 V3 需要; V4/V43 返回 None)。
+
+    2026-11-18 真机: #1(X8-Pro V3) 顶栏锁定时 0x81 只"停"不保持, 手能推动; 解除锁定后
+    用 kind=1 绝对定位到当前角(0xA4) 能顶住手扳。因此 V3 的停止保持 = 0x81 停止 +
+    80ms 后补一帧 0xA4 到"当前显示角"; 目标角只取控制器已有反馈, 装配算法与 kind=1 相同
+    (E0 + out2rot), 不新造协议字节。
+
+    当前角未知/非有限/V3 相位未开张 → (None, 原因): 调用方仍发 0x81 停止, 不得发猜测目标。
+    保持帧与 0x81 同为安全指令, 豁免 limitBlock(停在越限位置也要顶住)。
+    """
+    if m.get("proto") != "V3":
+        return None, "V4/V43 的 0x81 本身即位置保持, 不补保持帧"
+    if not isinstance(cur_angle, (int, float)) or not math.isfinite(float(cur_angle)):
+        return None, "V3 当前角未知(无 0x92/0x9C 反馈), 只发 0x81"
+    if not v3_ready:
+        return None, "V3 相位尚未开张(无 9C/0x92 反馈), 只发 0x81"
+    e0 = m.get("E0")
+    proto_deg = round(((e0 if isinstance(e0, (int, float)) else 0.0)
+                       + out2rot(float(cur_angle), m)) * 100) / 100
+    spd = _eff_spd(HOLD_SPD, m)
+    return ab.v3_pos(0xA4, spd2rot(spd, m), proto_deg), \
+        f"V3 位置保持 {float(cur_angle)}°(固件角 {proto_deg}°)"
