@@ -20,6 +20,16 @@
 
     /* 低频心跳，证明总线在跑（不刷屏） */
     setInterval(function () {
+      if (APP.real && APP.real.active) {
+        /* 真机模式：不再拿模拟总线的心跳冒充“在线 4/4”（2026-11-19 只读回归发现）。 */
+        if (!APP.real.link) {
+          log.warn("真机遥测未连接：界面上的在线状态/曲线不是实时值；等待浏览器自动重连，或重开界面。");
+        } else {
+          var age = APP.real.lastTelemetryMs ? ((Date.now() - APP.real.lastTelemetryMs) / 1000).toFixed(1) : "—";
+          log.tx("真机遥测心跳：已连接，数据年龄 " + age + " s");
+        }
+        return;
+      }
       var on = APP.mock.motors.filter(function (m) { return m.online; }).length;
       log.tx("心跳：在线 " + on + "/" + APP.mock.motors.length + " 台，总线 " + APP.mock.framesPerSec + " 帧/秒，界面 " + APP.store.cfg.rates.uiPushMs + " ms");
     }, 15000);
