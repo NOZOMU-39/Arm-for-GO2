@@ -1965,11 +1965,16 @@
     }
     var ids = (st.online_ids || []).map(function (x) { return "#" + x; }).join(" ");
     /* 只读栈（mode=6 + lock_reason=3）：这是当前配置，不是故障，写路径没开，
-       「复位整臂锁定」永远不可能成功——别再给用户一个必然失败的按钮。 */
-    var readOnly = Number(st.lock_reason) === 3;
+       「复位整臂锁定」永远不可能成功——别再给用户一个必然失败的按钮。
+       安全闩锁（mode=6 + lock_reason=4）是写路径下的真故障，必须保留复位按钮：
+       旧版只认 lock_reason=3，会把真闩锁也当成只读栈，按钮被藏、掉电门也不同步。 */
+    var readOnly = Number(st.mode) === 6 && Number(st.lock_reason) === 3;
+    var safetyLatch = Number(st.mode) === 6 && Number(st.lock_reason) === 4;
     var why = Number(st.lock_reason) === 1
       ? "全部电机曾同时掉线超过 2 秒（换电池、断电或总线断开都会触发）"
-      : "安全保护已触发";
+      : (safetyLatch
+        ? "安全层已闩锁（通信静默或连续无回复），写路径已开启，可人工复位"
+        : "安全保护已触发");
     var text = readOnly
       ? "ℹ 只读栈：运动已禁用（写路径未开启，不是故障，无需复位）。"
         + (ids ? "当前在线 " + ids : "当前没有电机在线，请先确认供电与接线")
@@ -1982,7 +1987,10 @@
     UI._lockState = st;
   };
   UI.resetArmLock = function () {
-    if (UI._lockState && Number(UI._lockState.lock_reason) === 3) {
+    /* 只有只读栈（mode=6 + lock_reason=3）才提前返回；安全闩锁（reason=4）
+       必须继续走复位流程，否则界面给了按钮却没人去清闩锁。 */
+    if (UI._lockState && Number(UI._lockState.mode) === 6
+        && Number(UI._lockState.lock_reason) === 3) {
       log.info("只读栈：运动已禁用（写路径未开启），无需复位整臂锁定");
       return;
     }

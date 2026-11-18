@@ -14,6 +14,13 @@
   等停止帧真的发出去之后再发（失能顺序：先停止，后 0x80）。
   停止帧没有 TTL 就**没有"过期丢弃"这条退路**：发没发、什么时候发，必须由调用方
   用 `stats()["stop_pending"]` 与发送回执盯住，不能当成已生效。
+- **用户停止让路（2026-11-18 P3-B）**：界面每条运动前先发 kind=3（preArm），
+  停止帧进独立通道后，紧随的用户运动帧会被下面"停止帧还压着"直接判
+  `outranked_by_priority_0` 丢掉（`test/test_prearm_order.py` 用真 CommNode
+  复现：同一事件循环/相邻 tick 必现）。现在只给**同一台、同为用户来源**的停止与
+  运动开一条窄缝：停止帧仍按原顺序先发（重新上力的 0x81 不丢），用户运动只是排到
+  它后面，TTL 与"停止帧一出现同台其它帧本拍让路"的语义都不变。安全层/看门狗/
+  失能/越限产生的停止没有 `USER_SOURCE` 标记，用户运动照旧一律被拒。
 - **执行侧闩锁**：安全层闩锁期间 `submit()` 一律拒绝并计数；安全层自己产出的
   0x81 不经本队列（`SafetySupervisor.stop_frames()` 直接发），这里的停止通道
   供节点按"停止保持"语义（0x81 + V3 的 0xA4 保持帧）使用。
@@ -42,6 +49,12 @@ PRIORITY_REMOTE = 20
 #: 用标签而不是命令字来标识通道：本模块不认识 0x81/0xA4，命令字由调用方组。
 STOP_KIND = "stop"
 
+#: "用户来源"的 source 标签（node.py 的 /arm/joint_cmd 通道逐帧带这个标签）。
+#: 命令口本身不认识界面：它只按调用方给的 source 判断"这条停止/运动是不是用户发的"。
+#: 只有同一台的**用户停止**与紧随的**用户运动**才允许让路；安全层、看门狗、
+#: 失能序列、越限补停都不带这个标签，照旧拒绝一切插队。
+USER_SOURCE = "joint"
+
 
 @dataclass(frozen=True)
 class SubmitResult:
@@ -57,7 +70,8 @@ class SubmitResult:
 
 
 class _Item:
-    __slots__ = ("priority", "seq", "motor_id", "frame", "expires_ns", "source", "kind")
+    __slots__ = ("priority", "seq", "motor_id", "frame", "expires_ns", "source", "kind",
+                 "user_origin")
 
     def __init__(self, priority: int, seq: int, motor_id: int, frame: bytes,
                  expires_ns: int, source: str, kind: str):
@@ -68,6 +82,9 @@ class _Item:
         self.expires_ns = expires_ns
         self.source = source
         self.kind = kind
+        # 只有"用户从 /arm/joint_cmd 发来的"停止/运动才置真（node.py 用 source 标）。
+        # 安全层、看门狗、失能序列、越限补停一律为假——它们不得被用户运动让路。
+        self.user_origin = source == USER_SOURCE
 
     def order_key(self):
         return (self.priority, self.seq)
@@ -100,6 +117,8 @@ class CommandPort:
         # 同优先级的 0x80 又会把它顶掉；事故里的"停止没送到"就是这样发生的。
         self._stops: dict[int, _Item] = {}
         self._stop_handed = 0      # 交给发送侧的次数（≠ 上线，见 note_sent 调用方）
+        # 用户运动排到"用户停止帧"后面的次数（P3-B）。这不是丢弃，只是同一拍让停止先走。
+        self._queued_behind_stop = 0
 
     # ---- 状态 -------------------------------------------------------
     @property
@@ -118,6 +137,7 @@ class CommandPort:
                 "queued": len(self._heap) + len(self._stops),
                 "stop_pending": len(self._stops),
                 "stop_handed": self._stop_handed,
+                "queued_behind_stop": self._queued_behind_stop,
                 "sent": self._sent,
                 "expired": self._expired,
                 "replaced": self._replaced,
@@ -174,12 +194,17 @@ class CommandPort:
             if item.kind == STOP_KIND:
                 return self._submit_stop(item, now_ns)
             if item.motor_id in self._stops and item.priority > PRIORITY_SAFETY:
-                # 停止帧还压着没发：更低优先级的指令（位置/点动/算法）直接作废，
-                # 不许插队，也不许把停止帧挤掉。
-                self._replaced += 1
-                self._outranked += 1
-                self._note_drop("outranked_by_stop", item, now_ns)
-                return SubmitResult(False, "outranked_by_priority_0")
+                pending = self._stops[item.motor_id]
+                # 界面 preArm：同一台的"用户停止"还没发出去，紧随的"用户新运动"不拒、
+                # 不插队——入普通队列，due() 保证停止帧先发、这一拍同台其它帧让路。
+                # 停止帧本身不丢（重新上力的 0x81 必须发出），运动帧仍受自己的 TTL。
+                # 安全层/看门狗/失能/越限的停止没有 user_origin，照旧直接作废。
+                if not (item.user_origin and pending.user_origin):
+                    self._replaced += 1
+                    self._outranked += 1
+                    self._note_drop("outranked_by_stop", item, now_ns)
+                    return SubmitResult(False, "outranked_by_priority_0")
+                self._queued_behind_stop += 1
 
             # 一台一条：已有待发指令时按优先级替换（同级后来者胜）
             old = self._by_motor.get(item.motor_id)

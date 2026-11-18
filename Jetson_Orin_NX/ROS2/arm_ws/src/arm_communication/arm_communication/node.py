@@ -63,7 +63,10 @@ from .runner import ReadOnlyRunner, _load_registry
 from .write_stats import StatePubStats, TxStats, drive_err_block, error_flag
 
 ONLINE_WINDOW_S = 0.6          # 超过这么久没收到该台任何回复，判离线
-LOCK_REASON_OTHER = 3          # 只读/安全层闩锁，未接管写路径
+LOCK_REASON_OTHER = 3          # 只读栈（写路径未开启），非故障
+# 写路径下安全层闩锁：与只读栈分开，界面必须给“复位整臂锁定”且不得跳过 restGate。
+# ArmStatus.lock_reason 是 uint8，沿用既有字段，不扩 .msg、不改网关帧格式。
+LOCK_REASON_SAFETY = 4
 
 
 class CommNode(Node):
@@ -136,6 +139,9 @@ class CommNode(Node):
         self.supervisor = ArmSupervisor(has_motors=bool(self._motor_cfg))
         self._stops = StopRepeater()
         self._stop_lock = threading.Lock()
+        # 停止重发的来源标签：用户 kind=3（source=joint）的重复帧仍算"用户停止"，
+        # 才能被同一台的用户新运动排到后面；看门狗/失能/越限的重发是空串，照旧拦运动。
+        self._stop_source: dict[int, str] = {}
         self._disables = DisableTracker()
         self._disable_lock = threading.Lock()
         self._moves = MoveConfirm(max_resends=4)
@@ -436,9 +442,12 @@ class CommNode(Node):
         safety = getattr(self.runner, "safety", None)
         mode = self.supervisor.mode
         lock_reason = self.supervisor.lock_reason
+        # 写路径下的安全层闩锁用 4 报出去；只读栈（3）是配置，不是故障。
+        # 若 supervisor 已给出更具体的锁定原因（如 1=总线全失联），保留它。
         if safety is not None and safety.latched and mode != MODE_LOCKED:
             mode = MODE_LOCKED
-            lock_reason = LOCK_REASON_OTHER
+            lock_reason = LOCK_REASON_SAFETY
+        # 只读优先于闩锁：read_only 恒报 3，界面据此隐藏复位按钮、跳过 restGate。
         if self._read_only:
             mode = MODE_LOCKED
             lock_reason = LOCK_REASON_OTHER
@@ -614,19 +623,27 @@ class CommNode(Node):
         self._hold.note_frame(mid, sent)
         with self._stop_lock:
             self._stops.start(mid, now, hold_frame=hold)
+            self._stop_source[mid] = ""      # 内部停止（看门狗/失能/越限/算法）
         if not sent:
             self.get_logger().error(
                 f"STOP 首帧 #{self._name(mid)} 未发出（见 tx_fail/入队原因）")
         return sent
 
-    def _begin_stop_repeat(self, mid: int, hold_frame: bytes | None = None) -> None:
-        """首帧 0x81 已由调用方发出，只登记重发（V3 传保持帧 → 重发改发 0xA4）。"""
+    def _begin_stop_repeat(self, mid: int, hold_frame: bytes | None = None,
+                           source: str = "") -> None:
+        """首帧 0x81 已由调用方发出，只登记重发（V3 传保持帧 → 重发改发 0xA4）。
+
+        source 跟着重发走：用户 kind=3（"joint"）的重发仍是用户停止，可被同一台的
+        用户新运动让路；内部停止传空串，重发照旧拦一切插队。
+        """
         with self._stop_lock:
             self._stops.start(mid, time.monotonic(), hold_frame=hold_frame)
+            self._stop_source[mid] = str(source or "")
 
     def _cancel_stop_repeat(self, mid: int) -> None:
         with self._stop_lock:
             self._stops.cancel(mid)
+            self._stop_source.pop(int(mid), None)
 
     def _jog_watchdog(self) -> None:
         """速度点动看门狗：超过 350ms 没刷新就发 0x81。"""
@@ -656,11 +673,12 @@ class CommNode(Node):
         now = time.monotonic()
         with self._stop_lock:
             due = self._stops.tick(now)
-            plans = [(mid, self._stops.hold_of(mid)) for mid in due]
-        for mid, hold in plans:
+            plans = [(mid, self._stops.hold_of(mid), self._stop_source.get(mid, ""))
+                     for mid in due]
+        for mid, hold, source in plans:
             frame = hold if hold is not None else pad8(bytes([0x81]))
             sent = self._send(mid, frame, priority=PRIORITY_SAFETY, kind=STOP_KIND,
-                              allow_stop_when_disabled=True)
+                              source=source, allow_stop_when_disabled=True)
             self._hold.note_frame(mid, sent)
             if not sent:
                 self.get_logger().error(
@@ -1131,7 +1149,7 @@ class CommNode(Node):
             self._hold.begin(mid, time.monotonic(),
                              v.last_angle if v is not None else None)
             self._hold.note_frame(mid, True)
-            self._begin_stop_repeat(mid, hold_frame)
+            self._begin_stop_repeat(mid, hold_frame, source=source)
             self._probe.begin(mid, time.monotonic())    # 仅诊断窗口（0x70/0x9A 只记录）
             self.get_logger().info(
                 f"STOP-HOLD #{m['name']} 0x81 已发"
@@ -1168,13 +1186,74 @@ class CommNode(Node):
             response.ok = False
             response.msg = "只读栈不能复位；写路径未开启"
             return response
-        ok, msg = self.supervisor.reset(online_ids)
-        if ok:
-            self.runner.reset_safety()
+        safety = getattr(self.runner, "safety", None)
+        safety_latched = bool(safety is not None and safety.latched)
+        if self.supervisor.mode == MODE_LOCKED:
+            # 整臂 LOCKED：沿用 supervisor 的校验（曾在线电机必须全部重新在线）。
+            # 校验失败时**不清**安全层闩锁：两条闩锁不能只清一条，否则通信还没恢复
+            # 就假装"已复位"。
+            ok, msg = self.supervisor.reset(online_ids)
+            if not ok:
+                response.ok = False
+                response.msg = msg
+                return response
+            # 2026-11-18 P3-B2：supervisor 解锁成功 ≠ runner 安全层闩锁已清。旧实现忽略
+            # _reset_runner_safety() 的返回值，安全层复位失败也回 ok=true，界面以为复位
+            # 成功、实际运动仍被 runner 拦着。这里 fail-closed：只有两层都清掉才算成功；
+            # 失败时**保留** _last_alarm（事故原因不能被一次没成功的复位擦掉）。
+            if not self._reset_runner_safety():
+                msg = ("整臂已解锁但安全层闩锁清除失败：runner 安全层不可用或复位未生效，"
+                       "运动仍可能被拦截；请再次复位或检查 runner 安全层")
+                self.get_logger().error(msg)
+                response.ok = False
+                response.msg = msg
+                return response
             self._last_alarm = ""
+            response.ok = True
+            response.msg = msg
+            return response
+        if not safety_latched:
+            # 与旧行为一致：没有可复位的闩锁，仍由 supervisor 给出明确拒绝。
+            ok, msg = self.supervisor.reset(online_ids)
+            response.ok = bool(ok)
+            response.msg = msg
+            return response
+        # 2026-11-18 P3-B：supervisor 只在**全失联 ≥2s**时 LOCKED，而 runner 安全层
+        # 单台静默/连续缺轮就会闩锁（safety.py）。这种"安全层闩锁但 supervisor 未锁"
+        # 的状态原来永远是失败的：界面有复位按钮却清不掉。复位是操作者的决定
+        # （SafetySupervisor.reset 同语义：只清闩锁，不假装电机已恢复）；但通信证据
+        # 不能退化——一台都不在线时拒绝，那已经是全失联，应等 supervisor 进 LOCKED
+        # 并先把通信/供电恢复。
+        if not online_ids:
+            response.ok = False
+            response.msg = ("全部电机离线：安全层闩锁不能复位"
+                            "（先恢复通信/供电，等整臂 LOCKED 后按原流程复位）")
+            self.get_logger().warn(response.msg)
+            return response
+        reason = str(getattr(safety, "lock_reason", "") or "安全层闩锁")
+        ok = self._reset_runner_safety()
+        if ok:
+            self._last_alarm = ""
+            msg = (f"已复位安全层闩锁（{reason}）；只清闩锁，"
+                   f"不代替电机恢复心跳（当前在线 {len(online_ids)} 台）")
+            self.get_logger().info(msg)
+        else:
+            msg = "复位失败：安全层不可用"
+            self.get_logger().error(msg)
         response.ok = bool(ok)
         response.msg = msg
         return response
+
+    def _reset_runner_safety(self) -> bool:
+        """清 runner 安全层闩锁（没装安全层的 runner 视为失败）。"""
+        reset = getattr(self.runner, "reset_safety", None)
+        if not callable(reset):
+            return False
+        try:
+            return bool(reset())
+        except Exception as exc:  # noqa: BLE001  复位失败不能让服务回调崩掉
+            self.get_logger().error(f"安全层复位异常：{type(exc).__name__}: {exc}")
+            return False
 
     # ---- 档案/配置服务（页面整页兼容：旧 controller 的服务契约） ----------
     def _persist(self) -> None:
