@@ -29,7 +29,7 @@ from arm_protocol.motor import MotorDeviceAdapter
 
 from .adapter import DeviceAdapter
 from .blackbox import BlackBox
-from .device import CanDevice
+from .device import CanDevice, resolve_device
 from .imu_link import ImuSession
 from .recorder import SessionRecorder
 from .scheduler import AdaptiveScale, Scheduler
@@ -378,11 +378,13 @@ def _proto_of(can_id: int, cfg_map: dict) -> str:
     return cfg_map.get(mid, {}).get("proto", "V44")
 
 
-def main(argv=None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="只读测量内核（不发任何控制帧）")
     ap.add_argument("--registry", default="~/ROS2/arm_ws/config/registry.json")
     ap.add_argument("--profile", default="~/ROS2/arm_ws/config/profile.json")
-    ap.add_argument("--device", default="/dev/pcanusb32")
+    ap.add_argument("--device", default=None,
+                    help="CAN 设备路径；不传或 auto=扫描 /dev/pcanusb*，"
+                         "仅唯一一块时自动采用（多块必须显式指定）")
     ap.add_argument("--minutes", type=float, default=10.0)
     ap.add_argument("--window", type=float, default=1.0)
     ap.add_argument("--dynamic-hz", type=float, default=None)
@@ -406,7 +408,17 @@ def main(argv=None) -> int:
                     help="演练注入：故意不问这台电机（模拟失联；0=不注入）")
     ap.add_argument("--fail-device-after", type=float, default=0.0,
                     help="演练注入：N 秒后关闭设备 fd（模拟 USB-CAN 掉线；0=不注入）")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    args = _build_parser().parse_args(argv)
+
+    try:
+        device = resolve_device(args.device)
+    except RuntimeError as exc:
+        # 找不到设备 / 多块时不能替用户猜一条总线跑
+        raise SystemExit(f"错误：{exc}") from None
 
     registry = _load_registry(Path(args.registry).expanduser())
     profile = load_profile(args.profile)
@@ -417,7 +429,7 @@ def main(argv=None) -> int:
         from .safety import SafetySupervisor
         safety = SafetySupervisor({m.motor_id: m.min_self_gap_ms for m in book.motors},
                                   stale_ms=args.stale_ms, lock_ms=args.lock_ms)
-    runner = ReadOnlyRunner(book, args.device, args.budget, args.record,
+    runner = ReadOnlyRunner(book, device, args.budget, args.record,
                             args.session_root, args.tag, args.keep,
                             imu=args.imu, imu_socket=args.imu_socket,
                             blackbox=args.blackbox, blackbox_root=args.blackbox_root,
@@ -425,7 +437,7 @@ def main(argv=None) -> int:
                             fail_device_after=args.fail_device_after)
     runner._motor_cfg = {int(e["id"]): e for e in registry}
     runner.drop_motor = args.drop_motor
-    print(f"# 只读内核启动: {len(book.motors)} 台, device={args.device}, "
+    print(f"# 只读内核启动: {len(book.motors)} 台, device={device}, "
           f"计划 {book.total_requested_hz():.1f} 帧/s, 时长 {args.minutes} min", flush=True)
     summary = runner.run(args.minutes, args.window)
     print(json.dumps(summary, ensure_ascii=False, indent=2))

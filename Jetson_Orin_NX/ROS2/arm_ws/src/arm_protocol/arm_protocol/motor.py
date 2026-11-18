@@ -13,13 +13,16 @@ from __future__ import annotations
 import time
 
 from .build import build_frame
-from .capability import (COMMAND_POSITION, PROTOCOL_DEFAULT_GAP_MS,
-                         MotorCapability, default_commands)
+from .capability import (COMMAND_MOTION, COMMAND_POSITION,
+                         PROTOCOL_DEFAULT_GAP_MS, MotorCapability,
+                         default_commands)
 from .parse import parse_reply
 
 QUERY_ID_BASE = 0x140
 REPLY_BASES = (0x140, 0x240)
 PROBE_CMD = COMMAND_POSITION
+#: 自收判别 canary 用的只读命令字：0x9C 读数查询（与常规轮询同一类查询）。
+CANARY_CMD = COMMAND_MOTION
 SCAN_ID_MIN = 1
 SCAN_ID_MAX = 32
 
@@ -40,6 +43,15 @@ def reply_ids(motor_id: int) -> tuple[int, ...]:
 def build_command(motor_id: int, command: int, proto: str = "V44") -> tuple[int, bytes]:
     """一条单字节命令帧（查询与停止保持同构：pad8([command])）。"""
     return QUERY_ID_BASE + motor_id, build_frame(proto, "Q", command)
+
+
+def query_canary(motor_id: int, proto: str = "V44") -> tuple[int, bytes]:
+    """只读查询 canary：向一个**未被占用**的地址发一条 0x9C 读数查询。
+
+    与正常轮询的组帧完全一致（没有额外诊断载荷、不改变电机状态）；
+    地址由发现层选一个未登记/未占用的 ID，调用方不得把它发往已登记电机。
+    """
+    return build_command(motor_id, CANARY_CMD, proto)
 
 
 def probe_ex(pool, motor_ids: list[int], per_gap_s: float = 0.0025,
@@ -96,6 +108,11 @@ class MotorDeviceAdapter:
     def build_command(self, motor_id: int, command: int,
                       proto: str = "V44") -> tuple[int, bytes]:
         return build_command(motor_id, command, proto)
+
+    def canary_frame(self, motor_id: int,
+                     proto: str = "V44") -> tuple[int, bytes]:
+        """只读查询 canary（0x9C 读数）：给自收判别用，不改变电机状态。"""
+        return query_canary(motor_id, proto)
 
     def reply_ids(self, motor_id: int) -> tuple[int, ...]:
         return reply_ids(motor_id)
