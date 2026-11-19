@@ -217,7 +217,8 @@ class MultiBusRunner:
                        priority: int = PRIORITY_ALGORITHM,
                        ttl_ms: float | None = None, source: str = "",
                        kind: str = "", now_ns: int | None = None,
-                       reading: bool = False) -> SubmitResult:
+                       reading: bool = False,
+                       allow_stop_when_disabled: bool = False) -> SubmitResult:
         """把一条已组好的 8 字节写帧交给指令队列，返回明确回执（ok + 原因）。
 
         只读模式、非法 ID、盲发现电机一律拒绝**并说明原因**（不再静默 False）。
@@ -229,8 +230,13 @@ class MultiBusRunner:
         """
         if not self.allow_write or self.port is None:
             return self._reject("allow_write_off")
+        # 2026-11-19 修：显式停止（操作者 kind=3 / 看门狗重发）必须能穿过失能闸。
+        # 原来只放行 0x80/0x88，导致失能过程中补发的 0x81/0xA4 被拦，
+        # 停止永远发不出去 → stop_guard 判"未确认停住" → 整臂闩锁（自锁）。
+        _stop_like = bytes(frame[:1]) in (b"\x81", b"\xA4")
         if (not reading) and int(mid) in self.disabled \
-                and bytes(frame[:1]) not in (b"\x80", b"\x88"):
+                and bytes(frame[:1]) not in (b"\x80", b"\x88") \
+                and not (allow_stop_when_disabled and _stop_like):
             return self._reject("motor_disabled")
         if int(mid) not in self.write_allowed:
             return self._reject("blind_discovered")

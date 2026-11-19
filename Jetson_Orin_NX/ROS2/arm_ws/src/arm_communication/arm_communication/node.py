@@ -581,7 +581,7 @@ class CommNode(Node):
             return False
         res = self.runner.submit_command(
             int(mid), bytes(data), priority=priority, source=source, kind=kind,
-            reading=reading)
+            reading=reading, allow_stop_when_disabled=allow_stop_when_disabled)
         if not bool(res):
             reason = getattr(res, "reason", "") or "submit_rejected"
             self.tx.fail(mid, cmd, reason, kind)
@@ -764,6 +764,9 @@ class CommNode(Node):
     def _finish_disable(self, mid: int, seq: int) -> None:
         """停止已确认 → 发 0x80 并等回显（失败不许静默，由 DisableTracker 重发/报错）。"""
         self._cancel_stop_repeat(mid)   # 0x80 之后不能再补 0x81（会把电机重新上力）
+        # 2026-11-19 修：失能后电机自由落体是无抱闸臂的预期行为，
+        # 不能再拿"停住没有"去判超时升级（否则失能必然升成整臂闩锁）。
+        self._hold.cancel(mid)
         self._jog_until.pop(mid, None)
         self._last_motion.pop(mid, None)
         self._move_wake.pop(mid, None)
@@ -1147,9 +1150,9 @@ class CommNode(Node):
             # kind=3 的 0x81 没发出去就不存在"恢复尝试"：把 runner 失能闸重新闭合，
             # 让后续运动命令继续被 command_allowed 拦（armed 本来就没置真）。
             if kind == 3:
+                # 2026-11-19 修：停止帧发送失败不能标"已失能"——那会让这台之后
+                # 所有停止帧被失能闸拦住，永远发不出停止（自锁）。只回退 armed。
                 self._armed[mid] = False
-                if hasattr(self.runner, "set_disabled"):
-                    self.runner.set_disabled(mid, True)
             self._moves.cancel(mid)
             return
         if kind in (1, 5):
