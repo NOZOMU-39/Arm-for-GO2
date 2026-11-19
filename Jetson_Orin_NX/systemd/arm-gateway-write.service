@@ -1,0 +1,24 @@
+[Unit]
+Description=Arm for GO2 TCP gateway（P4 写路径常驻；模板，未安装）
+Documentation=file:/home/nvidia/ROS2/arm_ws/src/tcp_gateway/README.md
+# 单主互斥：网关属于新栈，与旧栈 arm-motion 互斥。
+# 与只读 unit 的区别：allow_joint_cmd:=true（界面可进关节写路径）；allow_can_send 仍为 false。
+# 必须与 arm-communication-write.service 成对使用；只改一侧会互相拆台。
+# 安装前提同通信节点：写路径连续窗口通过、单主预检通过。
+Conflicts=arm-motion.service
+After=network.target arm-communication.service arm-motion.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=nvidia
+Group=nvidia
+WorkingDirectory=/home/nvidia/ROS2/arm_ws
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source install/setup.bash && exec tcp_gateway --ros-args -p allow_can_send:=false -p allow_joint_cmd:=true'
+Restart=on-failure
+RestartSec=2
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,25 @@
+[Unit]
+Description=Arm for GO2 arm_communication（P4 写路径常驻；模板，未安装）
+Documentation=file:/home/nvidia/ROS2/arm_ws/src/arm_communication/README.md
+# 单主互斥（P3-D）：起本服务会停掉旧栈 arm-motion；起旧栈也会停本服务。
+# 与只读 unit 的唯一区别：ExecStart 的 allow_write:=true；blackbox 仍为 true。
+# 安装前提：写路径一次连续窗口（#4→#1→#2→#3→整臂→10min）全部通过；
+#           安装前先停旧栈并跑 tools/diag/single_master_preflight.sh。
+# 本文件只是模板，不参与开机自启；装它必须人工 systemctl enable/start。
+Conflicts=arm-motion.service
+After=network.target arm-motion.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=nvidia
+Group=nvidia
+WorkingDirectory=/home/nvidia/ROS2/arm_ws
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source install/setup.bash && export PYTHONPATH=$PWD/src/arm_communication:$PWD/src/arm_protocol:$PWD/src/arm_controller:$PWD/src/can_bridge:${PYTHONPATH:-} && exec python3 -m arm_communication.node --ros-args -p device:=auto -p blackbox:=true -p allow_write:=true'
+Restart=on-failure
+RestartSec=2
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
