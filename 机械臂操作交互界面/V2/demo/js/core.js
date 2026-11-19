@@ -339,14 +339,36 @@ window.APP = window.APP || {};
     return store.save();
   }
 
+  /* ---------- 掉电确认门 fail-closed 持久化 ----------
+     门是安全状态：页面刷新/浏览器重启不能因为内存归零就把门关掉。
+     2026-11-20：刷新后 REAL.restGate 回到 false，用户可以在没确认上电位置时直接推杆；
+     这里把“门开着”落盘，确认通过/清门时删掉，fail-closed。
+     file:// 下 localStorage 可用，但隐私模式/受限环境会抛异常，读写一律 try/catch。 */
+  var REST_GATE_KEY = "armgo2.restGate";
+  function loadRestGate() {
+    try { return localStorage.getItem(REST_GATE_KEY) === "1"; } catch (e) { return false; }
+  }
+  function persistRestGate(on) {
+    try {
+      if (on) localStorage.setItem(REST_GATE_KEY, "1");
+      else localStorage.removeItem(REST_GATE_KEY);
+    } catch (e) { /* 存不了就退化为仅本页内存：门本身仍拦运动，只是刷新后不恢复 */ }
+  }
+
   /* ---------- 电机模型（含 V3/V4 角度换算，移植自现有界面口径）---------- */
   var REAL = { active: false, es: null, status: null, link: false, bridge: "", lastTelemetryMs: 0,
                cmdQueue: [], cmdBusy: false, jetsonHost: "", gamepadCtlBusy: false,
                disableWatch: {}, disableDone: {}, lastMotion: {}, rearmAt: {}, armedKnown: {},
                moveWatch: {},
+               /* 掉电确认门：启动时从 localStorage 恢复（fail-closed），写入点见 persistRestGate。 */
+               restGate: loadRestGate(),
+               /* 安全闩锁（mode=6 + lock_reason=4）提示的节流与横幅去重。 */
+               latchNoticeAt: 0, latchBannerShown: false,
                /* 网关拒收回执（SSE type=cmd_ack）：cmdRejected[seq] 10 s 过期；
                   gatewayRejectUntil 用于 seq=0 的网关级拒收，压住随后的看护误报。 */
                cmdRejected: {}, gatewayRejectUntil: 0 };
+  /* 启动恢复的门：UI 只在收到 rest-gate 事件时才弹确认框，第一次 status 到达后补发一次。 */
+  var _restGateRestored = REAL.restGate === true;
 
   function Motor(cfg) {
     Object.assign(this, cfg);
@@ -1526,7 +1548,7 @@ window.APP = window.APP || {};
         body: JSON.stringify({ motor_id: Number(id), calib_deg: Number(calibDeg) })
       }).then(function (r) { return r.json(); });
     },
-    clearRestGate: function () { REAL.restGate = false; },
+    clearRestGate: function () { REAL.restGate = false; persistRestGate(false); },
     restFix: function (id, apply) {
       /* 上电参考位核对/修正 → bridge /rest/fix → 网关 0x0F → controller 档案。
          apply=false 只核对；apply=true 只写显示偏移 E4，不发运动。 */
@@ -1587,9 +1609,11 @@ window.APP = window.APP || {};
         if (st && typeof st.restGate === "boolean" && !_readOnlyStack) {
           if (st.restGate && !REAL.restGate) {
             REAL.restGate = true;
+            persistRestGate(true);
             bus.emit("rest-gate", { lost: [], all: true, status: REAL.status, source: "ctl" });
           } else if (!st.restGate && REAL.restGate) {
             REAL.restGate = false;
+            persistRestGate(false);
             bus.emit("rest-gate-cleared", { text: "", passive: true });
           }
         }
@@ -1637,19 +1661,21 @@ window.APP = window.APP || {};
       var s = (seq == null ? null : Number(seq));
       this._clearDisableWatch(id);
       /* 只读栈：gateway 在 0x07 处整帧丢弃，控制器不会产生任何回执。
-         这里挂 2.5 s 看护只会把“根本没发”报成“失能没有成功”，把原因错归到电机（P3-E M2）。 */
+         这里挂 5 s 看护只会把“根本没发”报成“失能没有成功”，把原因错归到电机（P3-E M2）。
+         2026-11-20：新栈失能要等“停住确认（≤1 s）→ 0x80 → 回显重试（≤3 次）”，
+         2.5 s 会把正常时序报成失败，阈值放宽到 5 s（文案同步说 5 s）。 */
       if (isReadOnlyStack()) {
-        log.warn("只读栈：失能未下发到控制器，不启动 2.5 s 确认看护（不是电机/总线故障）");
+        log.warn("只读栈：失能未下发到控制器，不启动 5 s 确认看护（不是电机/总线故障）");
         return;
       }
       /* 网关刚拒收过命令（ACK seq=0 的网关级拒收，或这条 seq 已记录为拒收）：
          命令根本没到控制器，挂看护只会把“没到控制器”报成“电机没执行”。 */
       if (Date.now() < REAL.gatewayRejectUntil) {
-        log.warn("网关拒收过命令（没有到控制器），不启动 2.5 s 失能确认看护");
+        log.warn("网关拒收过命令（没有到控制器），不启动 5 s 失能确认看护");
         return;
       }
       if (s != null && REAL.cmdRejected[s]) {
-        log.warn("网关已拒收这条失能命令（没有到控制器）：#" + id + "，不启动 2.5 s 看护");
+        log.warn("网关已拒收这条失能命令（没有到控制器）：#" + id + "，不启动 5 s 看护");
         return;
       }
       /* 控制器结果可能比 /cmd 的 HTTP 响应先到（SSE 与 HTTP 两条路）；
@@ -1663,9 +1689,12 @@ window.APP = window.APP || {};
           log.warn("网关拒收过命令（没有到控制器）：#" + id + " 的失能确认看护不报警");
           return;
         }
-        log.error("失能命令已发出，但 2.5 s 内没有收到执行确认：#" + id + "；请立即锁定并检查电机与总线");
-        bus.emit("disable-failed", { motor_id: id, reason: "没收到执行确认" });
-      }, 2500);
+        /* 2026-11-20：超时只说明“回执没等到”，不说明电机已经卸力；文案必须让人先支撑/急停。 */
+        log.error("失能回执未确认（电机可能仍在保持，先支撑/急停，不要当已卸力）：#" + id
+          + " 在 5 s 内没有收到执行确认；请立即锁定并检查电机与总线");
+        bus.emit("disable-failed", { motor_id: id,
+                                     reason: "失能回执未确认（电机可能仍在保持，先支撑/急停，不要当已卸力）" });
+      }, 5000);
       REAL.disableWatch[id] = rec;
     },
     _pumpCommands: function () {
@@ -1741,7 +1770,7 @@ window.APP = window.APP || {};
            网关对 0x07 的拒绝分支回 seq=0/motor_id=0（gateway_node.py:828 传 0,0）：
            - seq>0 且 kind 已知：按 seq 精确清看护；
            - seq=0 / kind 缺失：网关级全局拒收，只做全局提示，并压住随后 1.5 s 的
-             移动/失能看护，避免 900 ms/2.5 s 后误报“电机侧没执行”。 */
+             移动/失能看护，避免 900 ms/5 s 后误报“电机侧没执行”。 */
         if (obj.ok === false) {
           var ackKind = (obj.kind == null || obj.kind === "") ? null : Number(obj.kind);
           var ackMid = (obj.motor_id == null) ? null : Number(obj.motor_id);
@@ -1772,6 +1801,15 @@ window.APP = window.APP || {};
             bus.emit("disable-failed", { motor_id: (ackMid != null && ackMid > 0) ? ackMid : null,
                                          reason: "网关拒收：" + ackReason });
           }
+          /* 2026-11-20：停止保持被网关拒收时，命令没有到控制器，停没停住完全未知。
+             普通“网关拒收”容易被当成一次无关紧要的发送失败，这里必须显眼并原样带出原因。 */
+          if (ackKind === 3) {
+            log.error("停止未确认：" + ackWhat + "（" + ackReason + "；命令没有到控制器）");
+            bus.emit("stop-unconfirmed", {
+              kind: 3, motor_id: (ackMid != null && ackMid > 0) ? ackMid : null,
+              reason: ackReason, source: "ack"
+            });
+          }
         }
       } else if (obj.type === "cmd_result") {
         REAL.lastCmd = obj;
@@ -1783,8 +1821,17 @@ window.APP = window.APP || {};
             .replace(/失能回显确认/g, "失能已确认")
             .replace(/失能未回显/g, "没收到电机确认");
         };
-        if (obj.ok) log.ok("控制器允许：" + head + "（" + plainReason(obj.reason || "已下发") + "）");
-        else if (Number(obj.kind) === 4) {
+        var _kindNo = Number(obj.kind);
+        if (obj.ok) {
+          log.ok("控制器允许：" + head + "（" + plainReason(obj.reason || "已下发") + "）");
+          /* 2026-11-20：停止保持的 ok=true 只代表“已入队”，真正停住靠控制器 1 s 角度确认。
+             回执若还带 error，说明确认有问题，不能按普通成功翻过去。 */
+          if (_kindNo === 3 && obj.error) {
+            log.error("停止未确认：" + head + "（" + plainReason(obj.error) + "）");
+            bus.emit("stop-unconfirmed", { kind: 3, motor_id: obj.motor_id, reason: String(obj.error),
+                                           text: plainReason(obj.error), source: "result" });
+          }
+        } else if (_kindNo === 4) {
           /* “被新的失能命令取代”不是失败：同一台同时收到两条失能（界面逐台 + 手柄节点整组），
              controller 只保留最新那条，旧的那条按“被取代”回报，而这台确实已经被新命令失能。
              用户 2026-11-12 报的红色横幅就是这句误报，这里降级为普通提示，仍以新命令的回显为准。 */
@@ -1795,6 +1842,19 @@ window.APP = window.APP || {};
                不能让界面继续显示“已失能”而电机实际还带力。 */
             log.error("失能没有成功：" + head + "（" + plainReason(obj.reason) + "）——请立即锁定并检查总线");
             bus.emit("disable-failed", { motor_id: obj.motor_id, reason: plainReason(obj.reason) });
+          }
+        } else if (_kindNo === 3) {
+          /* 新栈停止保持的 ACK 只代表“已入队”，1 s 角度确认失败才会回 ok=false，
+             随后可能升级成整臂闩锁（mode=6 + lock_reason=4）。这里把原因原样带出来，
+             让用户看到“没停住”，而不是一条泛泛的“控制器拒绝”。 */
+          log.error("停止未确认：" + head + "（" + plainReason(obj.reason) + "）");
+          bus.emit("stop-unconfirmed", { kind: 3, motor_id: obj.motor_id, reason: String(obj.reason || ""),
+                                         text: plainReason(obj.reason), source: "result" });
+          /* 保留原 else 分支里的「控制器把这台当已失能」补救：原因里带失能时仍自动补一次停止保持，
+             避免这次分叉悄悄丢掉既有恢复路径。 */
+          if (/失能/.test(String(obj.reason || ""))) {
+            REAL.armedKnown[Number(obj.motor_id)] = false;
+            autoRearm(Number(obj.motor_id));
           }
         } else {
           log.warn("控制器拒绝：" + head + "（" + plainReason(obj.reason) + "）");
@@ -1819,16 +1879,19 @@ window.APP = window.APP || {};
            这样用户在任意一路确认（屏幕按钮 / 手柄 Back+Start / 界面），两边锁定态都不分叉。 */
         if (obj.action === "rest_gate" && !REAL.restGate) {
           REAL.restGate = true;
+          persistRestGate(true);   // fail-closed：Jetson 认为门开着，刷新后界面也必须拦运动
           bus.emit("rest-gate", { lost: [], all: true, status: REAL.status, source: "jetson" });
         } else if (obj.action === "rest_gate_closed") {
           /* 门被关掉但没有走核对（例如控制文件被外部关掉、节点恢复后同步）：
              界面只需收门，不要冒充「核对通过」。 */
           if (REAL.restGate) {
             REAL.restGate = false;
+            persistRestGate(false);
             bus.emit("rest-gate-cleared", { text: obj.text || "", passive: true });
           }
         } else if (obj.action === "rest_ok") {
           REAL.restGate = false;
+          persistRestGate(false);  // 核对通过才删持久化标记；失败路径保持门开着
           bus.emit("rest-gate-cleared", { text: obj.text || "" });
         } else if (obj.action === "rest_check") {
           /* 节点回的过程信息：例如「已记下确认：电机 #x 不在线，等全部上电后自动核对」。
@@ -1837,6 +1900,7 @@ window.APP = window.APP || {};
         } else if (obj.action === "rest_fail") {
           /* 核对没通过：整臂仍锁定，界面必须继续拦运动，不能当成已完成。 */
           REAL.restGate = true;
+          persistRestGate(true);
           bus.emit("rest-gate-failed", { text: obj.text || "" });
         }
         if (obj.motor_id != null && (obj.action === "select" || obj.action === "jog" || obj.action === "jog_stop") && APP.ui) {
@@ -1896,7 +1960,12 @@ window.APP = window.APP || {};
 
            2026-11-17：节点/网关重启（验收、部署、服务重启）会让状态流中断几秒，
            恢复后的第一帧 online_ids 还是空的，被误判成整臂掉电。状态间隔超过
-           2.5 s 视为“链路重启”，第一帧只重建基线，不弹掉电门；刷新页面同理。 */
+           2.5 s 视为“链路重启”，第一帧只重建基线，不弹掉电门；刷新页面同理。
+
+           2026-11-20：原判据把「任何 mode 变 6」都当成掉电开门，于是 #1 点动自锁/停止保持
+           未确认（mode=6 + lock_reason=4）也弹“整臂掉电”，把用户引到摆上电参考位的错误路径。
+           现在只认真实掉线：在线表里丢台（且当前不是只读栈），或控制器明确判全失联
+           （lock_reason=1，换电池/断电/总线断开）。lock_reason=3/4 的锁定不是掉电，开门解决不了。 */
         var _nowMs = Date.now();
         var _gap = !REAL.statusSeenMs || (_nowMs - REAL.statusSeenMs > 2500);
         REAL.statusSeenMs = _nowMs;
@@ -1904,16 +1973,54 @@ window.APP = window.APP || {};
         var _prevOn = REAL.onlineIds || [];
         var _lost = _prevOn.filter(function (id) { return _on.indexOf(id) < 0; });
         var _mode = Number(obj.mode) || 0;
-        var _justLocked = _mode === 6 && Number(REAL.statusMode) !== 6;
+        var _lockReason = Number(obj.lock_reason) || 0;
+        var _readOnlyNow = _mode === 6 && _lockReason === 3;
         REAL.onlineIds = _on;
         REAL.statusMode = _mode;
-        if (!_gap && (((_lost.length && _mode !== 6) || _justLocked) && !REAL.restGate)) {
+        var _gateJustOpened = false;
+        if (!_gap && !REAL.restGate
+            && ((_lost.length > 0 && !_readOnlyNow) || _lockReason === 1)) {
           REAL.restGate = true;
+          persistRestGate(true);   // fail-closed：刷新后仍要拦运动，直到确认通过
+          _gateJustOpened = true;
           bus.emit("rest-gate", {
             lost: _lost.length ? _lost : _prevOn,
             all: _on.length === 0,
             status: obj
           });
+        }
+        /* 启动时从 localStorage 恢复的门：UI 只在收到 rest-gate 事件时才弹确认框，
+           这里在第一次真机 status 到达后补发一次，否则门开着却没有确认入口（只能干看着运动被拦）。
+           刚因真实掉线开门时不再补发，避免同一个确认框中途被第二个事件重置。 */
+        if (_restGateRestored) {
+          _restGateRestored = false;
+          if (REAL.restGate && !_gateJustOpened) {
+            bus.emit("rest-gate", {
+              lost: [], all: true, status: obj, source: "persisted", persisted: true
+            });
+          }
+        }
+        /* 停止保持未确认（mode=6 + lock_reason=4）：这是写路径下的安全闩锁，不是掉电。
+           锁定横幅的 reason 文案归 ui.js（本任务不改它），这里用既有安全横幅补一句
+           “先复位、反复出现说明停止没确认”，并广播 stop-unconfirmed 供后续模块复用。 */
+        if (_mode === 6 && _lockReason === 4) {
+          var _latchNow = Date.now();
+          if (!REAL.latchNoticeAt || _latchNow - REAL.latchNoticeAt > 5000) {
+            REAL.latchNoticeAt = _latchNow;
+            log.error("整臂安全闩锁：停止保持未被确认（先复位整臂锁定；若反复出现说明控制器 1 s 角度确认没通过）");
+            bus.emit("stop-unconfirmed", {
+              kind: 3, mode: 6, lock_reason: 4, source: "status",
+              text: "先复位整臂锁定；若反复出现说明停止保持未被确认"
+            });
+            if (!REAL.latchBannerShown && APP.ui && APP.ui.showSafetyBanner) {
+              REAL.latchBannerShown = true;
+              APP.ui.showSafetyBanner("⛔ 整臂锁定：停止保持未被确认。先点「复位整臂锁定」；"
+                + "若反复出现，说明停止保持没被控制器确认（先支撑/急停，再查电机是否被顶住或静默）");
+            }
+          }
+        } else {
+          REAL.latchNoticeAt = 0;
+          REAL.latchBannerShown = false;
         }
         /* 控制器档位（整臂锁定等）必须让 UI 立刻知道：这里只转发，显示归 ui.js。 */
         bus.emit("lock-state", obj);

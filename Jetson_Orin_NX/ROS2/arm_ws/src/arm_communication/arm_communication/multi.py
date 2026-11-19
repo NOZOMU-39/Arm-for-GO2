@@ -139,6 +139,9 @@ class MultiBusRunner:
         self.tx_fail: dict[tuple[int, int], int] = {}
         self.tx_fail_last: dict[tuple[int, int], str] = {}
         self.tx_fail_reasons: dict[str, int] = {}
+        # 安全层/停止帧真正上总线失败的次数（per motor）。入队成功 ≠ 已发出：
+        # node 的 StopHoldTracker 需要拿到这个反馈，否则会拿"已入队"当"已发"。
+        self.stop_tx_fail: dict[int, int] = {}
         self.submit_rejects: dict[str, int] = {}
         # 逐台 AIMD（用户 2026-11-17 定）：退让只降某一台，不再让整条总线陪跑。
         self.aimd: dict[int, AdaptiveScale] = {}
@@ -711,7 +714,8 @@ class MultiBusRunner:
         return True
 
     def _send_frame(self, bus: str, mid: int, frame: bytes,
-                    priority: int = PRIORITY_ALGORITHM) -> SubmitResult:
+                    priority: int = PRIORITY_ALGORITHM,
+                    allow_stop_when_disabled: bool = False) -> SubmitResult:
         """发一条调用方拼好的写帧（0x9C/0x92/0x81 等，8 字节），返回明确回执。
 
         与查询共用同一套「实际同台间隔」硬约束：宁可等，也不把同一台的帧连发。
@@ -730,8 +734,12 @@ class MultiBusRunner:
         earliest = self._last_tx.get(mid, -1e9) + gap_s
         if time.perf_counter() < earliest:
             self._wait_until(earliest)
-        if cmd == 0x81 and int(mid) in self.disabled:
+        if (cmd == 0x81 and int(mid) in self.disabled
+                and not allow_stop_when_disabled):
             # 失能后 0x81 会把电机重新上力；拦下但必须记账（不能当没发生）。
+            # 2026-11-20：#1 点动自锁的根因就在这道闸——入队侧 submit_command 已放行
+            # 显式停止帧，但真正上总线时又在这里被拦，StopHoldTracker 拿"入队成功"
+            # 当"已发出"，1 s 后判"未确认停住"→ 整臂闩锁。安全层/显式停止必须能穿。
             self._note_tx_fail(mid, cmd, "motor_disabled")
             return SubmitResult(False, "motor_disabled")
         can_id, _ = self.adapter.build_command(mid, cmd, self._proto.get(mid, "V44"))
@@ -819,7 +827,8 @@ class MultiBusRunner:
                     self._send_frame(
                         bus, fr.motor_id,
                         bytes([fr.command, 0, 0, 0, 0, 0, 0, 0]),
-                        priority=PRIORITY_SAFETY)
+                        priority=PRIORITY_SAFETY,
+                        allow_stop_when_disabled=True)
 
         if self.port is None or self.port.latched:
             return
@@ -835,9 +844,15 @@ class MultiBusRunner:
                 self._note_tx_fail(it.motor_id, int(it.frame[0]) if it.frame else 0,
                                    "unmapped_bus")
                 continue
-            res = self._send_frame(bus, it.motor_id, it.frame, priority=it.priority)
+            # 安全层（priority=0）的停止帧是唯一允许穿过"已失能"闸的写帧：
+            # 失能后不补 0x81/0xA4，停止确认永远拿不到证据，只会把整臂闩死。
+            res = self._send_frame(bus, it.motor_id, it.frame, priority=it.priority,
+                                   allow_stop_when_disabled=(it.priority <= PRIORITY_SAFETY))
             if res.ok:
                 self.port.note_sent(it.motor_id)
+            elif it.priority <= PRIORITY_SAFETY:
+                mid = int(it.motor_id)
+                self.stop_tx_fail[mid] = self.stop_tx_fail.get(mid, 0) + 1
 
     # ---- 主循环 ---------------------------------------------------------
     def run(self, minutes: float, window_s: float = 1.0,

@@ -197,6 +197,12 @@ class Hub:
             obj = decode_telemetry(payload)
             if obj is None:
                 continue
+            # 网关的 hello 帧不带 Jetson 地址：浏览器 REAL.jetsonHost 就永远是空的，
+            # 急停/掉电确认同步（直连 Jetson 8899）整条路都发不出去（2026-11-20）。
+            # bridge 自己知道地址，这里只补缺省字段，不改帧协议、不改其它字段。
+            if obj.get("type") == "hello":
+                obj.setdefault("jetson", f"{self.jetson}:{self.port}")
+                obj.setdefault("source", "jetson")
             self.rx_count += 1
             self.last_rx_t = time.time()
             now_ns = time.time_ns()

@@ -2256,6 +2256,48 @@
   };
 
   /* ---------- 掉电强制确认门（单台/部分掉线 与 整臂掉电共用同一条） ---------- */
+  /* 2026-11-20：确认动作改走新栈网关 0x0F（上电参考位核对），不再依赖 Jetson 8899。
+     旧链路是「界面写 8899 restConfirm → gamepad_node 消费 → 广播 rest_ok」；新栈没有
+     gamepad_node（input-map-sync/gamepad 都已停），8899 不通时确认永远发不出去，
+     确认门关不掉又拦着所有运动——比"没有门"更糟。网关 0x0F 用控制器自己的档案判定，
+     与旧实现同源（rest_check），且只读档案、不发运动。
+     判定：逐台 apply=false，全部 status=ok 才算通过；fix/not_integer/no_data/no_archive
+     一律算未通过（保持门开，摆正后重新确认）。V3 台没有 E4/参考位，按原有 REST 逻辑跳过。 */
+  UI.restGateCheckByGateway = function () {
+    var list = (mock.motors || []).filter(function (m) { return m.proto !== "V3"; });
+    if (!list.length) return Promise.reject(new Error("没有可核对的上电参考位档案"));
+    var bad = [], chain = Promise.resolve();
+    list.forEach(function (m) {
+      chain = chain.then(function () {
+        return APP.real.restFix(m.id, false).then(function (r) {
+          if (!r || !r.ok) {
+            bad.push("#" + m.id + " " + ((r && (r.error || r.msg)) || "核对请求失败"));
+          } else if (r.status === "ok") {
+            return;
+          } else if (r.status === "no_archive") {
+            bad.push("#" + m.id + " 控制器没有档案（确认在参考位后点顶栏「记录上电位置」补）");
+          } else if (r.status === "no_data") {
+            bad.push("#" + m.id + " 没有角度数据（先确认这台在线）");
+          } else if (r.status === "fix") {
+            var nearHome = (r.default != null && Math.abs(r.display - r.default) <= 3.0);
+            bad.push("#" + m.id + (nearHome
+              ? " 停在默认位置附近，差 " + U.fmt(r.short, 2) + "°——先摆到上电参考位"
+              : " 疑似" + (r.turns > 0 ? "少" : "多") + " " + Math.abs(r.turns) +
+                " 圈（差 " + U.fmt(r.short, 2) + "°）"));
+          } else if (r.status === "not_integer") {
+            bad.push("#" + m.id + " 差 " + U.fmt(r.short, 2) + "°（非整圈，残差 " +
+              U.fmt(r.residual, 2) + "°）——可能不在上电参考位");
+          } else {
+            bad.push("#" + m.id + " 无法核对（" + (r.status || "未知") + "）");
+          }
+        }).catch(function (e) {
+          bad.push("#" + m.id + " " + ((e && e.message) || "核对请求失败"));
+        });
+      });
+    });
+    return chain.then(function () { return bad; });
+  };
+
   UI._restGateBusy = false;
   UI._remoteGateConfirm = false;
 
@@ -2272,9 +2314,9 @@
       "掉电后电机会自由下落，可能已经丢圈（界面显示的角度会与真实姿态差整数圈）。\n" +
       "请先把整臂摆到上电位置——就是上次「记录上电位置」时的姿态，各轴对好——\n" +
       "再点下面的「已摆好，确认并核对」。\n\n" +
-      "确认会让 Jetson 本地核对圈数；核对通过后整臂仍然保持锁定，需要你再点一次「解除锁定」才能操作。\n" +
-      "确认前所有运动指令都会被拦下。\n" +
-      "屏幕上的按钮、手柄 Back+Start 按住两秒，效果完全一样。";
+      "点确认后界面会让 Jetson 逐个电机核对上电参考位（0x0F，只读控制器档案、不发运动）；" +
+      "核对通过后整臂仍然保持锁定，需要你再点一次「解除锁定」才能操作。\n" +
+      "确认前所有运动指令都会被拦下。";
     setTimeout(function () {
       UI._gateDialogOpen = true;
       UI.confirm("上电位置确认（掉电强制）", msg, "已摆好，确认并核对").then(function (ok) {
@@ -2293,6 +2335,29 @@
            Jetson 会先记下这次确认、等整臂上线后再自动核对（见 gamepad_node._poll_pending_confirm）。
            界面必须继续拦运动，等节点广播 rest_ok 才解除——core.js 收到 rest_ok 会清 REAL.restGate。
            也绝不在这里再跑一次 UI.autoRestCheck()：那会变成第二个写 E4 的人，和节点抢着写档案。 */
+        /* 2026-11-20 新栈：确认走网关 0x0F（上电参考位核对），不再写 8899。
+           旧链路（8899 → gamepad_node 消费 restConfirm → 广播 rest_ok）在新栈下没有
+           消费者：input-map-sync/gamepad 都已停，确认发不出去、门也关不掉。
+           通道换了但安全语义不变：核对全过才清门，任一台不过就保持门开并给原因。 */
+        if (APP.real && typeof APP.real.restFix === "function") {
+          log.info("正在核对上电参考位（网关 0x0F，只读档案）…");
+          UI.restGateCheckByGateway().then(function (bad) {
+            if (!bad.length) {
+              APP.real.clearRestGate();
+              bus.emit("rest-gate-cleared", { text: "上电参考位核对通过（0x0F）" });
+            } else {
+              log.warn("上电参考位核对未通过：" + bad.join("；")
+                + "；运动继续被拦截，摆正后重新确认");
+              bus.emit("rest-gate-failed", { text: bad.join("；") });
+            }
+          }).catch(function (e) {
+            log.warn("核对请求失败：" + ((e && e.message) || "真机未连接")
+              + "；运动继续被拦截");
+            bus.emit("rest-gate-failed", { text: (e && e.message) || "核对请求失败" });
+          });
+          return;
+        }
+        /* 旧栈兜底（8899 + gamepad_node）：新栈下这条链没有消费者，保留只为可回退。 */
         var post = APP.real.gamepadCtl
           ? APP.real.gamepadCtl({ restConfirm: String(Date.now()), restConfirmBy: "windows-ui" })
           : null;
