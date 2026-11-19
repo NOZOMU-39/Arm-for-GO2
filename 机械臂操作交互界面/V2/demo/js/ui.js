@@ -1603,7 +1603,12 @@
   }
 
   function makeChart(unit) {
-    var item = { id: ++chartSeq, unit: unit || "mpos", sel: {}, buf: {}, t: [], max: 900, canvas: null, ctx: null };
+    /* max=900 是 45 s@20Hz 的历史深度；默认视野只显示其中 1/3（约 15 s），
+       滚轮可缩放看全量。2026-11-20 用户反馈"控制时曲线看起来反应慢"：
+       实测数据侧是 25 Hz / 40 ms 更新，慢的观感来自 45 s 窗口把一次点动
+       压成一条占宽 1/45 的小台阶。窗口缩短后同样的动作占比放大 3 倍。 */
+    var item = { id: ++chartSeq, unit: unit || "mpos", sel: {}, buf: {}, t: [], max: 900,
+                 zoom: 0.33, canvas: null, ctx: null };
     chartChannels(item).slice(0, 4).forEach(function (ch) { item.sel[ch.id] = true; });
     return item;
   }
@@ -2344,6 +2349,12 @@
           UI.restGateCheckByGateway().then(function (bad) {
             if (!bad.length) {
               APP.real.clearRestGate();
+              /* 2026-11-20：把门状态写回 Jetson 控制文件，否则 8899 上那份旧值
+                 （restGate=true）会在下一次 readGamepadCtl 时把门重新顶开——
+                 实测表现就是"点完确认两秒后又弹掉电提示"。 */
+              if (APP.real.gamepadCtl) {
+                APP.real.gamepadCtl({ restGate: false, restGateReason: "" }).catch(function () {});
+              }
               bus.emit("rest-gate-cleared", { text: "上电参考位核对通过（0x0F）" });
             } else {
               log.warn("上电参考位核对未通过：" + bad.join("；")
