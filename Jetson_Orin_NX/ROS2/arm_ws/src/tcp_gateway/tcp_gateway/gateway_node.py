@@ -218,8 +218,10 @@ class GatewayNode(Node):
     def _on_write_stats(self, msg: String):
         """写路径流水账是**人读文本**（不是 JSON）：原样转发，不在网关里二次解析。"""
         text = str(msg.data or "")
-        if len(text) > 8192:            # per_motor 明细会随电机数增长，别把帧撑爆
-            text = text[:8192] + " …(截断)"
+        # /arm/write_stats 是整份 JSON（含 per_motor/recent_fail），4 台时约 2–4 KB；
+        # 0x06 遥测整帧上限 MAX_FRAME=4096，截到 3000 字节给帧头与 UTF-8 留余量。
+        if len(text) > 3000:
+            text = text[:3000] + " …(截断)"
         self._broadcast_telemetry({"type": "write_stats",
                                    "t": time.time_ns(), "text": text})
 
@@ -754,7 +756,15 @@ class GatewayNode(Node):
     def _broadcast_telemetry(self, obj: dict):
         if not any(self._telemetry_flags.values()):
             return
-        data = encode_telemetry(obj)
+        # 2026-11-20 实测事故：write_stats 这类长文本帧一旦超过 MAX_FRAME=4096，
+        # encode_telemetry 抛 ValueError；它原来从 rclpy 回调里直接冒出去，把整个网关
+        # 进程打死（systemd NRestarts=18），桥端反复断连 → 界面"图像断断续续"。
+        # 诊断数据绝不能拖垮数据面：这一帧丢掉、记一条 warn 就行。
+        try:
+            data = encode_telemetry(obj)
+        except ValueError:
+            self.get_logger().warn(f"遥测帧超长已丢弃: type={obj.get('type')}")
+            return
         for c in list(self._tcp_clients):
             if not self._telemetry_flags.get(c.fileno()):
                 continue

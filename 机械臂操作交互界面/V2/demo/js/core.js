@@ -366,7 +366,9 @@ window.APP = window.APP || {};
                latchNoticeAt: 0, latchBannerShown: false,
                /* 网关拒收回执（SSE type=cmd_ack）：cmdRejected[seq] 10 s 过期；
                   gatewayRejectUntil 用于 seq=0 的网关级拒收，压住随后的看护误报。 */
-               cmdRejected: {}, gatewayRejectUntil: 0 };
+               cmdRejected: {}, gatewayRejectUntil: 0,
+               /* 同台停止帧占位导致的"本拍让路"重试计数（见 cmd_result 失败分支）。 */
+               outrankRetry: {} };
   /* 启动恢复的门：UI 只在收到 rest-gate 事件时才弹确认框，第一次 status 到达后补发一次。 */
   var _restGateRestored = REAL.restGate === true;
 
@@ -488,6 +490,15 @@ window.APP = window.APP || {};
     /* 只读栈连运动前置的停止保持也发不出去：别让调用方以为已经“恢复上力”。 */
     if (!m || !(APP.real && APP.real.active) || isReadOnlyStack()) return;
     var id = Number(m.id);
+    /* 2026-11-20 用户现场：原来**每条**运动前都补一帧停止保持，等于每次控制前先把电机
+       钉住一次（V3 的 0xA4 是位置保持帧），点动第一下体感明显迟滞；而失能手掰时曲线
+       却很跟手，正好说明遥测链路没问题、慢在"先停后动"这一步。
+       只在确实可能失能时才补：界面已知失能(m.disabled)、被控制器拒过失能
+       (armedKnown=false)、或刷新后还没确认过(=undefined，补一次随即置真)。
+       正常点动/定位不再补帧，命令直接下发；万一真被控制器按失能拒了，
+       autoRearm 会补停止保持并把刚才那条运动重发一次。 */
+    var known = REAL.armedKnown[id];
+    if (known === true && !m.disabled) return;
     sendRealCmd(id, 3, 0, 0);
     REAL.armedKnown[id] = true;
     if (m.disabled) {
@@ -1608,9 +1619,22 @@ window.APP = window.APP || {};
           && Number(REAL.status.lock_reason) === 3;
         if (st && typeof st.restGate === "boolean" && !_readOnlyStack) {
           if (st.restGate && !REAL.restGate) {
-            REAL.restGate = true;
-            persistRestGate(true);
-            bus.emit("rest-gate", { lost: [], all: true, status: REAL.status, source: "ctl" });
+            /* 2026-11-20 修（用户实测"每次 F5 都弹掉电"）：控制文件里的 restGate=true 是
+               上一次掉电/闩锁事件的残留（reason 示例"整臂全失联锁定"），控制器现在
+               mode=1 根本没锁定时不能拿它弹确认框，否则每次刷新都要人再点一遍。
+               只有控制器确实处于锁定档时才采纳；否则把文件回写成 false，避免下次再读到。 */
+            var _ctrlLocked = !!(REAL.status && (Number(REAL.status.mode) === 6
+              || Number(REAL.status.lock_reason) === 1));
+            if (_ctrlLocked) {
+              REAL.restGate = true;
+              persistRestGate(true);
+              bus.emit("rest-gate", { lost: [], all: true, status: REAL.status, source: "ctl" });
+            } else if (REAL.status) {
+              persistRestGate(false);
+              try {
+                APP.real.gamepadCtl({ restGate: false, restGateReason: "" });
+              } catch (e) { /* 8899 不在时忽略 */ }
+            }
           } else if (!st.restGate && REAL.restGate) {
             REAL.restGate = false;
             persistRestGate(false);
@@ -1823,6 +1847,7 @@ window.APP = window.APP || {};
         };
         var _kindNo = Number(obj.kind);
         if (obj.ok) {
+          delete REAL.outrankRetry[Number(obj.motor_id)];
           log.ok("控制器允许：" + head + "（" + plainReason(obj.reason || "已下发") + "）");
           /* 2026-11-20：停止保持的 ok=true 只代表“已入队”，真正停住靠控制器 1 s 角度确认。
              回执若还带 error，说明确认有问题，不能按普通成功翻过去。 */
@@ -1861,6 +1886,23 @@ window.APP = window.APP || {};
           if (/失能/.test(String(obj.reason || ""))) {
             REAL.armedKnown[Number(obj.motor_id)] = false;
             autoRearm(Number(obj.motor_id));
+          }
+          /* 2026-11-20 真机（#1 响应慢、偶发"点了没反应"）：同台还有一条待发的停止帧时，
+             控制器会整帧拒掉这次运动（outranked_by_priority_0，界面文案"队列里有一条
+             更急的指令"）。该窗口只有一拍（约 20 ms），但界面原来要等 MOVE_WATCH_MS
+             （900 ms）才补发，体感就是"这一下没生效、得再点一次"。
+             这里 120 ms 后自动重试同一条命令，最多 2 次：停止帧已发走，重试必中。 */
+          var _rr = String(obj.reason || "");
+          var _rmid = Number(obj.motor_id);
+          if (/更急的指令/.test(_rr) && [1, 2, 5, 6].indexOf(_kindNo) >= 0) {
+            var _lm = REAL.lastMotion[_rmid];
+            if (_lm && Number(_lm.kind) === _kindNo) {
+              var _n = (REAL.outrankRetry[_rmid] = (REAL.outrankRetry[_rmid] || 0) + 1);
+              if (_n <= 2) {
+                log.warn("#" + _rmid + " 本次撞上同台停止帧（本拍让路），120 ms 后自动重试第 " + _n + " 次");
+                setTimeout(function () { sendRealCmd(_rmid, _lm.kind, _lm.deg, _lm.spd); }, 120);
+              }
+            }
           }
         }
       } else if (obj.type === "record") {
@@ -1978,8 +2020,17 @@ window.APP = window.APP || {};
         REAL.onlineIds = _on;
         REAL.statusMode = _mode;
         var _gateJustOpened = false;
-        if (!_gap && !REAL.restGate
-            && ((_lost.length > 0 && !_readOnlyNow) || _lockReason === 1)) {
+        /* 2026-11-20 修：丢掉 `_mode !== 6` 守卫会把"锁定后 online 表被清空"当成又一次掉线。
+           控制器一旦 LOCKED（全失联/安全闩锁），帧里的在线表就不再是"新掉线"的证据；
+           此时该做的是解除锁定，不是再弹一次上电确认。真掉电由 lock_reason=1 触发。 */
+        var _realLoss = _lost.length > 0 && _mode !== 6;
+        /* 2026-11-20 修（第二轮，实测"摆好确认→两秒后又弹掉电"）：整臂锁定时每一帧 status
+           都带 lock_reason=1，按"当前值"开门会让门刚被确认清掉、下一帧（1 s 内）又开。
+           改成边沿触发：只在 lock_reason 变成 1 的那一帧开；刷新后的首帧（_gap）也不开，
+           那时该做的是看姿态、点「解除锁定」，不是再弹一次确认。 */
+        var _lockEdge = (_lockReason === 1 && _lockReason !== REAL.lockReasonSeen);
+        REAL.lockReasonSeen = _lockReason;
+        if (!_gap && !REAL.restGate && (_realLoss || _lockEdge)) {
           REAL.restGate = true;
           persistRestGate(true);   // fail-closed：刷新后仍要拦运动，直到确认通过
           _gateJustOpened = true;
@@ -1994,7 +2045,15 @@ window.APP = window.APP || {};
            刚因真实掉线开门时不再补发，避免同一个确认框中途被第二个事件重置。 */
         if (_restGateRestored) {
           _restGateRestored = false;
-          if (REAL.restGate && !_gateJustOpened) {
+          /* 2026-11-20 修（用户实测"每次 F5 都弹掉电"）：落盘的"门开着"只说明上次发生过
+             需要确认的事，不说明现在还需要。刷新后第一帧 status 若显示控制器没锁定
+             （mode≠6 且 lock_reason≠1），就是历史残留：清掉落盘标记、不弹窗；
+             确实锁定/掉电时才补发确认入口。 */
+          var _stillNeedsGate = (_mode === 6) || (_lockReason === 1);
+          if (!_stillNeedsGate) {
+            REAL.restGate = false;
+            persistRestGate(false);
+          } else if (REAL.restGate && !_gateJustOpened) {
             bus.emit("rest-gate", {
               lost: [], all: true, status: obj, source: "persisted", persisted: true
             });

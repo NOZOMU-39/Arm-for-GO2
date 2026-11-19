@@ -1109,6 +1109,12 @@ class CommNode(Node):
             rot = arm_angles.out2rot(spd, m)
             frame = arm_build.BUILD_V3["SPEED"](rot) if m["proto"] == "V3" else arm_build.BUILD_V44["SPEED"](50, rot)
             self._cancel_stop_repeat(mid)   # 新点动覆盖旧停止重发, 避免互相打架
+            # 2026-11-20 现场（"#1 点动几十秒后切换电机就报停止未确认"）：kind=3 开始 1 s
+            # 停止确认后，用户 200 ms 后又点动，旧确认仍在计时，角度照样以 9°/s 走 →
+            # 1 s 后判"未确认停住"→ 整臂闩锁(mode=6/lock_reason=4)。新的运动意图必须
+            # 作废旧的停止确认：停止只对"最后一次停止之后没有新运动"的窗口有效。
+            self._hold.cancel(mid)
+            self._hold_escalated.pop(mid, None)
             if not self._send(mid, frame, source=source, kind="jog",
                               seq=seq, kind_num=kind):
                 # 没进队列就不能报成功；看门狗仍会在 350 ms 后兜底发 0x81。
@@ -1121,6 +1127,9 @@ class CommNode(Node):
         self._jog_until.pop(mid, None)   # 位置/停止/失能/回位命令都撤销速度看门狗
         if kind in (1, 2, 5):
             self._cancel_stop_repeat(mid)
+            # 同 kind=6：定位/相对/回默认都是"继续动"，旧的停止确认作废（2026-11-20）
+            self._hold.cancel(mid)
+            self._hold_escalated.pop(mid, None)
         if kind in (3, 4, 7):
             self._last_motion.pop(mid, None)   # 停止/失能/使能后，限幅反馈不得再补 0x81
 
