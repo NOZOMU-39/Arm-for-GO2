@@ -96,6 +96,7 @@ class MultiBusRunner:
                  stop_event=None, adapter: DeviceAdapter | None = None,
                  allow_write: bool = False,
                  port: CommandPort | None = None,
+                 rate_scale: float = 1.0,
                  safety: SafetySupervisor | None = None,
                  probe_chunk_ids: int = 8, motor_timeout_s: float = 2.0,
                  probe_retry_s: float = 5.0):
@@ -129,6 +130,9 @@ class MultiBusRunner:
         self.pool = BusPool(self.devices or None)
         # 设零/复位等独占流程期间暂停调度，避免把复位中的电机当静默触发安全层。
         self._paused_until = 0.0
+        # 2026-11-19 用户假设（两个 PCAN 共享 USB 2.0）验证用：全局降频开关，
+        # 只按比例缩放查询频率，不改窗口/安全阈值（默认 1.0 不动）。
+        self.rate_scale = max(0.05, min(1.0, float(rate_scale)))
         # 写路径回执（2026-11-18 复盘）：此前 _send_frame 的返回值、bus 为 None、
         # 暂停丢帧全都是静默的，事故窗口无法证明帧是否上过总线。这里逐台逐命令
         # 记 tx_fail，并保留失败原因；tx_ok 就是 self.sent（真正交给总线的那一帧）。
@@ -614,7 +618,17 @@ class MultiBusRunner:
         return n
 
     def _pump(self) -> int:
-        return self._ingest(self.pool.collect(timeout=0))
+        _t0 = time.perf_counter()
+        try:
+            return self._ingest(self.pool.collect(timeout=0))
+        finally:
+            _dt = time.perf_counter() - _t0
+            if _dt > 0.03:
+                try:
+                    with open("/tmp/claude/armgo2/slow.log", "a", encoding="utf-8") as _f:
+                        _f.write(f"pump {_dt*1000:.1f}ms\n")
+                except Exception:
+                    pass
 
     def pause(self, seconds: float) -> None:
         """暂停总线调度（设零等独占流程）；0 表示立即恢复。
@@ -730,8 +744,20 @@ class MultiBusRunner:
             self.blackbox.record(t_ns, can_id, payload, tx=True)
         return SubmitResult(True, "sent")
 
+    def _wait_until(self, t: float) -> None:
+        """等到 perf_counter 的 t；最后 ~0.5 ms 忙等。"""
+        _t0 = time.perf_counter()
+        self._wait_until_inner(t)
+        _dt = time.perf_counter() - _t0
+        if _dt > 0.05:
+            try:
+                with open("/tmp/claude/armgo2/slow.log", "a", encoding="utf-8") as _f:
+                    _f.write(f"wait_until {_dt*1000:.1f}ms\n")
+            except Exception:
+                pass
+
     @staticmethod
-    def _wait_until(t: float) -> None:
+    def _wait_until_inner(t: float) -> None:
         """等到 perf_counter 的 t；最后 ~0.5 ms 忙等。
 
         1 s 窗口里有 1000+ 帧，全局间隔只有 0.2 ms；若每帧都 time.sleep(0.2 ms)，
@@ -748,6 +774,19 @@ class MultiBusRunner:
 
     # ---- 第 2 段写路径服务（正常/暂停共用） ------------------------------
     def _service_write_path(self, now_perf_ns: int, poll_silence: bool = True) -> None:
+        _t0 = time.perf_counter()
+        try:
+            self._service_write_path_inner(now_perf_ns, poll_silence)
+        finally:
+            _dt = time.perf_counter() - _t0
+            if _dt > 0.03:
+                try:
+                    with open("/tmp/claude/armgo2/slow.log", "a", encoding="utf-8") as _f:
+                        _f.write(f"write_path {_dt*1000:.1f}ms\n")
+                except Exception:
+                    pass
+
+    def _service_write_path_inner(self, now_perf_ns: int, poll_silence: bool = True) -> None:
         """安全层优先于指令队列；安全帧永远不被暂停吞掉。
 
         2026-11-18 复盘：暂停窗口里原来的实现直接 return，导致
@@ -824,7 +863,7 @@ class MultiBusRunner:
 
                 win_book = dict(self._subbook)
                 plan = {b: self._sched[b].plan(
-                            book, scale=1.0,
+                            book, scale=self.rate_scale,
                             motor_scale={m.motor_id: self.aimd[m.motor_id].factor
                                          for m in book.motors})
                         for b, book in win_book.items()}
