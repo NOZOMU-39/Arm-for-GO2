@@ -533,7 +533,18 @@ compare_baseline() {
       if [[ -z "$before" ]]; then
         fail "基线缺字段 $key，无法比较"
       elif [[ "$before" != "$after" ]]; then
-        fail "$key 变化：$before -> $after（pcan 新错误/状态变化，立即停）"
+        if [[ "$key" == "pcan.${bus}.hex" ]]; then
+          # status 字变化不等于新错误：打开/关闭总线、清 error-warning 位都会变。
+          # 只有“新增错误位”才拦；错误/警告位掩码 0x00FC（busoff/warn/passive/rx/tx）。
+          bstat="${before%%,*}"; astat="${after%%,*}"
+          if [[ "$bstat" =~ ^0x[0-9A-Fa-f]+$ && "$astat" =~ ^0x[0-9A-Fa-f]+$ ]] && (( (astat & ~bstat & 0x00FC) != 0 )); then
+            fail "$key 新增错误位：$before -> $after（立即停）"
+          else
+            warn "$key 状态位变化但未新增错误位：$before -> $after（继续，errors 计数仍以 field10/dmesg 为准）"
+          fi
+        else
+          fail "$key 变化：$before -> $after（pcan 新错误，立即停）"
+        fi
       else
         ok "$key 未变化（$after）"
       fi
