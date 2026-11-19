@@ -12,6 +12,7 @@
 #   bash stack_start.sh                    # 只读台架：4/4，allow_write=false
 #   bash stack_start.sh --mode write       # 写入台架：#4，allow_write=true
 #   bash stack_start.sh --mode write --disable-id none
+#   REMOTE_MOTION=true bash stack_start.sh --mode write   # 允许界面/网关遥控（联调用）
 #   bash stack_start.sh --yes              # 跳过只读确认（不跳过写模式口令）
 #
 # 写模式必须输入 WRITE-BENCH-4；只允许 #4 失能，禁止对其他轴发 0x80。
@@ -23,6 +24,7 @@ WS="/home/nvidia/ROS2/arm_ws"
 MODE="readonly"
 WRITE=0
 ALLOW="false"
+REMOTE_MOTION="${REMOTE_MOTION:-false}"
 ASSUME_YES=0
 ACCEPT_WRITE=0
 DISABLE_ID="4"
@@ -334,7 +336,7 @@ launch_node() {
       -p record:="$RECORD" \
       -p imu:="$IMU" \
       -p allow_write:="$ALLOW" \
-      -p remote_motion_enabled:=false \
+      -p remote_motion_enabled:="$REMOTE_MOTION" \
       -p tag:="$TAG"
   ) >"$LOG" 2>&1 &
   NODE_PID=$!
@@ -504,9 +506,9 @@ print_ready() {
   section "就绪"
   if ((WRITE)); then
     cat <<EOF
-写台架进程已在跑：allow_write=true，blackbox=true，remote_motion_enabled=false。
+写台架进程已在跑：allow_write=true，blackbox=true，remote_motion_enabled=$REMOTE_MOTION。
   - 只允许 #4；每步先回 0x81（kind=3）到 #4，再发 0.5° 的 kind=1。
-  - 界面/网关不要连；gamepad/input-map-sync 保持停。
+  - 界面/网关默认不连；仅联调时用 REMOTE_MOTION=true 起栈并接网关。gamepad/input-map-sync 保持停。
   - 停止：本脚本 Ctrl-C（先 0x81，再可选 0x80 #4，最后停 node）。
   - 日志：$LOG
   - 黑匣子：$BB_DIR
