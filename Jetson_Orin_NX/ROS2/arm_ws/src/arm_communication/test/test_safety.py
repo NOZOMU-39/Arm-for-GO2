@@ -47,6 +47,11 @@ def main():
     # 4) 复位是操作者决定：静默未清也允许清闩锁，但之后再无回复会重新闩锁
     check(sup.reset(t0 + 1300 * MS) is True, "人工复位应无条件清闩锁")
     check(not sup.latched, "复位后应解除闩锁")
+    # 4b) 复位后**立刻** tick：不得拿闩锁前的静默再判一次
+    #     2026-11-19 实机：复位返回 ok=true 后 0 秒内又 LOCKED（#1 静默 254 ms），
+    #     原因是 reset 只清 latched/stale，waiting_since_ns 还是闩锁前那次查询。
+    sup.poll(t0 + 1301 * MS)
+    check(not sup.latched, "复位后立即 poll 不应再闩锁（计时基准应重置）")
 
     # 5) 全部恢复后继续正常
     for mid in (1, 2, 3, 4):

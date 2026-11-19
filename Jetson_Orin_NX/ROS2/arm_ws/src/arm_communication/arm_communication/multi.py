@@ -140,7 +140,12 @@ class MultiBusRunner:
         self.aimd: dict[int, AdaptiveScale] = {}
         self.sent: dict[tuple[int, int], int] = {}
         self.recv: dict[tuple[int, int], int] = {}
-        self.tx_ns: dict[int, list[int]] = {}
+        # 2026-11-19：原来是无上限 list，每帧 append 一次（约 580 条/s），
+        # 跑 1.5 h 累积约 310 万个 int 常驻 gen2，Python 全量 GC 扫这些对象
+        # 就是总线上 240–260 ms 的空洞（实测：跑 7 min 时最大空洞 77 ms，
+        # 跑 1.5 h 时 260 ms，超过安全层 250 ms 就闩锁）。只在 _summary()
+        # 退出时用来算 tx_gap_ms，因此只保留最近一段即可。
+        self.tx_ns: dict[int, deque] = {}
         self._last_tx: dict[int, float] = {}   # 每台最近一次「实际发出」的 perf_counter
         self._subbook: dict[str, CapabilityBook] = {}
         self._sched: dict[str, Scheduler] = {}
@@ -676,7 +681,7 @@ class MultiBusRunner:
                 self._note_tx_fail(mid, cmd, f"bus_error:{type(exc).__name__}")
             raise
         self.sent[(mid, cmd)] = self.sent.get((mid, cmd), 0) + 1
-        self.tx_ns.setdefault(mid, []).append(t_ns)
+        self.tx_ns.setdefault(mid, deque(maxlen=4096)).append(t_ns)
         if self.recorder:
             self.recorder.record(t_ns, can_id, payload, tx=True)
         if self.blackbox:
@@ -717,7 +722,7 @@ class MultiBusRunner:
             self._note_tx_fail(mid, cmd, f"bus_error:{type(exc).__name__}")
             return SubmitResult(False, f"bus_error:{type(exc).__name__}")
         self.sent[(mid, cmd)] = self.sent.get((mid, cmd), 0) + 1
-        self.tx_ns.setdefault(mid, []).append(t_ns)
+        self.tx_ns.setdefault(mid, deque(maxlen=4096)).append(t_ns)
         self._last_tx[mid] = time.perf_counter()
         if self.recorder:
             self.recorder.record(t_ns, can_id, payload, tx=True)
@@ -993,7 +998,7 @@ class MultiBusRunner:
                     "sent": s, "recv": g, "hz": round(g / elapsed, 1),
                     "loss_pct": round(100.0 * (1 - g / s), 2) if s else None,
                 }
-            ts = self.tx_ns.get(mid, [])
+            ts = list(self.tx_ns.get(mid, []))
             gaps = [(b - a) / 1e6 for a, b in zip(ts, ts[1:])]
             per[mid] = {"bus": self.assigned.mapping.get(mid), "name": m.name,
                         "model": m.model, "proto": m.proto,

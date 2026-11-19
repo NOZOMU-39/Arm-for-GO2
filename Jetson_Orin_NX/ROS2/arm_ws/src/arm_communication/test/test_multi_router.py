@@ -126,7 +126,7 @@ def test_no_same_motor_burst_across_windows():
     runner.pool = FakePool(reply_ids=(1,))
     summary = runner.run(0.02, window_s=0.2, rebalance_s=5.0)   # ~1.2 s
     # 只看主循环真正发出的帧（tx_ns 由 _send 记录；probe 的 0x92 不在这里）
-    tx = runner.tx_ns.get(1, [])
+    tx = list(runner.tx_ns.get(1, []))
     assert len(tx) > 50, len(tx)
     gaps = [(b - a) / 1e6 for a, b in zip(tx, tx[1:])]
     assert min(gaps) >= 1.9, f"同台最小间隔 {min(gaps):.3f} ms（应 ≥1.9）"
@@ -674,7 +674,7 @@ def test_unplug_b_keeps_a_gaps_under_100ms():
 
     threading.Thread(target=_cut, daemon=True).start()
     runner.run(0.05, window_s=0.1, rebalance_s=0.1)     # ~3 s
-    tx = runner.tx_ns.get(1, [])
+    tx = list(runner.tx_ns.get(1, []))
     assert len(tx) > 100, len(tx)
     gaps = [(y - x) / 1e6 for x, y in zip(tx, tx[1:])]
     assert max(gaps) < 100.0, f"A 上 #1 最大间隔 {max(gaps):.1f} ms"
