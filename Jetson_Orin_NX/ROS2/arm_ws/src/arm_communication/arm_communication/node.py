@@ -24,6 +24,7 @@ import threading
 import time
 from pathlib import Path
 
+
 import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
@@ -80,6 +81,8 @@ class CommNode(Node):
         self.declare_parameter("registry", "~/ROS2/arm_ws/config/registry.json")
         self.declare_parameter("profile", "~/ROS2/arm_ws/config/profile.json")
         self.declare_parameter("device", "auto")
+        # 2026-11-19 验证用：全局降频开关（1.0=原速；0.31≈旧栈 45 Hz）。
+        self.declare_parameter("rate_scale", 1.0)
         self.declare_parameter("dynamic_hz", 150.0)
         self.declare_parameter("state_hz", 30.0)
         self.declare_parameter("status_hz", 1.0)
@@ -124,7 +127,8 @@ class CommNode(Node):
                 imu=bool(self.get_parameter("imu").value),
                 blackbox=bool(self.get_parameter("blackbox").value),
                 on_reply=self._on_reply, stop_event=self.stop_event, quiet=True,
-                allow_write=self.allow_write)
+                allow_write=self.allow_write,
+                rate_scale=float(self.get_parameter("rate_scale").value))
         else:
             self.runner = ReadOnlyRunner(
                 book, _dev, None,
