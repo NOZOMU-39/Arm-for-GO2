@@ -689,6 +689,13 @@ class CommNode(Node):
         """
         if self.stop_event.is_set() or not rclpy.ok():
             return
+        # 2026-11-20：整臂已闩锁时队列发送路径整条被 port.latched 拒掉，这里再重发
+        # 只会刷出一串"STOP 重发未发出"的假 SEND-FAIL（#1 点动自锁现场 11 条全是它）。
+        # 真正的停止帧由安全层（multi._service_write_path 的 stop_frames）负责，
+        # 它不受 port.latched 限制；解锁后重发记录仍在，会继续补。
+        _port = getattr(self.runner, "port", None)
+        if _port is not None and getattr(_port, "latched", False):
+            return
         now = time.monotonic()
         with self._stop_lock:
             due = self._stops.tick(now)
@@ -719,6 +726,15 @@ class CommNode(Node):
         if self.stop_event.is_set() or not rclpy.ok():
             return
         now = time.monotonic()
+        # 2026-11-20：入队成功 ≠ 已上总线。安全层/停止帧真被拦或总线异常时，
+        # multi._service_write_path 会把次数记进 runner.stop_tx_fail；这里必须
+        # 回喂给 StopHoldTracker，否则它拿"已入队"当"已发"，1 s 后把一台根本没
+        # 收到停止帧的电机判成"停不住"，升级成整臂闩锁（#1 点动自锁）。
+        _stf = getattr(self.runner, "stop_tx_fail", None)
+        if _stf:
+            for _mid in list(_stf.keys()):
+                if _stf.pop(_mid, 0):
+                    self._hold.note_frame(int(_mid), False)
         for mid in self._hold.pending_ids():
             v = self.views.get(mid)
             if v is not None:

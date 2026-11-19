@@ -308,3 +308,54 @@ def test_node_source_has_no_auto_enable_injection():
 def test_multi_source_has_no_auto_enable_frame():
     src = (PKG_ROOT / "arm_communication" / "multi.py").read_text(encoding="utf-8")
     assert "bytes([0x88" not in src
+
+
+# ---- 9. 失能闸：停止帧必须能上总线（2026-11-20 #1 点动自锁回归） -----------
+def test_stop_frame_passes_disabled_gate_on_bus():
+    """失能状态下，安全级 0x81 必须真的发出去，而不是只"进了队列"。
+
+    2026-11-20 现场（/arm/write_stats: 0x81 ok18/fail10、latched=26、整臂
+    mode=6/lock_reason=4）：入队侧 submit_command 已放行停止帧，但发送侧
+    _send_frame 的失能闸没有 allow 参数，帧在总线上被拦；node 的
+    StopHoldTracker 拿"入队成功"当"已发出"，1 s 后判"未确认停住"→ 整臂闩锁，
+    界面再把它误报成"掉电"。这条用例锁死"入队成功 == 真的上总线"。
+    """
+    runner = _runner()
+    runner.set_disabled(1, True)
+    assert runner.submit_command(1, STOP_FRAME, priority=PRIORITY_SAFETY,
+                                 kind="3", allow_stop_when_disabled=True).ok is True
+    _drain(runner)
+    assert [f[0] for f in runner.pool.frames(1)] == [0x81], "停止帧必须真的上总线"
+    assert runner.stop_tx_fail.get(1, 0) == 0
+
+
+def test_stop_frame_still_blocked_when_priority_is_not_safety():
+    """非安全优先级的 0x81 仍必须被失能闸拦下：那才是"会重新上力"的那一帧。"""
+    runner = _runner()
+    runner.set_disabled(1, True)
+    assert runner.submit_command(1, STOP_FRAME, priority=PRIORITY_ALGORITHM,
+                                 kind="1", allow_stop_when_disabled=True).ok is True
+    _drain(runner)
+    assert runner.pool.frames(1) == []
+    assert runner.tx_fail_last.get((1, 0x81)) == "motor_disabled"
+
+
+def test_stop_bus_failure_is_visible_to_hold_tracker():
+    """停止帧真没上总线时，stop_tx_fail 必须记账（node 拿它回喂 StopHoldTracker）。"""
+    runner = _runner()
+    runner.pool = WritePool(fail_on={0x141})      # #1 发送抛 OSError
+    assert runner.submit_command(1, STOP_FRAME, priority=PRIORITY_SAFETY,
+                                 kind="3", allow_stop_when_disabled=True).ok is True
+    runner._service_write_path(time.perf_counter_ns())
+    assert runner.pool.tx == []
+    assert runner.stop_tx_fail.get(1, 0) == 1
+
+
+def test_tick_stops_short_circuits_when_port_latched():
+    """闩锁后 StopRepeater 不再重发：否则每 tick 刷一条假 SEND-FAIL（#1 现场 11 条）。
+
+    node.py 需要 rclpy 不能直接导入，这里做源码级防回归（与本节其它用例同一手法）。
+    """
+    src = (PKG_ROOT / "arm_communication" / "node.py").read_text(encoding="utf-8")
+    assert 'getattr(_port, "latched", False)' in src
+    assert "runner.stop_tx_fail" in src or "self.runner.stop_tx_fail" in src

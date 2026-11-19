@@ -121,6 +121,10 @@ class GatewayNode(Node):
         # 手柄事件(操作日志): Jetson 侧 gamepad_node 发布, 界面日志页直接显示
         self.sub_gamepad = self.create_subscription(String, "/arm/gamepad_event", self._on_gamepad_event, Q())
         self.sub_gamepad_raw = self.create_subscription(String, "/arm/gamepad_raw", self._on_gamepad_raw, Q())
+        # 写路径流水账（tx_ok/tx_fail/停发失败原因）：只给人看，原样转成 write_stats 遥测，
+        # 方便部署后从浏览器/桥日志判"这一帧到底发没发"（新栈最容易误判的地方）。
+        self.sub_write_stats = self.create_subscription(String, "/arm/write_stats",
+                                                       self._on_write_stats, Q())
         # ---- IMU 外设监控(三期, 只读) ----
         # IMU 域已在 /imu/<role>/data_raw 以 200 Hz 发布 sensor_msgs/Imu(板上 1 kHz 采集/记录)，
         # 这里只抽帧转发成 0x06 遥测；显示频率与设备速率解耦，绝不反向压设备速率。
@@ -167,6 +171,9 @@ class GatewayNode(Node):
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         port = int(self.get_parameter("listen_port").value)
+        # hello 里要告诉浏览器"我在哪个地址"，否则界面拿不到 REAL.jetsonHost，
+        # 直连 Jetson 8899（掉电确认门/急停同步/输入映射/IMU 会话）整条断掉。
+        self._listen_port = port
         self._server.bind(("0.0.0.0", port))
         self._server.listen(4)
         self._server.settimeout(1.0)
@@ -207,6 +214,14 @@ class GatewayNode(Node):
         obj = dict(obj)
         obj["type"] = "cmd_result"
         self._broadcast_telemetry(obj)
+
+    def _on_write_stats(self, msg: String):
+        """写路径流水账是**人读文本**（不是 JSON）：原样转发，不在网关里二次解析。"""
+        text = str(msg.data or "")
+        if len(text) > 8192:            # per_motor 明细会随电机数增长，别把帧撑爆
+            text = text[:8192] + " …(截断)"
+        self._broadcast_telemetry({"type": "write_stats",
+                                   "t": time.time_ns(), "text": text})
 
     def _on_gamepad_event(self, msg: String):
         """手柄操作事件: 只读日志, 不参与 CAN 发送。"""
@@ -904,8 +919,11 @@ class GatewayNode(Node):
         elif cmd == CMD_TELEMETRY:             # 订阅遥测: 只读通道, 不发 CAN
             self._telemetry_flags[conn.fileno()] = True
             self._send(conn, encode_frame(FRAME_CMD_RESP, b"TELEMETRY"))
+            # state_hz 改成真实值：/arm/status 是 1 Hz（旧的 10.0 是遗留常量，界面据此
+            # 判断"状态流断了没有"时会偏乐观）。
             self._send(conn, encode_telemetry({"type": "hello", "ver": 1,
-                                               "state_hz": 10.0, "source": "jetson"}))
+                                               "state_hz": 1.0, "source": "jetson",
+                                               "jetson": f"{self._local_ip()}:{self._listen_port}"}))
             for mid in sorted(self._last_motor):
                 m = self._last_motor[mid]
                 st = m.header.stamp
