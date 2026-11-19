@@ -120,6 +120,13 @@ class SafetySupervisor:
             for h in self.health.values():
                 h.stale = False
                 h.miss_rounds = 0
+                # 2026-11-19 修复：复位必须重置静默计时基准，否则下一轮 poll 仍拿
+                # **闩锁前**最后一次查询的 waiting_since_ns 去算 silence，一复位
+                # 就立刻再闩（实测 20:52/21:00 两次复位后 0 秒内复发，#1 静默 254 ms）。
+                # 语义上复位时刻"没有在等的查询"，故清空 waiting、last_rx 记作复位时刻；
+                # 下一轮 note_tx 会重新计时，若那台仍不回，2~3 轮内该闩还是会闩。
+                h.waiting_since_ns = None
+                h.last_rx_ns = t_ns
             self._last_stop_ns.clear()
             self._emit(RESET, t_ns, 0, "人工复位")
             return True
