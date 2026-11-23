@@ -953,14 +953,47 @@ class GatewayNode(Node):
 
     @staticmethod
     def _local_ip() -> str:
+        """本机对外 IPv4；离线/靶场无默认路由时枚举接口，取不到返回空串。
+
+        2026-11-23：原实现在 connect(8.8.8.8) 失败时写死 192.168.31.114。靶场没有外网，
+        必然走这条分支——界面拿到的 Jetson 地址永远是旧网段，8899 的 gamepad-ctl /
+        输入映射请求全打到不存在的地址（实测日志：遥测源 real_bridge 192.168.31.114:8888）。
+        IP 不能写死：换网、开 AP、无网都必须拿当前真实地址。
+        """
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
+            # UDP connect 不发包，只让内核按默认路由选出口；有默认路由时最准。
             s.connect(("8.8.8.8", 80))
-            return s.getsockname()[0]
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
         except OSError:
-            return "192.168.31.114"
+            pass
         finally:
             s.close()
+        # 离线/靶场：没有默认路由。枚举本机接口，取第一个非回环 IPv4。
+        try:
+            import fcntl
+            import struct
+
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                for _idx, name in socket.if_nameindex():
+                    if name == "lo":
+                        continue
+                    try:
+                        packed = struct.pack("256s", name[:15].encode())
+                        addr = fcntl.ioctl(probe.fileno(), 0x8915, packed)[20:24]
+                        ip = socket.inet_ntoa(addr)
+                    except OSError:
+                        continue
+                    if ip and not ip.startswith("127."):
+                        return ip
+            finally:
+                probe.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
 
     def destroy_node(self):
         self._stop.set()

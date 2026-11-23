@@ -1307,15 +1307,41 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(f"data: {line}\n\n".encode())
 
 
+def _read_addr_conf() -> str | None:
+    """读同目录 jetson-addr.txt 的第一行非注释（host:port）；读不到返回 None。
+
+    2026-11-23 换网踩坑：bridge 原来把 Jetson 地址写死在 --jetson 默认值里，换网后如果不带参数直接
+    起桥，就会一直连旧 IP（日志 [bridge] 本次断连: timed out），界面 F5 也救不回来。所以没显式给
+    --jetson 时先读配置，配置也没有才退回实验室旧地址。
+    """
+    conf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jetson-addr.txt")
+    try:
+        with open(conf, "r", encoding="utf-8") as fp:
+            for line in fp:
+                s = line.strip()
+                if s and not s.startswith("#"):
+                    return s
+    except OSError:
+        pass
+    return None
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="只读遥测桥: Jetson TCP → 浏览器 SSE")
-    ap.add_argument("--jetson", default="192.168.31.114:8888",
-                    help="Jetson tcp_gateway 地址 (默认 192.168.31.114:8888)")
+    ap.add_argument("--jetson", default=None,
+                    help="Jetson tcp_gateway 地址 (默认读同目录 jetson-addr.txt；没有就报错，不猜 IP)")
     ap.add_argument("--listen", default="127.0.0.1:8899",
                     help="本机 HTTP 监听地址 (默认 127.0.0.1:8899，只绑本机)")
     ap.add_argument("--allow-commands", action="store_true",
                     help="允许 POST /cmd 发送语义关节指令；不加则整桥只读")
     args = ap.parse_args()
+    if not args.jetson:
+        args.jetson = _read_addr_conf() or ""
+    if not args.jetson:
+        # 不猜 IP：靶场有三种网络形态，猜错只会连到一个不存在的主机上白等超时。
+        print("[bridge] 没有可用的 Jetson 地址：先双击 V2\\找Jetson.bat 自动发现，"
+              "或在 V2\\jetson-addr.txt 里填一行 host:port", flush=True)
+        raise SystemExit(2)
     host, _, port_s = args.jetson.partition(":")
     lhost, _, lport_s = args.listen.partition(":")
     hub = Hub(host, int(port_s or 8888), allow_commands=args.allow_commands)
