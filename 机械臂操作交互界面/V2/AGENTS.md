@@ -1,6 +1,6 @@
 # 机械臂操作交互界面 V2 — 新版界面（AI 使用说明书）
 
-> 最后更新：2026-11-18；体量：≤12 KB/180 行；详细日志：[demo/日志/索引.md](demo/日志/索引.md)
+> 最后更新：2026-11-23；日志索引：[demo/日志/索引.md](demo/日志/索引.md)
 > 本目录是 V2 版本根：Windows 前端在 demo/；bridge/launcher 在本级；Jetson/IMU 细节见各自 AGENTS。
 
 ## 0. 定位与边界
@@ -14,13 +14,13 @@
 | 状态 | 结论 | 批准状态 | 证据（类型+句柄） | 有效条件 |
 |---|---|---|---|---|
 | 有效 | 用户入口 `打开当前界面.bat` → `demo_launcher.py` → Edge 应用窗 `demo/index.html?real=1`；file:// 与 http:// 的 localStorage 是两份。 | 未批 | demo_launcher.py | 换启动方式时 |
-| 有效 | `real_bridge.py` 默认只读；`--allow-commands` 才放行 `/cmd`；启动器自起时带，复用已有 bridge 时不改。 | 未批 | 代码；real_bridge.py、demo_launcher.py | 换 bridge 启动方式后 |
+| 有效 | `real_bridge.py` 默认只读，`--allow-commands` 才放行 `/cmd`；地址取自 `jetson-addr.txt`，连不通就扫网段自动发现并写回（STA/AP 已实测）。 | 未批 | real_bridge.py、demo_launcher.py；11-23 | 换网络方案后 |
 | 有效 | `--allow-commands` 不是运动许可：Jetson gateway `allow_joint_cmd`、controller `read_only` 仍是最终闸门。 | 未批 | 代码；real_bridge.py、Jetson AGENTS | 每次切栈 |
 | 有效 | 真实遥测：电机 0x06 → gateway 8888 → bridge `/events` SSE；命令 `/cmd` → 0x07；`ok:true` 只表示已写给网关，执行看 `/arm/cmd_result`。 | 未批 | 代码；core.js、real_bridge.py | 改协议/桥后 |
 | 有效 | IMU：daemon/ROS 1000 Hz → gateway 50 Hz → 界面 20 Hz 显示；身份认 UUID，不认 ttyUSB 编号。 | 未批 | 代码；core.js；IMU AGENTS | 换 IMU/daemon 后 |
 | 有效 | 顶栏「锁定」是浏览器本地急停锁存，只拦本界面发送；`#lockBanner` 是 controller `mode=6`，两者不同。 | 未批 | core.js、ui.js | 刷新/重启后 |
 | 有效 | 整臂锁定复位：`POST /reset` → 0x0E → `/safety_reset`；只清软件锁，不上力、不运动。 | 未批 | real_bridge.py | 每次复位 |
-| 有效 | 掉电确认门：只在**真实掉线**或 `lock_reason=1` 时开（后者边沿触发），`lock_reason=4` 不开门；门状态持久化 localStorage，刷新后仅在仍锁定时重开。门开只放行 3/4。 | 未批 | core.js rest-gate 段；2026-11-20 修 | 改判定后 |
+| 有效 | 掉电确认门：只在**真实掉线**或 `lock_reason=1` 时开（后者边沿触发），`lock_reason=4` 不开门；门状态存 localStorage，刷新后仅在仍锁定时重开。门开只放行 3/4。 | 未批 | core.js rest-gate 段；2026-11-20 修 | 改判定后 |
 | 有效 | 确认/纠圈通过后整臂仍锁定，必须再解锁；核对不通过不解门、解不了锁；门开着时整臂应真锁（fail-closed）。 | 未批 | 代码；ui.js、core.js；01 2026-11-15 | 每次掉电/上电 |
 | 有效 | 标定 `/calib`→0x0B→`/set_calib` 只改 registry 的显示坐标/限位/参考位/默认位置，不写电机零位、不发运动；成功后才落本地。 | 未批 | core.js、ui.js | 改标定链后 |
 | 有效 | `/registry`→0x0C、`/scan`→0x0D；设置页只同步名称/协议/减速比/方向，限位走安全页、坐标走标定页。 | 未批 | real_bridge.py、ui.js | 改 registry 后 |
@@ -32,7 +32,7 @@
 | 有效 | 输入映射无启用开关；捕获手柄只推 estop/disable；扳机轴 4/5 `dir=1`，松手阈值 `max(0.20, dz*0.8)`，双击 0.90 s，点动 10 Hz/基速 10°/s。映射文件在 Jetson `~/.config/armgo2/input-map.json`，界面经 8899 推送，**手柄不读界面**。 | 未批 | input.js、inputui.js | 改映射后 |
 | 有效 | 失能=掉力不是抱闸；0x80 后仍可能有排队 0x81 重新施力；界面无「使能」按钮，首次运动由 kind=3 恢复上力。 | 未批 | core.js；01 安全边界 | 每次失能/急停 |
 | 有效 | 曲线按样本时间戳分桶（IMU 20 Hz、电机 30 Hz），每图一条 `item.t`；真机无新鲜数据给 NaN/「—」，不拿 0 或虚拟正弦冒充。 | 未批 | 代码；ui.js、core.js | 改图表后 |
-| 待定 | SLDPRT 导入、IMU 设备清单下发仍未完成；手柄已实测（2026-11-18）。 | 未批 | 旧文 §4.1；README；01 | 完成并真机验证后改有效 |
+| 待定 | SLDPRT 导入、IMU 设备清单下发仍未完成。 | 未批 | 旧文 §4.1；README；01 | 完成并真机验证后改有效 |
 | 有效 | 2026-11-23 完成度「**受限可用**」：运动主链真机走通；三块空白＝标定 0x0B/限位 0x0A 未验证、录制导出 IMU 会话未跑、kind=7 无入口。 | 未批 | `功能完成度审计.md` | 跑完 L2/L3 后改 |
 | 有效 | **界面实际只发 kind=1/3/4/6**：相对移动走 kind1、回默认也走 kind1、kind2/5 无入口、kind7 已刻意移除（停止保持即恢复上力，「停止」= 使能）。 | 未批 | core.js:1057 注释 | 改命令入口后 |
 
@@ -45,7 +45,7 @@ cd 机械臂操作交互界面/V2 && python real_bridge.py  # 手动起桥（默
 curl http://127.0.0.1:8899/health               # 桥/链路快照
 ```
 
-- 启动器会检查 8899；已有 bridge 就复用，自己起的才带 `--allow-commands`，关窗后收回。
+- 启动器检查 8899：旧桥地址与配置一致**且 `link_up` 为真**才复用，否则杀掉重建（只比地址会复用死桥）；自己起的带 `--allow-commands`，关窗收回。
 - 界面无数据时先看 `/health` 与 `/state`，不要先点运动；真机角度无新鲜遥测时显示「—」。
 - 前端改完用 `node --check demo/js/*.js`，再用 Edge 跑一遍；`demo/` 无构建。
 
