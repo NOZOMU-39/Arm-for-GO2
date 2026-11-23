@@ -38,6 +38,7 @@ import socket
 import os
 import struct
 import subprocess
+import concurrent.futures
 import threading
 import time
 import urllib.error
@@ -117,6 +118,7 @@ class Hub:
         self._last_cmd_kind: int | None = None
         self._clients: set[queue.Queue] = set()
         self.link_up = False
+        self._fails = 0          # 连续失败次数：达到阈值就重新发现地址（换网后旧地址永远连不上）
         self.motors: dict[int, dict] = {}
         self.imus: dict[str, dict] = {}
         self.record: dict = {}
@@ -158,15 +160,49 @@ class Hub:
     def run_forever(self) -> None:
         backoff = 1.0
         while True:
+            ok = False
             try:
                 self._run_once()
+                ok = True          # 连上过（随后被对端断开）
             except (OSError, TimeoutError) as exc:
                 print(f"[bridge] 上游断开: {exc}", flush=True)
             self.link_up = False
             self._broadcast({"type": "link", "up": False})
+            # 2026-11-23 深夜实测：只重连同**一个**地址，换网/切 Jetson AP 之后
+            # 旧地址永远连不上，界面就一直"未接通"（F5 只重连 SSE，不起作用）。
+            # 连续 3 次**连接失败**就重读配置；配置地址也不通就扫本机网段，找到写回配置。
+            if ok:
+                self._fails = 0
+            else:
+                self._fails += 1
+                if self._fails >= 3:
+                    self._fails = 0
+                    self._rediscover()
             time.sleep(backoff)
             backoff = min(5.0, backoff * 1.5)
 
+    def _rediscover(self) -> None:
+        """换网/切 AP 后重新找 Jetson：先重读配置，再探测，最后扫网段。任何异常都不能打死上游线程。"""
+        try:
+            """换网/切 AP 后重新找 Jetson：先重读配置，再探测，最后扫网段。"""
+            conf = _read_addr_conf()
+            if conf and conf != f"{self.jetson}:{self.port}":
+                host, _, port_s = conf.partition(":")
+                self.jetson, self.port = host, int(port_s or 8888)
+                print(f"[bridge] 配置地址已变，改用 {self.jetson}:{self.port}", flush=True)
+            if probe_gateway(self.jetson, self.port):
+                return
+            print(f"[bridge] {self.jetson}:{self.port} 连不通，扫描本机网段找 Jetson…", flush=True)
+            found = discover_jetson()
+            if not found:
+                print("[bridge] 没扫到 Jetson，等网络恢复后再试", flush=True)
+                return
+            host, _, port_s = found.partition(":")
+            self.jetson, self.port = host, int(port_s or 8888)
+            write_jetson_addr(found)
+            print(f"[bridge] 找到 Jetson：{found}（已写回 jetson-addr.txt）", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[bridge] 重新发现地址失败: {exc}", flush=True)
     def _run_once(self) -> None:
         s = socket.create_connection((self.jetson, self.port), timeout=5)
         s.settimeout(10)
@@ -1355,6 +1391,101 @@ def main() -> None:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+
+
+
+
+# ---------- 换网/切 AP 后的地址重新发现（与 demo_launcher.py 同一套判据） ----------
+def read_addr_conf() -> str | None:
+    """读同目录 jetson-addr.txt 的第一条非注释行（host:port）。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jetson-addr.txt")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                t = line.strip()
+                if t and not t.startswith("#"):
+                    return t
+    except OSError:
+        pass
+    return None
+
+
+def write_jetson_addr(addr: str) -> None:
+    """保留注释行，只替换第一条非注释行；没有就追加。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jetson-addr.txt")
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    out: list[str] = []
+    done = False
+    for line in lines:
+        if not done and line.strip() and not line.strip().startswith("#"):
+            out.append(addr)
+            done = True
+        else:
+            out.append(line)
+    if not done:
+        out.append(addr)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(out) + "\n")
+    except OSError:
+        pass
+
+
+def probe_gateway(host: str, port: int = 8888, timeout: float = 0.35) -> bool:
+    """连上并订阅一帧遥测，收到数据才算真网关。帧头长度含类型字节。"""
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as s:
+            payload = b"\x0a\x20"
+            s.sendall((len(payload) + 1).to_bytes(2, "big") + b"\x01" + payload)
+            s.settimeout(2.0)
+            return len(s.recv(4096)) > 0
+    except OSError:
+        return False
+
+
+def local_subnets() -> list[str]:
+    """本机 IPv4 所在 /24 前缀（排除回环与 169.254 链路本地）。"""
+    out: list[str] = []
+    try:
+        txt = subprocess.run(["ipconfig"], capture_output=True, text=True,
+                             encoding="gbk", errors="replace", timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return out
+    import re
+    for m in re.finditer(r"IPv4[^\d]*?(\d+\.\d+\.\d+)\.\d+", txt):
+        prefix = m.group(1)
+        if prefix.startswith("127.") or prefix.startswith("169.254."):
+            continue
+        if prefix not in out:
+            out.append(prefix)
+    return out
+
+
+def discover_jetson(timeout_s: float = 12.0) -> str | None:
+    """扫本机所有 /24 网段的 8888，返回第一个真网关。"""
+    prefixes = local_subnets()
+    if not prefixes:
+        return None
+    found: str | None = None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=64) as pool:
+        futures = {
+            pool.submit(probe_gateway, f"{p}.{i}", 8888): f"{p}.{i}"
+            for p in prefixes for i in range(1, 255)
+        }
+        for fut in concurrent.futures.as_completed(futures, timeout=timeout_s):
+            try:
+                if fut.result():
+                    found = f"{futures[fut]}:8888"
+                    break
+            except Exception:
+                continue
+        for fut in futures:
+            fut.cancel()
+    return found
 
 
 if __name__ == "__main__":

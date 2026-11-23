@@ -181,7 +181,10 @@ def start_bridge() -> subprocess.Popen | None:
     if h:
         want = read_jetson_addr()
         have = str(h.get("jetson") or "")
-        if have == want:
+        # 2026-11-23 深夜实测：只比地址不够。切到 Jetson AP 后配置与旧桥都还是 STA 的
+        # 192.168.137.247，两者"一致"，于是这里直接复用了一个**连不上**的旧桥，界面永远
+        # 显示未接通（bridge 日志反复 "上游断开: timed out"）。必须同时要求 link_up 为真。
+        if have == want and h.get("link_up"):
             return None
         # 2026-11-23 实测踩坑：换网后只改 jetson-addr.txt 不会生效，因为旧 bridge 还在 8899 上连旧 IP，
         # 界面日志会显示「遥测源 real_bridge <旧IP>」，点 F5 也没用（F5 只重连 SSE，不重启桥）。
