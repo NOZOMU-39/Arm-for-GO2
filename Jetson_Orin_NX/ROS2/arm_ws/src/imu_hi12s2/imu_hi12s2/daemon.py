@@ -49,8 +49,16 @@ DEFAULTS = {
     # 2026-11-17：CH340 端点假死时，重开 tty 永远无效（内核无错误、open 成功、就是没数据）。
     # 连续 N 次「无新帧→重连」后才做一次父 HUB 复位（等价 ch340_recover），把 10 分钟空转压到 ~10 s。
     # 只复位父 HUB，绝不 reset CH340 芯片；有订阅/录制时不自动复位，只 WARN。
-    "auto_usb_reset": True,
-    "usb_reset_after": 2,
+    # 2026-11-23：进程内自复位从来没生效过——本进程以 nvidia 运行，对 /dev/bus/usb/*
+    # 没有写权限（root:root 0664），且"有订阅者/在录制时不复位"的闸门在运行期恒为真。
+    # 改为：窗口内重连次数超预算即判定通道失效并退出，由 systemd 先用 root 的
+    # imu-hub-reset.service 复位父 HUB 再拉起本进程（权限归 root，单一职责）。
+    #
+    # 判据必须用「窗口内重连次数」而不是「连续几次无帧」：CH340 有一种半死状态——
+    # 每次重连都能读到零星几帧、随后再次卡死，出帧就把连续计数清零，永远攒不到阈值
+    # （2026-11-23 实测：muzzle 连续重连 19 次仍未触发退出，界面上表现为曲线断续）。
+    "wedge_reconnect_window_s": 60.0,
+    "wedge_reconnect_budget": 5,
 }
 
 
@@ -135,6 +143,7 @@ class DeviceWorker(object):
         self.frames = 0
         self.reconnects = 0
         self.empty_reconnects = 0         # 连续「重连成功但没有帧」的次数；有帧即清零
+        self.reconnect_times = []         # 「无新帧/读失败」重连的时间戳，供窗口判据使用
         self.last_data_ts = time.time()   # 帧数不动就报警（USB 重枚举后 daemon 曾假活 12h）
         self.stalled = False
         self.reconnecting = False
@@ -489,22 +498,39 @@ class Daemon(object):
         w.stalled = True
         w.last_error = reason
         w.reconnecting = True
-        # 「节点在、就是没帧」是端点假死：重开 tty 无效，攒够次数就复位 USB 端口。
+        # 「节点在、就是没帧」是端点假死：重开 tty 永远无效
+        # （open 成功、select 可读、读回 0 字节——2026-11-07 与 2026-11-23 两次实测）。
+        # 本进程没有复位 /dev/bus/usb 的权限，所以不再尝试；连续 N 次无帧即退出，
+        # 把「复位父 HUB + 重启」交给 systemd：Restart=on-failure +
+        # Wants=imu-hub-reset.service 保证每次拉起前先由 root 复位一次。
         if "无新帧" in reason or "读失败" in reason:
             w.empty_reconnects += 1
-            if (self.cfg.get("auto_usb_reset") and
-                    w.empty_reconnects >= int(self.cfg.get("usb_reset_after", 2))):
-                w.empty_reconnects = 0
-                self._reset_parent_hub(w)
+            now = time.time()
+            win = float(self.cfg.get("wedge_reconnect_window_s", 60.0))
+            budget = int(self.cfg.get("wedge_reconnect_budget", 5))
+            w.reconnect_times.append(now)
+            w.reconnect_times = [t for t in w.reconnect_times if now - t <= win]
+            if budget > 0 and len(w.reconnect_times) >= budget:
+                self.log("ERROR 设备 %s（%s）%.0f 秒内已重连 %d 次，判定通道失效"
+                         "（半死或楔死，重开 tty 无效）；退出进程交由 systemd 复位 HUB 并重启"
+                         % (w.dev, w.role, win, len(w.reconnect_times)))
+                try:
+                    if self.writer is not None:
+                        self.writer.flush()
+                except Exception:                   # noqa: BLE001
+                    pass
+                os._exit(1)
         self.log("WARN 设备 %s（%s）%s：开始自动重连（按 UUID 找回）" % (w.dev, w.role, reason))
         threading.Thread(target=self.reconnect_loop, args=(w,), daemon=True,
                          name="reconnect-%s" % os.path.basename(w.dev)).start()
 
     def _reset_parent_hub(self, w):
-        """只复位 CH340 的**父 HUB**，绝不 reset CH340 自己（ch340_recover.py 的结论）。
+        """【2026-11-23 停用，daemon 不再调用】只复位 CH340 的**父 HUB** 的实现。
 
-        运行中（有订阅者或正在录制）默认不复位，避免打断数据；开机/人工 rescan 时
-        没有订阅、没有录制，才允许自动复位。复位本身放线程里 join(3 s)，挂起也不拖死主循环。
+        停用原因（实测）：本进程以 nvidia 运行，/dev/bus/usb/* 是 root:root 0664，
+        os.open(path, O_WRONLY) 必然 PermissionError；叠加"有订阅者/在录制时不复位"
+        的闸门，运行期永远走不到。保留此函数仅供人工排查时对照，
+        自动复位已改由 root 的 imu-hub-reset.service 承担（daemon 退出后由 systemd 拉起）。
         """
         if self.subscribers or self.writer is not None:
             self.log("WARN %s 疑似楔死；正在采集/录制，跳过自动复位，只做重连" % w.dev)

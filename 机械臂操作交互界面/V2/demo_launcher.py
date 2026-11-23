@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,103 @@ BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 BRIDGE = BASE / "real_bridge.py"
 DEMO = BASE / "demo" / "index.html"
 BRIDGE_LOG = Path(tempfile.gettempdir()) / "armgo2_demo_bridge.log"
+# 靶场网络切换：地址只写在 jetson-addr.txt 里，代码不写死任何 IP（2026-11-23 用户定：
+# IP 写死风险极大，现在和未来都不行——靶场有热点级联、Jetson 自开 AP、无网三种形态）。
+# 配置缺失或探不通时，start_bridge() 会自动扫本机各 /24 网段的 8888 并写回配置。
+JETSON_CONF = BASE / "jetson-addr.txt"
+DEFAULT_JETSON = ""   # 空 = 没有可用地址，交给自动发现；不要再填具体 IP
+
+
+def read_jetson_addr() -> str:
+    """读 V2/jetson-addr.txt（第一行非注释即 host:port）；缺失时用实验室默认值。"""
+    try:
+        for line in JETSON_CONF.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                return line
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+    return DEFAULT_JETSON
+
+
+def write_jetson_addr(addr: str) -> None:
+    """把发现到的地址写回 jetson-addr.txt：保留所有注释行，只替换第一条非注释行。"""
+    try:
+        lines = JETSON_CONF.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = ["# Jetson tcp_gateway 地址（host:port）——换网后只改这一行"]
+    out: list[str] = []
+    done = False
+    for line in lines:
+        if not done and line.strip() and not line.strip().startswith("#"):
+            out.append(addr)
+            done = True
+        else:
+            out.append(line)
+    if not done:
+        out.append(addr)
+    try:
+        JETSON_CONF.write_text("\n".join(out) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def probe_gateway(host: str, port: int = 8888, timeout: float = 0.35) -> bool:
+    """连上并订阅一帧遥测，能收到数据才算真网关（避免把别的 8888 服务误当成 Jetson）。"""
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as s:
+            payload = b"\x0a\x20"
+            # 帧头长度含类型字节：写 len(payload) 会让网关解析错位、一帧都不回（2026-11-23 实测踩过）。
+            s.sendall((len(payload) + 1).to_bytes(2, "big") + b"\x01" + payload)
+            s.settimeout(2.0)
+            return len(s.recv(4096)) > 0
+    except OSError:
+        return False
+
+
+def local_subnets() -> list[str]:
+    """本机 IPv4 网卡所在的 /24 前缀（排除回环与 169.254 链路本地）。"""
+    out: list[str] = []
+    try:
+        txt = subprocess.run(["ipconfig"], capture_output=True, text=True, timeout=8).stdout
+    except Exception:
+        return out
+    for m in re.finditer(r"IPv4[^\d]*?(\d+\.\d+\.\d+\.\d+)", txt):
+        ip = m.group(1)
+        if ip.startswith("127.") or ip.startswith("169.254."):
+            continue
+        pfx = ".".join(ip.split(".")[:3])
+        if pfx not in out:
+            out.append(pfx)
+    return out
+
+
+def discover_jetson(timeout_s: float = 10.0) -> str | None:
+    """扫本机所在 /24 网段的 8888，返回第一个真正能吐遥测的 host:port。
+
+    靶场网络每次都不一样（手机热点 / 电脑热点 / Jetson AP），IP 会变，不能靠人记住。
+    """
+    import concurrent.futures
+
+    cands = [f"{p}.{i}" for p in local_subnets() for i in range(1, 255)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=64) as ex:
+        futs = {ex.submit(probe_gateway, h): h for h in cands}
+        try:
+            for f in concurrent.futures.as_completed(futs, timeout=timeout_s):
+                try:
+                    if f.result():
+                        for x in futs:
+                            x.cancel()
+                        return f"{futs[f]}:8888"
+                except Exception:
+                    continue
+        except Exception:
+            pass
+    return None
+
+
 HEALTH = "http://127.0.0.1:8899/health"
 EDGE_CANDIDATES = [
     Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
@@ -52,16 +151,65 @@ def wait_health(timeout_s: float = 20.0) -> dict | None:
     return None
 
 
+def kill_bridge_on_port(port: int = 8899) -> bool:
+    """杀掉占用 port 的进程（Windows netstat+taskkill）。换网后旧 bridge 会一直连旧 IP，必须换掉。"""
+    try:
+        out = subprocess.run(["netstat", "-ano", "-p", "TCP"],
+                             capture_output=True, text=True, timeout=8).stdout
+    except Exception:
+        return False
+    killed = False
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 5 or f":{port}" not in parts[1] or parts[3].upper() != "LISTENING":
+            continue
+        pid = parts[4]
+        if not pid.isdigit() or int(pid) == 0:
+            continue
+        try:
+            subprocess.run(["taskkill", "/PID", pid, "/F"],
+                           capture_output=True, text=True, timeout=8)
+            killed = True
+        except Exception:
+            pass
+    return killed
+
+
 def start_bridge() -> subprocess.Popen | None:
-    """只有 8899 没有现成 bridge 时才起；返回 None 表示复用别人的。"""
-    if health():
-        return None
+    """只有 8899 没有现成 bridge（或它连的 Jetson 与配置不一致）时才起；返回 None 表示复用别人的。"""
+    h = health()
+    if h:
+        want = read_jetson_addr()
+        have = str(h.get("jetson") or "")
+        if have == want:
+            return None
+        # 2026-11-23 实测踩坑：换网后只改 jetson-addr.txt 不会生效，因为旧 bridge 还在 8899 上连旧 IP，
+        # 界面日志会显示「遥测源 real_bridge <旧IP>」，点 F5 也没用（F5 只重连 SSE，不重启桥）。
+        # 所以这里发现地址不一致就杀掉旧桥，用新地址重建。
+        kill_bridge_on_port(8899)
+        for _ in range(20):
+            if not health():
+                break
+            time.sleep(0.2)
+    addr = read_jetson_addr()
+    # 靶场网络每次都不同（手机热点/电脑热点/Jetson AP），IP 会变，不能靠人记住：
+    # 配置里的地址连不通就自动扫本机所在网段，找到真网关后写回配置。
+    _host, _, _port_s = addr.partition(":")
+    if not probe_gateway(_host, int(_port_s or 8888)):
+        print(f"[launcher] {addr} 连不通，扫描本机网段找 Jetson…", flush=True)
+        found = discover_jetson()
+        if found:
+            addr = found
+            write_jetson_addr(found)
+            print(f"[launcher] 找到 Jetson：{found}（已写回 jetson-addr.txt）", flush=True)
+        else:
+            print("[launcher] 没扫到 Jetson，仍用配置地址启动（界面会显示未接通）", flush=True)
     if FROZEN:
-        cmd = [sys.executable, "--bridge"]
+        cmd = [sys.executable, "--bridge", "--jetson", addr]
     else:
         if not BRIDGE.exists():
             raise FileNotFoundError(str(BRIDGE))
-        cmd = [sys.executable, str(BRIDGE), "--allow-commands"]
+        cmd = [sys.executable, str(BRIDGE), "--allow-commands", "--jetson", addr]
     log = open(BRIDGE_LOG, "ab", buffering=0)
     return subprocess.Popen(
         cmd,
@@ -122,7 +270,7 @@ if __name__ == "__main__":
     if "--bridge" in sys.argv[1:]:
         # PyInstaller 打包后，启动器用同一个 exe 拉第二个进程跑桥；
         # 不能依赖外部 python/real_bridge.py，所以走这个内部分支。
-        sys.argv = [sys.argv[0], "--allow-commands"]
+        sys.argv = [sys.argv[0], "--allow-commands", "--jetson", read_jetson_addr()]
         from real_bridge import main as bridge_main
         bridge_main()
         raise SystemExit(0)
