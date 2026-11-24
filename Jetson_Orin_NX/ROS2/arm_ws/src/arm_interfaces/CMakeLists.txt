@@ -24,6 +24,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/SetRegistry.srv"
   "srv/RemoveRegistryEntry.srv"
   "srv/SafetyReset.srv"
+  "srv/RecordControl.srv"
   DEPENDENCIES std_msgs
 )
 

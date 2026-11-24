@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import queue
 import socket
@@ -69,6 +70,30 @@ LIMITS_ACK_TIMEOUT_ERR = "限位写入未收到回执（网关/控制器超时�
 # IMU 会话下载到本机：大文件走 Jetson input-map-sync(8899) 的 HTTP 文件接口，
 # 不经过网关、不占用控制连接；默认按用户习惯放 D 盘。
 DOWNLOAD_ROOT = Path(os.environ.get("ARMG02_DOWNLOAD_DIR") or r"D:\CodexCache\ArmGO2_imu")
+
+# 桥的小设置（只存「上次选过的保存目录」这类界面偏好）：不存任何运动/安全参数。
+SETTINGS = Path(os.environ.get("LOCALAPPDATA") or ".") / "ArmGO2" / "bridge-settings.json"
+
+
+def load_settings() -> dict:
+    try:
+        with open(SETTINGS, "r", encoding="utf-8") as fh:
+            obj = json.load(fh)
+        return obj if isinstance(obj, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(patch: dict) -> None:
+    obj = load_settings()
+    obj.update(patch or {})
+    try:
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SETTINGS.with_suffix(".tmp")
+        tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, SETTINGS)
+    except OSError:
+        pass
 
 # imu_core/record.py 的 imu-record-v1：64 B/条，全小端。
 IMU_RECORD = struct.Struct("<QII3f3f4fHb5x")
@@ -129,6 +154,8 @@ class Hub:
         self.downloads: dict[str, dict] = {}
         self.exports: dict[str, dict] = {}
         self._download_lock = threading.Lock()
+        # 上次选过的保存目录：下次弹目录框直接定位到这里（用户要求「每次自己选」，但不要每次翻文件夹）
+        self._last_dir = str(load_settings().get("download_dir") or "")
 
     # ---------- 订阅 ----------
     def subscribe(self) -> queue.Queue:
@@ -588,18 +615,25 @@ class Hub:
                 raise OSError(f"录制控制发送失败: {exc}") from exc
             return {"ok": True, "sent": True, "op": obj.get("op")}
 
-    # ---------- IMU 会话下载到 Windows ----------
-    def start_download(self, name: str) -> dict:
-        """从 Jetson input-map-sync(8899) 拉一整段会话到 DOWNLOAD_ROOT/<name>。
+    # ---------- 会话下载到 Windows ----------
+    def start_download(self, name: str, dest: str = "") -> dict:
+        """从 Jetson input-map-sync(8899) 拉一整段会话（电机帧 + IMU 帧 + channels.json）。
 
-        走独立 HTTP 线程，不占 8888 控制连接；文件名由 Jetson 端列目录给出，
-        本地只接受单层目录名，防止路径穿越。
+        dest 为空时落到默认根 DOWNLOAD_ROOT/<name>；界面每次弹目录框，选中的就是 dest。
+        走独立 HTTP 线程，不占 8888 控制连接；文件名由 Jetson 端递归列目录给出
+        （会话里可能有 imu/<时间戳>_imu/base.bin 这种子路径）。
         """
         if not self.link_up:
             return {"ok": False, "error": "遥测链路未连接"}
         name = str(name or "")
         if not name or Path(name).name != name:
             return {"ok": False, "error": "会话名非法"}
+        if dest:
+            if not os.path.isabs(str(dest)):
+                return {"ok": False, "error": "保存目录必须是绝对路径"}
+            target = Path(str(dest)) / name
+        else:
+            target = DOWNLOAD_ROOT / name
         with self._download_lock:
             for job, st in self.downloads.items():
                 if st.get("session") == name and st.get("state") == "running":
@@ -608,10 +642,11 @@ class Hub:
             self.downloads[job] = {
                 "job": job, "session": name, "state": "running",
                 "done_bytes": 0, "total_bytes": 0, "files": [], "current": "",
-                "path": str(DOWNLOAD_ROOT / name), "error": "", "started": time.time(),
+                "path": str(target), "error": "", "started": time.time(),
             }
-        threading.Thread(target=self._download_session, args=(job, name), daemon=True).start()
-        return {"ok": True, "job": job, "state": "running"}
+        threading.Thread(target=self._download_session, args=(job, name, str(target)),
+                         daemon=True).start()
+        return {"ok": True, "job": job, "state": "running", "path": str(target)}
 
     def download_status(self, job: str) -> dict:
         with self._download_lock:
@@ -619,13 +654,18 @@ class Hub:
             return dict(st) if st else {"ok": False, "error": "下载任务不存在"}
 
     def pick_folder(self) -> dict:
-        """Windows 原生选文件夹对话框（浏览器 file:// 的目录选择器会被系统目录拦）。"""
+        """Windows 原生选文件夹对话框（浏览器 file:// 的目录选择器会被系统拦）。
+
+        每次下载都弹一次（用户要求地址自己选），但默认定位到上次选过的目录。
+        """
+        last = self._last_dir or str(DOWNLOAD_ROOT)
+        esc = str(last).replace("'", "''")
         script = (
             "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
             "Add-Type -AssemblyName System.Windows.Forms; "
             "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
-            "$d.Description = '选择 IMU 数据保存文件夹'; "
-            "$d.SelectedPath = 'D:\\CodexCache\\ArmGO2_imu'; "
+            "$d.Description = '选择会话保存文件夹'; "
+            "$d.SelectedPath = '" + esc + "'; "
             "$d.ShowNewFolderButton = $true; "
             "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
             "[Console]::Out.Write($d.SelectedPath) }"
@@ -639,6 +679,8 @@ class Hub:
                 creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
             path = p.stdout.decode("utf-8", "replace").strip()
             if path and os.path.isdir(path):
+                self._last_dir = path
+                save_settings({"download_dir": path})
                 return {"ok": True, "path": path}
             return {"ok": False, "cancelled": True}
         except Exception as exc:  # noqa: BLE001
@@ -832,14 +874,17 @@ class Hub:
             print(f"[bridge] IMU 导出失败 {name}: {exc}", flush=True)
 
     def delete_remote_session(self, name: str) -> dict:
-        """删除 Jetson ~/imu_data/<name>；真正的路径校验和「录制中拒绝」在 Jetson 端。"""
+        """删除 Jetson ~/arm_sessions/<name>（电机帧+IMU 帧整段）。
+
+        真正的路径校验和「没收尾的会话拒绝删除」在 Jetson 端（缺 channels.json 即视为未完）。
+        """
         if not self.link_up:
             return {"ok": False, "error": "遥测链路未连接"}
         name = str(name or "")
         if not name or Path(name).name != name:
             return {"ok": False, "error": "会话名非法"}
         req = urllib.request.Request(
-            f"http://{self.jetson}:8899/api/imu-delete",
+            f"http://{self.jetson}:8899/api/session-delete",
             data=json.dumps({"session": name}, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json"}, method="POST")
         try:
@@ -853,49 +898,97 @@ class Hub:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"Jetson 删除失败: {exc}"}
 
-    def _download_session(self, job: str, name: str) -> None:
+    def _download_session(self, job: str, name: str, dest: str) -> None:
         base = f"http://{self.jetson}:8899"
         q = urllib.parse.urlencode
-        dest = DOWNLOAD_ROOT / name
+        outdir = Path(dest)
         try:
-            with urllib.request.urlopen(base + "/api/imu-files?" + q({"session": name}), timeout=15) as resp:
+            # 先让 Jetson 把原始帧解成 CSV：协议解析的唯一实现是 export_session.py，
+            # 电脑侧只读它产出的 CSV；导出失败不挡原始帧下载，但结果会写进 manifest。
+            export_info = None
+            try:
+                req = urllib.request.Request(
+                    base + "/api/session-export",
+                    data=json.dumps({"session": name}, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=900) as resp:
+                    export_info = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                try:
+                    export_info = json.loads(exc.read().decode("utf-8"))
+                except Exception:
+                    export_info = {"ok": False, "error": "HTTP %d" % exc.code}
+            except Exception as exc:  # noqa: BLE001 导出失败降级为「只下原始帧」
+                export_info = {"ok": False, "error": str(exc)}
+            with self._download_lock:
+                self.downloads[job]["export"] = export_info
+            with urllib.request.urlopen(base + "/api/session-files?" + q({"session": name}),
+                                        timeout=30) as resp:
                 listing = json.loads(resp.read().decode("utf-8"))
-            files = listing.get("files") or []
+            files = [f for f in (listing.get("files") or []) if f.get("sha256")]
             if not listing.get("ok") or not files:
-                raise OSError("Jetson 没有返回该会话的文件列表")
+                raise OSError("Jetson 没有返回该会话的文件清单")
             total = sum(int(f.get("size") or 0) for f in files)
             with self._download_lock:
                 self.downloads[job].update(total_bytes=total, files=[])
-            dest.mkdir(parents=True, exist_ok=True)
+            outdir.mkdir(parents=True, exist_ok=True)
             done = 0
+            manifest = []
             for f in files:
-                fn = str(f.get("name") or "")
-                if not fn or Path(fn).name != fn:
+                rel = str(f.get("name") or "")
+                parts = [p for p in rel.split("/") if p]
+                if not parts or any(p in (".", "..") for p in parts):
                     continue
-                url = base + "/api/imu-file?" + q({"session": name, "file": fn})
-                tmp = dest / (fn + ".part")
+                url = base + "/api/session-file?" + q({"session": name, "file": rel})
+                local = outdir.joinpath(*parts)
+                local.parent.mkdir(parents=True, exist_ok=True)
+                tmp = local.with_name(local.name + ".part")
+                digest = hashlib.sha256()
+                got = 0
                 with self._download_lock:
-                    self.downloads[job]["current"] = fn
-                with urllib.request.urlopen(url, timeout=30) as resp, open(tmp, "wb") as fh:
+                    self.downloads[job]["current"] = rel
+                with urllib.request.urlopen(url, timeout=120) as resp, open(tmp, "wb") as fh:
                     while True:
                         chunk = resp.read(1024 * 1024)
                         if not chunk:
                             break
                         fh.write(chunk)
+                        digest.update(chunk)
+                        got += len(chunk)
                         done += len(chunk)
                         with self._download_lock:
                             self.downloads[job]["done_bytes"] = done
-                os.replace(tmp, dest / fn)
+                os.replace(tmp, local)
+                local_sha = digest.hexdigest()
+                remote_sha = str(f.get("sha256") or "")
+                item = {"name": rel, "size": got, "sha256_local": local_sha,
+                        "sha256_remote": remote_sha, "match": local_sha == remote_sha}
+                manifest.append(item)
                 with self._download_lock:
-                    self.downloads[job]["files"].append({"name": fn, "size": int(f.get("size") or 0)})
+                    self.downloads[job]["files"].append(item)
+            ok_all = bool(manifest) and len(manifest) == len(files) and all(
+                m.get("match") for m in manifest)
+            doc = {
+                "schema": "armgo2-download-manifest-v1",
+                "session": name,
+                "source": f"{self.jetson}:8899",
+                "downloaded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "root": str(outdir),
+                "all_match": ok_all,
+                "export": export_info,
+                "files": manifest,
+            }
+            (outdir / "manifest.json").write_text(
+                json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
             with self._download_lock:
                 self.downloads[job].update(state="completed", current="", done_bytes=done,
-                                           finished=time.time())
-            print(f"[bridge] IMU 会话已下载: {dest}", flush=True)
+                                           finished=time.time(), all_match=ok_all,
+                                           mismatch=[m["name"] for m in manifest if not m["match"]])
+            print(f"[bridge] 会话已下载并逐文件核对: {outdir} 全部一致={ok_all}", flush=True)
         except Exception as exc:  # noqa: BLE001 下载线程不能把桥带崩
             with self._download_lock:
                 self.downloads[job].update(state="error", error=str(exc), finished=time.time())
-            print(f"[bridge] IMU 会话下载失败 {name}: {exc}", flush=True)
+            print(f"[bridge] 会话下载失败 {name}: {exc}", flush=True)
 
     def snapshot_events(self) -> list[dict]:
         with self._lock:
@@ -1031,7 +1124,8 @@ class Handler(BaseHTTPRequestHandler):
                 obj = json.loads(self.rfile.read(n).decode("utf-8"))
                 if not isinstance(obj, dict):
                     raise ValueError("body must be object")
-                res = self.hub.start_download(str(obj.get("name") or ""))
+                res = self.hub.start_download(str(obj.get("name") or ""),
+                                              str(obj.get("dest") or ""))
                 body = json.dumps(res, ensure_ascii=False).encode()
                 code = 200 if res.get("ok") else 409
             except (ValueError, TypeError, json.JSONDecodeError) as exc:

@@ -728,12 +728,17 @@ window.APP = window.APP || {};
       r.usageBytes = Number(obj.usage_bytes) || 0;
       r.quotaGb = Number(obj.quota_gb) || 0;
       r.sessions = (obj.sessions || []).slice().sort(function (a, b) {
-        return String(b.created || "").localeCompare(String(a.created || ""));
+        return (Number(b.created) || 0) - (Number(a.created) || 0);
       }).map(function (s) {
+        var chans = (s.streams || []).map(function (st) {
+          return st.kind === "motor" ? ("#" + st.id) : ("IMU " + st.id);
+        });
         return {
           name: s.name || "", dir: s.path || s.name || "",
           start: s.created || "", sizeMB: (Number(s.size) || 0) / (1024 * 1024),
-          keep: !!s.keep, state: s.state || "", dur: null, channels: [], real: true
+          keep: !!s.keep, state: s.state || "",
+          dur: (typeof s.duration_s === "number" ? s.duration_s : null),
+          channels: chans, real: true
         };
       });
       var sig = JSON.stringify({ a: r.active, t: r.tag, d: r.dir, s: r.sessions.map(function (x) {
@@ -744,20 +749,48 @@ window.APP = window.APP || {};
       bus.emit("rec-changed");
     },
     downloadSession: function (name) {
-      if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能导出"); return; }
+      if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能下载"); return; }
       if (!APP.real.jetsonHost) { log.error("还没有拿到 Jetson 地址，先等真机连接"); return; }
       var self = this;
-      log.info("选择保存位置和格式：" + name);
-      fetch(realUrl() + "/record/save-dialog?name=" + encodeURIComponent(name))
+      log.info("选择保存文件夹：" + name);
+      fetch(realUrl() + "/record/pick-folder")
         .then(function (r) { return r.json(); })
         .then(function (j) {
           if (!j || !j.ok) {
-            if (!(j && j.cancelled)) log.error("保存对话框失败：" + ((j && j.error) || "未知原因"));
+            if (!(j && j.cancelled)) log.error("选择文件夹失败：" + ((j && j.error) || "未知原因"));
             return;
           }
-          log.info("保存为 " + j.format.toUpperCase() + "：" + j.path);
-          self.exportSession(name, j.format, j.path);
-        }).catch(function (e) { log.error("保存对话框请求失败：" + e.message); });
+          log.info("下载到 " + j.path + "/" + name);
+          self.realDownload(name, j.path);
+        }).catch(function (e) { log.error("文件夹选择请求失败：" + e.message); });
+    },
+    realDownload: function (name, dest) {
+      fetch(realUrl() + "/record/download", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name, dest: dest })
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j || !j.ok) { log.error("下载启动失败：" + ((j && j.error) || "未知原因")); return; }
+        log.info("开始下载 " + name + " → " + (j.path || dest));
+        var lastPct = -1;
+        var timer = setInterval(function () {
+          fetch(realUrl() + "/record/download?job=" + encodeURIComponent(j.job))
+            .then(function (r) { return r.json(); })
+            .then(function (st) {
+              if (!st) return;
+              if (st.state === "completed") {
+                clearInterval(timer);
+                if (st.all_match) log.ok("下载完成：" + st.path + "（逐文件 sha256 全部一致）");
+                else log.error("下载完成但校验不一致：" + ((st.mismatch || []).join(", ") || "文件数不符") + " → " + st.path);
+              } else if (st.state === "error") {
+                clearInterval(timer);
+                log.error("下载失败：" + (st.error || "未知原因"));
+              } else {
+                var pct = st.total_bytes ? Math.floor(st.done_bytes * 100 / st.total_bytes) : 0;
+                if (pct >= lastPct + 10) { lastPct = pct; log.info("下载 " + name + "：" + pct + "% · " + (st.current || "")); }
+              }
+            }).catch(function () {});
+        }, 500);
+      }).catch(function (e) { log.error("下载请求失败：" + e.message); });
     },
     exportSession: function (name, fmt, dest) {
       if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能导出"); return; }
@@ -788,7 +821,7 @@ window.APP = window.APP || {};
     },
     deleteSession: function (name) {
       if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能删除"); return; }
-      APP.ui.confirm("删除 Jetson 会话", "删除 " + name + "？\n目录会从 ~/imu_data 永久删除，不能恢复。", "删除").then(function (ok) {
+      APP.ui.confirm("删除 Jetson 会话", "删除 " + name + "？\n目录会从 ~/arm_sessions 永久删除，不能恢复。", "删除").then(function (ok) {
         if (!ok) return;
         fetch(realUrl() + "/record/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name }) })
           .then(function (r) { return r.json(); })
@@ -824,7 +857,9 @@ window.APP = window.APP || {};
         var d0 = new Date();
         function p0(n) { return String(n).length < 2 ? "0" + n : String(n); }
         var realTag = tag || ("rec_" + p0(d0.getHours()) + p0(d0.getMinutes()) + p0(d0.getSeconds()));
-        this.realRecord("start", { tag: realTag });
+        var items = (store.cfg.record && store.cfg.record.items) || [];
+        if (!items.length) { log.error("录制没有选中任何通道：先在左侧『录制』里勾设备与参数"); return; }
+        this.realRecord("start", { tag: realTag, items: items });
         return;
       }
       if (this.rec.active) { log.warn("已经在录制中：" + this.rec.tag); return; }

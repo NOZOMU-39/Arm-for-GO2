@@ -49,10 +49,13 @@ class ImuSession:
         self.dir: str | None = None
         self.last: dict = {}
 
-    def start(self, parent_dir, tag: str = "imu") -> dict:
+    def start(self, parent_dir, tag: str = "imu", roles=None) -> dict:
+        """roles: 只录这些岗位（界面通道清单里的 IMU 设备）；None = 不裁剪，两路都录。"""
+        kw = {"parent": str(parent_dir), "tag": tag}
+        if roles is not None:
+            kw["roles"] = [str(r) for r in roles]
         try:
-            resp = _call("record.start", socket_path=self.socket_path,
-                         parent=str(parent_dir), tag=tag)
+            resp = _call("record.start", socket_path=self.socket_path, **kw)
         except Exception as exc:  # daemon 没起 / socket 不通：不阻断电机录制
             resp = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         self.last = resp
