@@ -21,18 +21,20 @@
 | 有效 | 顶栏「锁定」是浏览器本地急停锁存，只拦本界面发送；`#lockBanner` 是 controller `mode=6`，两者不同。 | 未批 | core.js、ui.js | 刷新/重启后 |
 | 有效 | 整臂锁定复位：`POST /reset` → 0x0E → `/safety_reset`；只清软件锁，不上力、不运动。 | 未批 | real_bridge.py | 每次复位 |
 | 有效 | 掉电确认门：只在**真实掉线**或 `lock_reason=1`（边沿触发）时开，`lock_reason=4` 不开；门态存 localStorage，刷新后仍锁定才重开；门开只放行 3/4。 | 未批 | core.js rest-gate 段；2026-11-20 修 | 改判定后 |
+| 待定 | **整台 Jetson 掉电重启后界面不弹掉电门**（首帧 `_gap` 只建基线且吃掉 `lock_reason` 边沿）；未实测。靶场纪律＝中途断过电一律手动核对上电位置。 | 未批 | 代码审查 core.js:2101/2103 | 真断电实测后改判 |
 | 有效 | 确认/纠圈通过后整臂仍锁定，必须再解锁；核对不通过不解门、解不了锁；门开着时整臂应真锁（fail-closed）。 | 未批 | 代码；ui.js、core.js；01 2026-11-15 | 每次掉电/上电 |
 | 有效 | 标定 `/calib`→0x0B→`/set_calib` 只改 registry 的显示坐标/限位/参考位/默认位置，不写电机零位、不发运动；成功后才落本地。 | 未批 | core.js、ui.js | 改标定链后 |
 | 有效 | `/registry`→0x0C、`/scan`→0x0D；设置页只同步名称/协议/减速比/方向，限位走安全页、坐标走标定页。 | 未批 | real_bridge.py、ui.js | 改 registry 后 |
-| 有效 | 录制与下载：界面开关 → `/record` → 0x09 → node `/record_control` → 电机会话 + imu_daemon 挂 `~/arm_sessions/<时间>_<tag>/`（**设备级真生效**：没勾的电机一路不写；`channels.json` 记设备名/参数）；下载请 Jetson 导出 CSV、逐文件核 sha256 写 `manifest.json`，**每次弹选择框、默认停上次目录**（`/record/download-dir` 只用于显示上次）。 | 未批 | record_channels.py、multi.py、real_bridge.py、8899 server.py；11-24 真机 | 改录制/下载链后 |
+| 有效 | 录制与下载：`/record`→0x09→`record_control`→会话 `~/arm_sessions/<时间>_<tag>/`（设备级真生效，`channels.json` 记清单）；下载由 Jetson 导出 CSV、逐文件核 sha256 写 `manifest.json`，每次弹框默认上次目录。 | 未批 | record_channels.py、multi.py；11-24 | 改录制/下载链后 |
 | 有效 | 运动前 UI 先发 kind=3（preArm）；`_armed` 只是软件闩锁，不等于已上力；0x80 后四台仍执行位置帧，失能不能当执行闸。 | 未批 | 实测；core.js、04 | 改控制器/固件后 |
 | 有效 | 驱动器偶发静默忽略位置帧：controller 0.45 s/4 轮补发；界面 900 ms×2；手柄 1.2 s。 | 未批 | 实测；core.js、gamepad | 换驱动/固件后 |
 | 有效 | 反馈速度报警线 `lim+max(10,0.6·lim)`，命令侧仍按 `lim` 拦；core.js 与 controller 同改。 | 未批 | 实测；Jetson AGENTS、core.js | 改限速后 |
 | 有效 | 点动速度三处对齐：界面 maxDps=50、registry limMaxSpd、controller 上限 50；测试限幅当场恢复。 | 未批 | 代码；core.js、Jetson AGENTS | 改任一处后 |
-| 有效 | 输入映射无启用开关；捕获手柄只推 estop/disable；扳机轴 4/5 `dir=1`，松手阈值 `max(0.20, dz*0.8)`，双击 0.90 s，点动 10 Hz/基速 10°/s。映射文件在 Jetson `~/.config/armgo2/input-map.json`，界面经 8899 推送，**手柄不读界面**。 | 未批 | input.js、inputui.js | 改映射后 |
+| 有效 | 输入映射无启用开关；捕获手柄只推 estop/disable；扳机轴 4/5 `dir=1`，松手阈值 `max(0.20, dz*0.8)`，双击 0.90 s，点动 10 Hz/基速 10°/s。映射在 Jetson `~/.config/armgo2/input-map.json`，经 8899 推送，**手柄不读界面**。 | 未批 | input.js、inputui.js | 改映射后 |
 | 有效 | 失能=掉力不是抱闸；0x80 后仍可能有排队 0x81 重新施力；界面无「使能」按钮，首次运动由 kind=3 恢复上力。 | 未批 | core.js；01 安全边界 | 每次失能/急停 |
-| 有效 | 曲线按样本时间戳分桶（IMU 20 Hz、电机 30 Hz）；真机无新鲜数据给 NaN/「—」，不拿 0 或虚拟正弦冒充。 | 未批 | 代码；ui.js、core.js | 改图表后 |
-| 待定 | SLDPRT 导入、IMU 设备清单下发仍未完成。 | 未批 | 旧文 §4.1；README；01 | 完成并真机验证后改有效 |
+| 有效 | 曲线按样本时间戳分桶（IMU 20、电机 30 Hz）；无新鲜数据给 NaN/「—」，不拿 0 或虚拟正弦冒充。 | 未批 | 代码；ui.js | 改图表后 |
+| 待定 | SLDPRT 导入、IMU 设备清单下发未完成。 | 未批 | 旧文 §4.1；README | 完成后改有效 |
+| 有效 | **靶场前真机全链验证（11-24 夜）**：6 路录制、IMU 双路 1000 Hz、哈希一致、回默认 ≤0.02°、点动看门狗停住。 | 未批 | 实测；日志/2026-11-24_靶场前真机验证.md | 换机/改判据重跑 |
 | 有效 | 完成度「**受限可用**」：运动主链真机走通；仍空白＝标定 0x0B/限位 0x0A 未验证、kind=7 无入口（录制导出 11-24 已跑通）。 | 未批 | `功能完成度审计.md` | 跑完 L2/L3 后改 |
 | 有效 | **界面实际只发 kind=1/3/4/6**：相对移动走 kind1、回默认也走 kind1、kind2/5 无入口、kind7 已刻意移除（停止保持即恢复上力，「停止」= 使能）。 | 未批 | core.js:1057 注释 | 改命令入口后 |
 
@@ -40,7 +42,6 @@
 
 ```sh
 机械臂操作交互界面/打开当前界面.bat          # 用户入口（自带 bridge 与地址自动发现）
-start "" "机械臂操作交互界面/V2/demo/index.html"   # 只看前端
 cd 机械臂操作交互界面/V2 && python real_bridge.py  # 手动起桥（默认只读）
 curl http://127.0.0.1:8899/health   # 桥/链路快照
 ```
@@ -68,12 +69,11 @@ curl http://127.0.0.1:8899/health   # 桥/链路快照
 
 1. 启动：先开 `打开当前界面.bat`；看 `/health`、四台在线、角度是否有新鲜值；无数据先查 bridge/Jetson，不要先点运动。
 2. 切运动：只在 Jetson 侧按 `Jetson_Orin_NX/AGENTS.md` 操作；确认 bridge 带 `--allow-commands`、gateway/controller 已开放，且只有单主；本界面不负责起控制栈。
-3. 掉电/换电池：门开时先把臂人工摆到上电参考位；从界面、Jetson 屏幕或手柄确认同一套核对；等 `rest_ok`；通过后仍锁定，再点「复位整臂锁定」解锁；核对失败停止。
+3. 掉电/换电池：门开时先把臂人工摆到上电参考位；界面/Jetson 屏幕/手柄三选一确认同一套核对；等 `rest_ok`；通过后仍锁定，再点「复位整臂锁定」；核对失败停止。
 4. 整臂 LOCKED：确认四台在线后点横幅「复位整臂锁定」→ `/reset`；只清软件锁不上力，之后首次运动仍由 preArm 恢复上力。
 5. 标定：先 `UI.confirm`，真机走 `/calib` 等控制器成功；只改显示坐标/限位/参考位/默认位置；标定前备份 registry，不拿物理设零代替。
-6. 录制：勾选设备 → 开始（写 tag）→ 停止；会话在 `~/arm_sessions/`，勾选决定哪一路真写盘；下载每次弹框选位置（默认上次）、逐文件核 sha256；自查 `工具/check_session.py`（事实）与 `工具/plot_session.py`（只画清单勾选的通道，每个「设备_数据项_分量」各一张、一列排；拖 CSV 也会向上找 `channels.json` 过滤）；只有正在录的会话拒删/拒导出（5 min 无写入即视为已停）。
+6. 录制：勾选设备 → 开始（写 tag）→ 停止；会话在 `~/arm_sessions/`，勾选决定哪一路真写盘；下载每次弹框（默认上次）、逐文件核 sha256；自查用 `工具/check_session.py`，出图用 `工具/plot_session.py`（只画清单勾选的通道，拖 CSV 会向上找 `channels.json`）；正在录的会话拒删/拒导出（5 min 无写入即视为已停）。
 7. 停止/失能：顶栏锁定是本地急停锁存，不是硬件急停；失能前先扶住或支撑；等 cmd_result/回显，不把 0x81 主动保持当纯重力。
-8. 改完文档：README 只给人看；过程写 `demo/日志/`；同步本表与 01。
 
 ## 5. 坑与验证判据
 
