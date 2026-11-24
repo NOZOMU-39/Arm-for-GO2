@@ -55,6 +55,8 @@ FRAME_SET_LIMITS = 0x0A
 FRAME_SET_CALIB = 0x0B      # 零点/偏移标定 → controller /set_calib；只写 registry
 FRAME_SET_REGISTRY = 0x0C   # 电机档案增改/删除 → controller /set_registry
 FRAME_SCAN = 0x0D           # 总线扫描 → controller /scan；只读探测
+# 换网时优先探测的已知地址：Jetson 自建 AP（sudo /home/nvidia/arm-ap.sh）的固定地址。
+JETSON_AP_CANDIDATES = ("192.168.50.1",)
 FRAME_SAFETY_RESET = 0x0E   # 整臂锁定复位 → controller /safety_reset；只清软件锁
 FRAME_REST_FIX = 0x0F      # 上电参考位核对/显示偏移修正 → controller 档案；只读写 E4
 FRAME_CMD_ACK = 0x08
@@ -219,6 +221,19 @@ class Hub:
                 print(f"[bridge] 配置地址已变，改用 {self.jetson}:{self.port}", flush=True)
             if probe_gateway(self.jetson, self.port):
                 return
+            # 2026-11-24：换网（STA→AP）时先试已知候选地址，扫网段放最后。
+            # Jetson 自建 AP 的地址是固定的 192.168.50.1（见 jetson-addr.txt 注释），
+            # 而热点级联的 192.168.137.x 只能靠配置/扫描。先试候选能把 AP 切换的
+            # 恢复时间从「扫描 12 s」压到 1 s 内；切回 STA 时 50.1 不通，仍会走扫描。
+            for _cand in JETSON_AP_CANDIDATES:
+                if _cand == self.jetson:
+                    continue
+                if probe_gateway(_cand, self.port):
+                    self.jetson = _cand
+                    write_jetson_addr(f"{_cand}:{self.port}")
+                    print(f"[bridge] 配置地址不通，改用 Jetson 自建 AP 地址 {_cand}:{self.port}"
+                          "（已写回 jetson-addr.txt）", flush=True)
+                    return
             print(f"[bridge] {self.jetson}:{self.port} 连不通，扫描本机网段找 Jetson…", flush=True)
             found = discover_jetson()
             if not found:
