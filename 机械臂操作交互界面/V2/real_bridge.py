@@ -11,9 +11,9 @@
   - 桥只绑 127.0.0.1；本机任何页面都能访问，调试完请关掉 --allow-commands。
 
 用法：
-  python real_bridge.py                      # 只读：连 192.168.31.114:8888，听 127.0.0.1:8899
+  python real_bridge.py                      # 只读：地址取自 jetson-addr.txt，听 127.0.0.1:8899
   python real_bridge.py --allow-commands     # 允许 POST /cmd（调试/实装时显式开）
-  python real_bridge.py --jetson 192.168.31.114:8888 --listen 127.0.0.1:8899
+  python real_bridge.py --jetson <IP>:8888 --listen 127.0.0.1:8899
 
 浏览器端：
   EventSource("http://127.0.0.1:8899/events")  # 遥测
@@ -57,7 +57,21 @@ FRAME_SET_CALIB = 0x0B      # 零点/偏移标定 → controller /set_calib；�
 FRAME_SET_REGISTRY = 0x0C   # 电机档案增改/删除 → controller /set_registry
 FRAME_SCAN = 0x0D           # 总线扫描 → controller /scan；只读探测
 # 换网时优先探测的已知地址：Jetson 自建 AP（sudo /home/nvidia/arm-ap.sh）的固定地址。
-JETSON_AP_CANDIDATES = ("192.168.50.1",)
+DEFAULT_AP_CANDIDATES = ("192.168.50.1",)   # Jetson 自建热点的默认网关，可在 bridge-settings.json 的 ap_candidates 覆盖
+
+
+def ap_candidates() -> list[str]:
+    """Jetson 自建热点的候选地址（按顺序试，不是唯一地址）。
+
+    默认取 DEFAULT_AP_CANDIDATES，但允许 bridge-settings.json 里写
+    {"ap_candidates": ["192.168.x.1", ...]} 覆盖——换热点网段不用改代码。
+    """
+    cfg = load_settings().get("ap_candidates")
+    if isinstance(cfg, list):
+        out = [str(x).strip() for x in cfg if str(x).strip()]
+        if out:
+            return out
+    return list(DEFAULT_AP_CANDIDATES)
 FRAME_SAFETY_RESET = 0x0E   # 整臂锁定复位 → controller /safety_reset；只清软件锁
 FRAME_REST_FIX = 0x0F      # 上电参考位核对/显示偏移修正 → controller 档案；只读写 E4
 FRAME_CMD_ACK = 0x08
@@ -197,31 +211,29 @@ class Hub:
         now = time.time()
         if self._net_cache and now - self._net_cache_t < max_age:
             return self._net_cache
-        targets: list[tuple[str, int]] = []
+        targets: list[tuple[str, int, str]] = []
         if self.jetson:
-            targets.append((self.jetson, self.port or 8888))
-        for host in JETSON_AP_CANDIDATES:
+            targets.append((self.jetson, self.port or 8888, "configured"))
+        for host in ap_candidates():
             if host != self.jetson:
-                targets.append((host, self.port or 8888))
+                targets.append((host, self.port or 8888, "ap"))
         cands = []
-        for host, port in targets[:4]:
-            ok = self.link_up if host == self.jetson else False
+        for host, port, kind in targets[:4]:
+            ok = self.link_up if kind == "configured" else False
             if not ok:
                 ok = probe_gateway(host, port, 0.3)
-            cands.append({"addr": "%s:%d" % (host, port), "reachable": bool(ok)})
+            cands.append({"addr": "%s:%d" % (host, port), "reachable": bool(ok), "kind": kind})
         ssid = _wlan_ssid()
         hint = ""
         if not self.link_up:
-            ap_ok = any(c["reachable"] for c in cands if "192.168.50.1" in c["addr"])
-            cfg_ok = any(c["reachable"] for c in cands if "192.168.50.1" not in c["addr"])
-            if ssid == "ArmGO2" and not ap_ok:
-                hint = ("电脑连着 ArmGO2，但 192.168.50.1:8888 不通——"
-                        "Jetson 侧热点可能已关闭（先在 Jetson 上点「ArmGO2-开热点」）")
-            elif ssid and ssid != "ArmGO2" and not cfg_ok:
-                hint = ("电脑连的是「%s」，这个网段里联系不上 Jetson（试过 %s）"
-                        % (ssid, "、".join(c["addr"] for c in cands)))
-            elif not ssid:
+            cfg_ok = any(c["reachable"] for c in cands if c["kind"] == "configured")
+            ap_ok = any(c["reachable"] for c in cands if c["kind"] == "ap")
+            tried = "、".join(c["addr"] for c in cands)
+            if not ssid:
                 hint = "电脑没有连接任何 WiFi"
+            elif not cfg_ok and not ap_ok:
+                hint = ("电脑连着「%s」，但这个网段里联系不上 Jetson（试过 %s）；"
+                        "如果正用 Jetson 自建热点，先在 Jetson 上确认热点已开" % (ssid, tried))
         self._net_cache = {"ssid": ssid, "candidates": cands, "hint": hint}
         self._net_cache_t = now
         return self._net_cache
@@ -290,7 +302,7 @@ class Hub:
 
     def _try_ap_candidates(self) -> bool:
         """试 Jetson 自建 AP 的固定候选地址；通了就切过去并写回配置。只花 0.35 s/个。"""
-        for cand in JETSON_AP_CANDIDATES:
+        for cand in ap_candidates():
             if cand == self.jetson:
                 continue
             try:
@@ -826,7 +838,7 @@ class Hub:
             "$d.AddExtension = $true",
             "$d.OverwritePrompt = $true",
             "$d.FileName = '" + default + "'",
-            "$d.InitialDirectory = 'D:\\CodexCache\\ArmGO2_imu'",
+            "$d.InitialDirectory = '" + str(load_settings().get("download_dir") or DOWNLOAD_ROOT).replace("'", "''") + "'",
             "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {",
             "  @{ path = $d.FileName; filter = $d.FilterIndex } | ConvertTo-Json -Compress",
             "}",
