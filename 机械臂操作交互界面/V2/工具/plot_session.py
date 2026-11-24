@@ -27,6 +27,7 @@ import json
 import os
 import struct
 import sys
+import warnings
 from pathlib import Path
 
 try:
@@ -80,7 +81,7 @@ PARAM_ORDER = {"pos": 0, "vel": 1, "cur": 2, "tmp": 3, "att": 0, "gyr": 1, "acc"
 WIDTH = 1600
 PANEL_H = 240
 MARGIN_L = 100
-MARGIN_R = 40
+MARGIN_R = 72
 MARGIN_T = 46
 MARGIN_B = 40
 
@@ -105,11 +106,15 @@ def font(size):
 
 
 def read_export_csv(path):
-    """读 export/ 下的 CSV；返回 (列名, 二维数组)。"""
+    """读 export/ 下的 CSV；返回 (列名, 二维数组)。空文件（没勾该设备时导出器也会写个空壳）直接跳过。"""
     try:
+        if os.path.getsize(path) < 16:
+            return None
         with open(path, "r", encoding="utf-8", newline="") as fh:
             header = next(csv.reader(fh))
-        arr = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            arr = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
     except (OSError, ValueError, StopIteration):
         return None
     if arr.size == 0:
@@ -418,15 +423,28 @@ def draw_panel(draw, box, panel):
         elif len(pts) == 1:
             draw.ellipse([pts[0][0] - 2, pts[0][1] - 2, pts[0][0] + 2, pts[0][1] + 2], fill=color)
 
-    # 图例（多分量时才有意义）：右上角
+    # 分量名直接写在各自曲线末端（不画图例框，避免和曲线抢地方）
     if values.shape[0] > 1:
-        lx, ly = plot_x1 - 12, plot_y0 + 8
+        ends = []
         for i in range(values.shape[0]):
-            nm = names[i] if i < len(names) else ("#%d" % (i + 1))
-            tw = draw.textlength(nm, font=font(13))
-            draw.line([lx - 26, ly + 7, lx - 4, ly + 7], fill=COLORS[i % len(COLORS)], width=2)
-            draw.text((lx - tw, ly), nm, fill=(70, 70, 70), font=font(13))
-            ly += 17
+            ys = values[i]
+            idx = np.where(np.isfinite(ys))[0]
+            if idx.size == 0:
+                continue
+            k = idx[-1]
+            ends.append((sy(ys[k]), i, names[i] if i < len(names) else ("#%d" % (i + 1))))
+        ends.sort()
+        used = []
+        for py, i, nm in ends:
+            ty = int(min(max(py - 8, plot_y0), plot_y1 - 16))
+            for _ in range(12):
+                if not any(abs(ty - q) < 15 for q in used):
+                    break
+                ty += 16
+                if ty > plot_y1 - 16:
+                    ty = plot_y0 + 2
+            used.append(ty)
+            draw.text((plot_x1 + 6, ty), nm, fill=COLORS[i % len(COLORS)], font=font(13))
 
     draw.text((x0 + 8, y1 - 26), panel.get("xlabel", "t（相对全部数据起点，s）"),
               fill=(110, 110, 110), font=font(13))
@@ -462,10 +480,55 @@ def collect_csv_files(paths):
     return files
 
 
-def build_csv_panels(files):
-    """拖进来的导出 CSV -> 面板（不需要会话目录、也不需要 channels.json）。
+def load_channels_near(csv_path):
+    """从 CSV 往上找 channels.json（export/channels.json 或会话根/channels.json）。
 
-    电机 CSV 按 motor_id 分组，每台每项一张；IMU CSV 按文件名认角色（imu_base.csv -> base）。
+    拖单个 CSV 时也能按「你勾了哪些通道」过滤，不必非得拖整个会话目录。
+    """
+    d = Path(csv_path).parent
+    for _ in range(3):
+        cand = d / "channels.json"
+        if cand.is_file():
+            try:
+                with open(cand, "r", encoding="utf-8") as fh:
+                    ch = json.load(fh)
+            except (OSError, ValueError):
+                ch = None
+            if ch:
+                return ch, d
+        if d.parent == d:
+            break
+        d = d.parent
+    return None, None
+
+
+def allowed_from_channels(channels):
+    """清单 -> {'motor': {mid: {params}}, 'imu': {role: {params}}}；params 为空集表示「清单没写数据项」。"""
+    allow = {"motor": {}, "imu": {}}
+    for st in (channels or {}).get("streams") or []:
+        kind = str(st.get("kind") or "")
+        params = {str(x) for x in (st.get("params") or []) if str(x).strip()}
+        if kind == "motor":
+            try:
+                allow["motor"][int(st.get("id"))] = params
+            except (TypeError, ValueError):
+                continue
+        elif kind == "imu":
+            allow["imu"][str(st.get("id"))] = params
+    return allow
+
+
+def _pick_params(params, order):
+    """清单里写了的项就只画那些；没写（旧会话）才退回全部。"""
+    chosen = [x for x in order if x in params]
+    return chosen if chosen else list(order)
+
+
+def build_csv_panels(files):
+    """拖进来的导出 CSV -> 面板。
+
+    若 CSV 附近能找到 channels.json，就**只画清单里勾了的通道**（没勾的设备/数据项一律不出图）；
+    找不到清单才按 CSV 里全部可画项出图，并在标题注明。
     """
     loaded = []
     t_mins = []
@@ -480,17 +543,25 @@ def build_csv_panels(files):
         t_mins.append(float(np.min(arr[:, col["t_ns"]])))
         loaded.append((path, col, arr))
     if not loaded:
-        return []
+        return [], None
     t0 = min(t_mins)
+    channels, _ = load_channels_near(loaded[0][0])
+    allow = allowed_from_channels(channels) if channels else None
     panels = []
     for path, col, arr in loaded:
         t_all = (np.asarray(arr[:, col["t_ns"]], dtype=float) - t0) / 1e9
         if "motor_id" in col:
             mids = sorted(set(arr[:, col["motor_id"]].astype(int).tolist()))
             for mid in mids:
+                if allow is not None:
+                    params = allow["motor"].get(mid)
+                    if params is None:
+                        continue
+                else:
+                    params = None
                 sel = arr[:, col["motor_id"]].astype(int) == mid
                 row = {k: arr[sel, i] for k, i in col.items() if k != "motor_id"}
-                for param in ("pos", "vel", "cur", "tmp"):
+                for param in _pick_params(params if params is not None else set(), ("pos", "vel", "cur", "tmp")):
                     spec = PARAM_SPEC[("motor", param)]
                     if series_for("motor", row, param) is None:
                         continue
@@ -500,9 +571,12 @@ def build_csv_panels(files):
                                    "values": np.vstack([np.asarray(row[spec[2]], dtype=float)])})
         else:
             role = path.stem.replace("imu_", "", 1)
+            if allow is not None and role not in allow["imu"]:
+                continue
+            params = allow["imu"].get(role) if allow is not None else None
             name = IMU_NAMES.get(role, role)
             row = {k: arr[:, i] for k, i in col.items()}
-            for param in ("att", "gyr", "acc"):
+            for param in _pick_params(params if params is not None else set(), ("att", "gyr", "acc")):
                 got2 = series_for("imu", row, param)
                 if got2 is None:
                     continue
@@ -510,7 +584,7 @@ def build_csv_panels(files):
                 spec = PARAM_SPEC[("imu", param)]
                 panels.append({"title": "%s_%s" % (name, spec[0]), "unit": spec[1],
                                "t": t_all, "names": names, "values": values})
-    return panels
+    return panels, channels
 
 
 def main(argv=None):
@@ -546,12 +620,18 @@ def main(argv=None):
     if not files:
         print("没有找到可用的 CSV：给一个会话目录，或把 export/ 里的 .csv 拖进来", file=sys.stderr)
         return 2
-    panels = build_csv_panels(files)
+    panels, channels = build_csv_panels(files)
     if not panels:
-        print("这些 CSV 里没有认得出的数据列（需要 t_ns；电机再带 motor_id/deg，IMU 带 ax/ay/az 等）",
-              file=sys.stderr)
+        if channels:
+            print("清单里没有勾选这些 CSV 对应的通道（会话的 channels.json 在 %s）" % channels.get("session", "?"),
+                  file=sys.stderr)
+        else:
+            print("这些 CSV 里没有认得出的数据列（需要 t_ns；电机再带 motor_id/deg，IMU 带 ax/ay/az 等）",
+                  file=sys.stderr)
         return 2
-    head = "采样总览 ｜ %d 个 CSV ｜ %s" % (len(files), "、".join(p.name for p in files[:4]) + ("…" if len(files) > 4 else ""))
+    src = "按清单只画勾选的通道" if channels else "未找到清单：按 CSV 里全部可画项出图"
+    head = "采样总览 ｜ %d 个 CSV ｜ %s ｜ %s" % (
+        len(files), "、".join(x.name for x in files[:4]) + ("…" if len(files) > 4 else ""), src)
     out = Path(args.out).expanduser() if args.out else files[0].parent / "采样总览.png"
     n = render(panels, out, head)
     print("已出图：%s（%d 个子图）" % (out, n))
