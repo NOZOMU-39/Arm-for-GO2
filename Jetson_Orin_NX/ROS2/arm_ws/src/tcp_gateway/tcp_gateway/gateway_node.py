@@ -416,6 +416,21 @@ class GatewayNode(Node):
                                       for s in ch.get("streams") or []]
                 except (OSError, ValueError):
                     pass
+            if rec["state"] != "closed":
+                # 重启/拔电/进程被杀留下的残骸：既没 channels.json 也没 ended_ns，
+                # 但目录里最新文件已经 5 分钟没写过 —— 当作已停，界面别再显示「录制中」。
+                # 真在录时 motors.bin 每秒都在写，不可能满足这一条。
+                newest = 0.0
+                for dp, _dns, fns in os.walk(path):
+                    for fn in fns:
+                        if fn.startswith("."):
+                            continue
+                        try:
+                            newest = max(newest, os.path.getmtime(os.path.join(dp, fn)))
+                        except OSError:
+                            pass
+                if newest and (time.time() - newest) > 300:
+                    rec["state"] = "closed"
             out.append(rec)
         # 按目录名倒序 = 时间倒序：名字是 <本地时间戳>_<tag>，比 mtime 可靠
         # （旧会话被导出/下载改过 mtime，按 mtime 排会把 11-18 的会话排到最前）。
