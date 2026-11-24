@@ -195,6 +195,11 @@ class Hub:
                 ok = True          # 连上过（随后被对端断开）
             except (OSError, TimeoutError) as exc:
                 print(f"[bridge] 上游断开: {exc}", flush=True)
+            except Exception as exc:  # noqa: BLE001
+                # 2026-11-24：Jetson 重启/换网时对端会给出各种半截数据（JSON 截断、连接被重置、
+                # 解码失败…），只捕 OSError 会让上游线程直接死掉——桥进程假活、界面永远"未连接"。
+                # 这里一律吞掉并回到重连循环，宁可重连一次也不能让整个桥失能。
+                print(f"[bridge] 上游异常（已忽略并重连）: {type(exc).__name__}: {exc}", flush=True)
             self.link_up = False
             self._broadcast({"type": "link", "up": False})
             # 2026-11-23 深夜实测：只重连同**一个**地址，换网/切 Jetson AP 之后
@@ -202,13 +207,36 @@ class Hub:
             # 连续 3 次**连接失败**就重读配置；配置地址也不通就扫本机网段，找到写回配置。
             if ok:
                 self._fails = 0
+                backoff = 1.0      # 连上过就把退避退回 1 s（旧代码只涨不落，长跑后一次断线要等 5 s）
             else:
                 self._fails += 1
+                if self._fails == 1:
+                    # 2026-11-24：切 Jetson 自建 AP 后第一次失败就试固定候选地址。
+                    # 等三次失败再走完整重发现要 30 s 以上（10 s 读超时 + 3×5 s 重连 + 扫网段），
+                    # 用户早就以为"连不上"了；探测一次只要 0.35 s。
+                    self._try_ap_candidates()
                 if self._fails >= 3:
                     self._fails = 0
                     self._rediscover()
             time.sleep(backoff)
             backoff = min(5.0, backoff * 1.5)
+
+    def _try_ap_candidates(self) -> bool:
+        """试 Jetson 自建 AP 的固定候选地址；通了就切过去并写回配置。只花 0.35 s/个。"""
+        for cand in JETSON_AP_CANDIDATES:
+            if cand == self.jetson:
+                continue
+            try:
+                if not probe_gateway(cand, self.port):
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+            self.jetson = cand
+            write_jetson_addr(f"{cand}:{self.port}")
+            print(f"[bridge] 改连 Jetson 自建 AP 地址 {cand}:{self.port}（已写回 jetson-addr.txt）",
+                  flush=True)
+            return True
+        return False
 
     def _rediscover(self) -> None:
         """换网/切 AP 后重新找 Jetson：先重读配置，再探测，最后扫网段。任何异常都不能打死上游线程。"""
@@ -222,18 +250,9 @@ class Hub:
             if probe_gateway(self.jetson, self.port):
                 return
             # 2026-11-24：换网（STA→AP）时先试已知候选地址，扫网段放最后。
-            # Jetson 自建 AP 的地址是固定的 192.168.50.1（见 jetson-addr.txt 注释），
-            # 而热点级联的 192.168.137.x 只能靠配置/扫描。先试候选能把 AP 切换的
-            # 恢复时间从「扫描 12 s」压到 1 s 内；切回 STA 时 50.1 不通，仍会走扫描。
-            for _cand in JETSON_AP_CANDIDATES:
-                if _cand == self.jetson:
-                    continue
-                if probe_gateway(_cand, self.port):
-                    self.jetson = _cand
-                    write_jetson_addr(f"{_cand}:{self.port}")
-                    print(f"[bridge] 配置地址不通，改用 Jetson 自建 AP 地址 {_cand}:{self.port}"
-                          "（已写回 jetson-addr.txt）", flush=True)
-                    return
+            # 切回 STA 时 50.1 不通，仍会走扫描。
+            if self._try_ap_candidates():
+                return
             print(f"[bridge] {self.jetson}:{self.port} 连不通，扫描本机网段找 Jetson…", flush=True)
             found = discover_jetson()
             if not found:
@@ -247,7 +266,9 @@ class Hub:
             print(f"[bridge] 重新发现地址失败: {exc}", flush=True)
     def _run_once(self) -> None:
         s = socket.create_connection((self.jetson, self.port), timeout=5)
-        s.settimeout(10)
+        # 4 s：Jetson 正常每秒都在推遥测，4 s 一个字节都没有说明链路已经死了
+        #（切 AP 时旧 TCP 是被静默掐断的，等 10 s 才醒过来会让用户以为"连不上"）
+        s.settimeout(4)
         s.sendall(encode_frame(FRAME_CMD_REQ, struct.pack(">H", CMD_TELEMETRY)))
         print(f"[bridge] 已连 Jetson {self.jetson}:{self.port}，等待遥测", flush=True)
         self.link_up = True
