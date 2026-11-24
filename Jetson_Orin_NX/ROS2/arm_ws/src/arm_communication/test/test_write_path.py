@@ -13,9 +13,9 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]          # .../arm_ws/src
 PKG_ROOT = SRC / "arm_communication"
-sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(PKG_ROOT))
 sys.path.insert(0, str(SRC / "arm_protocol"))
+sys.path.insert(0, str(SRC / "arm_controller"))
 
 from arm_protocol.capability import from_registry                       # noqa: E402
 from arm_communication.command import (                                 # noqa: E402

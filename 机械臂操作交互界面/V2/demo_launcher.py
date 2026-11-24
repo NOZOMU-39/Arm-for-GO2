@@ -255,16 +255,13 @@ def main() -> int:
     proc = open_window()
     if proc is not None:
         proc.wait()
-    # 2026-11-24 更正：旧逻辑用 `elapsed >= 5.0` 判断"窗口是否真的存在过"，
-    # 但 Edge 的 --app 在已有 Edge 实例时会立刻退出（elapsed 很小），于是这里**不杀 bridge**，
-    # 结果启动器自己先退出、bridge 成孤儿并长期占着 8899（实测活过 12 小时）。
-    # owned 只包含"启动器自己起的 bridge"，用户原本开着的桥不在此列，因此可以无条件收走。
-    if owned is not None and owned.poll() is None:
-        owned.terminate()
-        try:
-            owned.wait(timeout=5)
-        except Exception:
-            owned.kill()
+    # 2026-11-24 22:38 实测（本次"重启后界面连不上"的真因）：**不能凭窗口进程退出就收桥**。
+    # Edge 是单实例架构，`--app` 在已有 Edge 实例时 Popen 会立刻返回（窗口其实已经开了），
+    # 原逻辑据此判"窗口关了"→ terminate 自己刚起的 bridge → 界面永远停在"真机连接中"、
+    # 所有字段为 "—"，而 Jetson 与 8888 一直是通的（bridge 日志 22:38:02 起桥后无下文）。
+    # 现改为**桥不跟窗口走**：启动器退出后桥继续服务（占一个端口 + 一条上行连接，开销很小）；
+    # 下次启动时 start_bridge() 会按 /health 复用或重建，不会留下连错 IP 的僵尸桥。
+    _ = owned   # 保留引用语义，仅用于日志/调试，不再 terminate
     return 0
 
 

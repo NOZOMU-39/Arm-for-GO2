@@ -20,15 +20,19 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]          # .../arm_ws/src
 PKG_ROOT = SRC / "arm_communication"
-sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(PKG_ROOT))
 sys.path.insert(0, str(SRC / "arm_protocol"))
+sys.path.insert(0, str(SRC / "arm_controller"))
 
-from arm_controller.commands import HOLD_SPD, plan_hold_frame                # noqa: E402
+from arm_controller.commands import (                                        # noqa: E402
+    ANGLE_STALE_S, HOLD_SPD, absolute_angle_trust, plan_hold_frame,
+)
 from arm_controller.stop_guard import StopRepeater                          # noqa: E402
 from arm_protocol.angles import out2rot, spd2rot                           # noqa: E402
 from arm_protocol.bytes_ops import i32, u16                                # noqa: E402
-from arm_protocol.capability import from_registry                          # noqa: E402
+from arm_protocol.capability import (                                       # noqa: E402
+    ANGLE_SRC_MULTI_TURN, ANGLE_SRC_PHASE, from_registry,
+)
 from arm_communication.command import (                                    # noqa: E402
     CommandPort, PRIORITY_ALGORITHM, PRIORITY_REMOTE, PRIORITY_SAFETY, STOP_KIND,
 )
@@ -46,6 +50,8 @@ DISABLE = bytes([0x80, 0, 0, 0, 0, 0, 0, 0])
 POS = bytes.fromhex("A4002C01AFDBFFFF")
 #: V3 停止保持帧（gear=1 dir=1 E0=0，当前角 10°，速度 60°/s）
 HOLD_10 = bytes.fromhex("A4003C00E8030000")
+#: 绝对位置帧要求「多圈来源 + 新鲜反馈」；单圈相位 / 陈旧的都该被拒
+GOOD = {"angle_src": ANGLE_SRC_MULTI_TURN, "age_s": 0.05}
 
 
 def _v3(**kw):
@@ -56,7 +62,7 @@ def _v3(**kw):
 
 # ---- 1. V3 停止保持帧（旧栈 plan_hold_frame 语义） ------------------------
 def test_v3_hold_frame_bytes():
-    frame, why = plan_hold_frame(_v3(), 10.0, v3_ready=True)
+    frame, why = plan_hold_frame(_v3(), 10.0, v3_ready=True, **GOOD)
     assert frame == HOLD_10, frame.hex()
     assert "位置保持" in why
     # 0xA4 = 位置控制；DATA[1]=0；DATA[2..3]=速度 u16；DATA[4..7]=角度 i32(0.01°)
@@ -64,6 +70,58 @@ def test_v3_hold_frame_bytes():
     assert u16(frame, 2) == round(spd2rot(HOLD_SPD, _v3()))
     assert i32(frame, 4) == 1000
 
+
+def test_v3_hold_frame_rejects_single_turn_phase_source():
+    """单圈相位丢圈后差整圈 —— 绝不能拿来当保持目标（2026-11-24 #1 自转 60° 事故）。"""
+    m = _v3()
+    for src in (None, ANGLE_SRC_PHASE):
+        frame, why = plan_hold_frame(m, 10.0, v3_ready=True,
+                                     angle_src=src, age_s=0.05)
+        assert frame is None, f"来源 {src} 不该生成保持帧"
+        assert ("多圈" in why) or ("来源" in why), why
+
+
+def test_v3_hold_frame_rejects_stale_angle():
+    """陈旧角度 = 追一个过期目标：宁可只发 0x81。"""
+    frame, why = plan_hold_frame(_v3(), 10.0, v3_ready=True,
+                                 angle_src=ANGLE_SRC_MULTI_TURN,
+                                 age_s=ANGLE_STALE_S + 0.5)
+    assert frame is None and "陈旧" in why, why
+
+
+def test_v3_hold_frame_prefers_multi_turn_firmware_angle():
+    """给了 0x92 固件角就直接用它组帧：目标=电机自己报告的位置=零位移。"""
+    m = _v3(gear=6.0, dir=-1, E0=-92.94)
+    frame, why = plan_hold_frame(m, -0.72, v3_ready=True, rot_deg=-88.62, **GOOD)
+    assert frame is not None, why
+    assert abs(i32(frame, 4) / 100.0 - (-88.62)) < 0.01
+    assert "0x92" in why, why
+
+
+def test_v3_phase_does_not_clobber_calibrated_multi_turn():
+    """0x92 先到 → 9C 首帧不得把多圈角压成单圈（否则整差 360° 电轴）。"""
+    from arm_controller.track import V3Tracks, v3_apply_92, v3_on_phase
+    m = _v3(gear=6.0, dir=-1, E0=-92.94)
+    tr = V3Tracks()
+    firmware = -88.62
+    v3_apply_92(tr.of(1), m, firmware / 6.0 * (-1))
+    enc = int(round((firmware % 360.0) / 360.0 * 65536))
+    rot = v3_on_phase(tr.of(1), enc)
+    assert abs(rot - firmware) < 1.0, f"首帧相位覆盖了多圈角: {rot} vs {firmware}"
+
+
+def test_absolute_angle_trust_matrix():
+    """协议能力决定"谁能当绝对目标"：V3 只认多圈角，V43/V44 两者都认。"""
+    v3 = _v3()
+    assert absolute_angle_trust(v3, ANGLE_SRC_MULTI_TURN, 0.01)[0] is True
+    assert absolute_angle_trust(v3, ANGLE_SRC_PHASE, 0.01)[0] is False
+    assert absolute_angle_trust(v3, None, 0.01)[0] is False
+    assert absolute_angle_trust(v3, ANGLE_SRC_MULTI_TURN, None)[0] is False
+    assert absolute_angle_trust(v3, ANGLE_SRC_MULTI_TURN, 99.0)[0] is False
+    v44 = {"proto": "V44", "gear": 1.0, "dir": 1}
+    assert absolute_angle_trust(v44, ANGLE_SRC_PHASE, 0.01)[0] is True
+    unknown = {"proto": "XX9", "gear": 1.0, "dir": 1}
+    assert absolute_angle_trust(unknown, ANGLE_SRC_PHASE, 0.01)[0] is False
 
 def test_v4_v43_need_no_hold_frame():
     for proto in ("V44", "V43"):
@@ -74,14 +132,14 @@ def test_v4_v43_need_no_hold_frame():
 
 def test_v3_hold_frame_requires_feedback_and_phase():
     m = _v3()
-    assert plan_hold_frame(m, None, v3_ready=True)[0] is None
-    assert plan_hold_frame(m, float("nan"), v3_ready=True)[0] is None
-    assert plan_hold_frame(m, 10.0, v3_ready=False)[0] is None
+    assert plan_hold_frame(m, None, v3_ready=True, **GOOD)[0] is None
+    assert plan_hold_frame(m, float("nan"), v3_ready=True, **GOOD)[0] is None
+    assert plan_hold_frame(m, 10.0, v3_ready=False, **GOOD)[0] is None
 
 
 def test_hold_frame_follows_current_angle_and_gear():
     m = _v3(gear=2.0, dir=-1, E0=5.0)
-    frame, _why = plan_hold_frame(m, 3.0, v3_ready=True)
+    frame, _why = plan_hold_frame(m, 3.0, v3_ready=True, **GOOD)
     assert frame is not None
     # 目标角 = E0 + out2rot(当前显示角)，与 kind=1 的换算同一套
     assert abs(i32(frame, 4) / 100.0 - round(5.0 + out2rot(3.0, m), 2)) < 0.01
@@ -90,7 +148,7 @@ def test_hold_frame_follows_current_angle_and_gear():
 def test_hold_frame_ignores_limits():
     """越限位置也要顶得住：停止保持是安全指令，不走 limitBlock。"""
     m = _v3(limMinDeg=-1.0, limMaxDeg=1.0)
-    frame, _why = plan_hold_frame(m, 40.0, v3_ready=True)
+    frame, _why = plan_hold_frame(m, 40.0, v3_ready=True, **GOOD)
     assert frame is not None and frame[0] == 0xA4
 
 
@@ -388,7 +446,9 @@ def _node_src():
 def test_node_uses_plan_hold_frame_for_v3_stop():
     src = _node_src()
     assert "from arm_controller.commands import plan_command, plan_hold_frame" in src
-    assert "plan_hold_frame(m, cur, ready)" in src
+    assert "rot_deg=st.rotDeg" in src, "保持帧必须优先用 0x92 多圈固件角"
+    assert "age_s=self._angle_age(mid)" in src, "保持帧必须带反馈新鲜度"
+    assert "self._warp.get(int(mid)) is not None" in src, "丢圈判决必须拦住保持帧"
     assert "hold_frame=hold" in src, "重发必须把保持帧交给 StopRepeater"
     assert "hold_of(mid)" in src, "重发时要取保持帧而不是永远发 0x81"
     assert "0xA4 位置保持帧" in src

@@ -35,6 +35,36 @@ DEFAULT_SLOW_MIN_HZ = 5.0    # 慢变量下限（安全联锁要求 ≥5 Hz）
 # 协议默认自身帧间隔（ms）：无实测档案时的保守起点
 PROTOCOL_DEFAULT_GAP_MS = {"V3": 1.5, "V43": 2.0, "V44": 1.5}
 
+# ---------------------------------------------------------------- 绝对角度来源
+# 「哪些回复帧给的是可当绝对目标用的多圈角」是**协议族能力**，不按电机型号写死。
+# 2026-11-24 #1 基座云台自转 60°+丢一圈事故的机理就出在这里：单圈绝对值编码器的
+# 0x9C 相位（0~360°）被当成绝对角反算出 0xA4 目标，丢圈时目标与真实位置差 360° 的
+# 整数倍 → 电机按 +360° 电轴（/gear = 60° 输出）转过去。
+# 因此：显示/监控可以用相位兜底，**绝对位置目标只认多圈来源**。
+ANGLE_SRC_NONE = 0          # 无角度来源
+ANGLE_SRC_MULTI_TURN = 1    # 多圈固件角（V3/V4 的 0x92），可作绝对目标
+ANGLE_SRC_PHASE = 2         # 单圈相位兜底（V3 的 0x9C），只可显示/监控
+
+# 协议族 → 可作绝对位置目标的角度来源集合。
+#   V3  : 转子侧单圈绝对值编码器，断电丢圈号；多圈角只有 0x92，0x9C 是单圈相位。
+#   V43 : 0x92 与 0x9C 都属于同一套多圈绝对值（V4 系编码器，0x20 idx4 多圈掉电保存）。
+#   V44 : 同上。
+# 新协议族/新设备族在这里加一行即可；未登记的一律给最保守集合（只认多圈角）。
+ABS_ANGLE_SOURCES: dict[str, frozenset[int]] = {
+    "V3": frozenset({ANGLE_SRC_MULTI_TURN}),
+    "V43": frozenset({ANGLE_SRC_MULTI_TURN, ANGLE_SRC_PHASE}),
+    "V44": frozenset({ANGLE_SRC_MULTI_TURN, ANGLE_SRC_PHASE}),
+}
+
+# 未登记协议族的保守默认：只信多圈固件角
+ABS_ANGLE_SOURCES_DEFAULT: frozenset[int] = frozenset({ANGLE_SRC_MULTI_TURN})
+
+
+def absolute_angle_sources(proto: str) -> frozenset[int]:
+    """该协议族可作**绝对位置目标**的角度来源；未知协议给最保守集合。"""
+    return ABS_ANGLE_SOURCES.get(str(proto or "").strip().upper(), ABS_ANGLE_SOURCES_DEFAULT)
+
+
 
 @dataclass(frozen=True)
 class CommandSpec:

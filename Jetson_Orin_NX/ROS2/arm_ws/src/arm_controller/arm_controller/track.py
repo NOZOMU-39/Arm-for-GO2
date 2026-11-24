@@ -15,12 +15,15 @@ from arm_protocol.bytes_ops import js_round
 
 class V3TrackState:
     """单台 V3 电机的相位跟踪状态(对齐 JS v3Track[id] 对象)"""
-    __slots__ = ("E0", "rotDeg", "lastEnc")
+    __slots__ = ("E0", "rotDeg", "lastEnc", "has92")
 
     def __init__(self, E0=None):
         self.E0 = E0          # 固件角零点档案(设零时写入); None=未设
         self.rotDeg = 0.0     # 固件角(0x92 校准后=固件读数; 否则由 9C 相位积分维护)
         self.lastEnc = None   # 上一帧编码器原始脉冲(None=首帧)
+        # 是否已收到过 0x92 多圈角校准。首帧相位(lastEnc 为 None)**不得**覆盖它，
+        # 否则多圈角被压成 0~360 单圈值，换算成 0xA4 目标就整差一圈(2026-11-24 事故)。
+        self.has92 = False
 
 
 class V3Tracks:
@@ -46,10 +49,14 @@ def phase_of(enc: int) -> float:
 
 def v3_on_phase(st: V3TrackState, enc: int) -> float:
     """0x9C 相位帧 → 最近邻积分更新 st.rotDeg(固件角)。
-    JS: 首帧 rotDeg=Ep; 之后 rotDeg=round((rotDeg-Ep)/360)*360+Ep
+
+    JS 原式: 首帧 rotDeg=Ep; 之后 rotDeg=round((rotDeg-Ep)/360)*360+Ep
+    偏差修正(2026-11-24 事故): 只有「还没有更可信的多圈来源」时首帧才按单圈初始化。
+    若 0x92 已先到并校准过多圈角(st.has92)，首帧相位必须走最近邻对齐——
+    否则 0x92 先到的正常时序会把 -88.62° 压成 271.38°，0xA4 目标整差 360° 电轴。
     注: JS Math.round 向 +∞ → js_round。"""
     Ep = phase_of(enc)
-    if st.lastEnc is None:
+    if st.lastEnc is None and not st.has92:
         st.rotDeg = Ep
     else:
         st.rotDeg = js_round((st.rotDeg - Ep) / 360) * 360 + Ep
@@ -75,4 +82,5 @@ def v3_apply_92(st: V3TrackState, m: dict, pos_parse: float) -> float | None:
     if pos_parse == 0:
         return None
     st.rotDeg = pos_parse * gear_of(m) * dir_of(m)
+    st.has92 = True     # 多圈角已校准: 之后的 9C 相位只做最近邻对齐, 不许重开单圈
     return v3_pos_dual(st, m)

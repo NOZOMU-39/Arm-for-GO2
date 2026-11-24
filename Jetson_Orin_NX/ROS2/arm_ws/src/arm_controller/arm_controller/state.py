@@ -13,13 +13,17 @@
 from __future__ import annotations
 
 from arm_protocol.angles import dir_of, e4_of, rot2out
+from arm_protocol.capability import (ANGLE_SRC_MULTI_TURN, ANGLE_SRC_NONE,
+                                     ANGLE_SRC_PHASE)
 from .limit import monitor_limit
 from .track import V3Tracks, v3_apply_92, v3_on_phase, v3_pos_dual
 
 # 角度来源(MotorState.angle_src 契约): 0=无 1=0x92多圈(主) 2=0x9C(相位/兜底) 3=0x94
-SRC_NONE = 0
-SRC_92 = 1
-SRC_9C = 2
+# 数值定义与「谁能当绝对目标」的协议知识都在 arm_protocol.capability，这里只做别名，
+# 免得两处各写一份常量后漂移。
+SRC_NONE = ANGLE_SRC_NONE
+SRC_92 = ANGLE_SRC_MULTI_TURN
+SRC_9C = ANGLE_SRC_PHASE
 
 
 class MotorView:

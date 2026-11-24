@@ -55,6 +55,7 @@ from arm_protocol.bytes_ops import pad8
 from arm_protocol.capability import from_registry, load_profile
 from arm_protocol.errors import err_text
 
+from .angle_snapshot import AngleSnapshot
 from .command import PRIORITY_ALGORITHM, PRIORITY_SAFETY, STOP_KIND
 from .recovery import (
     HOLD_NONE, HOLD_STOPPED, HOLD_TIMEOUT, MODE_POSITION, QUERY_70, STATE_FAILED,
@@ -100,9 +101,18 @@ class CommNode(Node):
         self.declare_parameter("remote_rate_hz", 20.0)
         self.declare_parameter("remote_max_age_ms", 250.0)
         self.declare_parameter("remote_motion_enabled", True)
+        # 角度快照/丢圈检测（2026-11-24 #1 基座自转 60° 事故）：跨掉电记住每台电轴角，
+        # 重启后若多圈角跳了整圈 → 该台绝对位置基准不可信，只放行点动/停止/失能。
+        self.declare_parameter("angle_snapshot",
+                               "~/ROS2/arm_ws/config/angle_snapshot.json")
+        self.declare_parameter("angle_snapshot_check", True)
 
         self.allow_write = bool(self.get_parameter("allow_write").value)
         self._read_only = not self.allow_write
+        # unit 的 -p imu:=true = 「空清单时默认把 IMU 也录上」（旧 --record 全录语义）。
+        # 运行时开关 record_control 过去没沿用这个值，于是界面上不勾设备直接点开始，
+        # IMU 两路就白丢（2026-11-24 实测 start 返回 imu.enabled=false）。
+        self._auto_imu = bool(self.get_parameter("imu").value)
         self._reg_path = Path(_expand(self.get_parameter("registry").value))
         self.registry = _load_registry(self._reg_path)
         self.store = RegistryStore(load_list(self.registry))
@@ -181,6 +191,14 @@ class CommNode(Node):
         self._hold_escalated: dict[int, float] = {}   # mid -> 已升级整臂停止的时刻
         # 角度帧到达时刻（0x9C/0x92）：停止确认只认新的角度帧，0x9A/0x70 心跳不算证据
         self._angle_recv: dict[int, float] = {}
+        # 跨掉电角度快照 + 丢圈判决：命中的台拒绝绝对位置帧（点动/停止/失能不受影响），
+        # 由设零/标定人工确认后解除。判据见 angle_snapshot.py。
+        self._warp: dict[int, dict] = {}
+        self._snap = None
+        if bool(self.get_parameter("angle_snapshot_check").value):
+            self._snap = AngleSnapshot(
+                _expand(self.get_parameter("angle_snapshot").value),
+                logger=self.get_logger())
         # 第 3 段「算」：默认 Passthrough（无输入就返回空，不猜不补）；接口契约见 arm_controller/algorithm.py
         self.algorithm = Passthrough()
         self._algorithm_hz = max(1.0, min(50.0, float(self.get_parameter("algorithm_hz").value)))
@@ -231,6 +249,8 @@ class CommNode(Node):
         self.status_timer = self.create_timer(
             1.0 / float(self.get_parameter("status_hz").value), self._publish_status)
         self.write_stats_timer = self.create_timer(1.0, self._publish_write_stats)
+        if self._snap is not None:
+            self.create_timer(2.0, self._tick_snapshot)
 
         self.thread = threading.Thread(target=self._run, name="bus", daemon=True)
         self.thread.start()
@@ -287,6 +307,8 @@ class CommNode(Node):
             # 停止保持验收只认"新的角度帧"：0x9A/0x70 只刷新心跳，不能证明角度新鲜
             self._angle_recv[mid] = time.monotonic()
         first = update_from_parse(m, view, parsed, self.tracks, time.time())
+        if _cmd in (0x9C, 0x92):
+            self._observe_angle_snapshot(mid, m, view)
         if first:
             # 越限新触发: 只读模式只报警不发 0x81(用户要求绝不写电机)
             if self._read_only:
@@ -363,7 +385,8 @@ class CommNode(Node):
             v3_ready = self.tracks.of(mid).lastEnc is not None if m["proto"] == "V3" else True
             ok, why, frame = plan_command(
                 m, v.alarm if v else None, 1, float(cmd.value), 0.0,
-                cur_angle, cur_spd, v3_ready)
+                cur_angle, cur_spd, v3_ready,
+                abs_gate=((v.angle_src, self._angle_age(mid)) if v is not None else None))
             if not ok:
                 self._last_alarm = f"算法拦截 #{m['name']}: {why}"
                 self.get_logger().warn(self._last_alarm)
@@ -610,6 +633,81 @@ class CommNode(Node):
         self.get_logger().warn(
             f"SEND-FAIL #{self._name(mid)} kind={kind or '-'} 0x{cmd:02X}: {text}")
 
+    def _angle_age(self, mid: int) -> float | None:
+        """最近一条角度帧(0x9C/0x92)的年龄, 秒；从未收到 → None（=不可信）。
+
+        `views.last_angle` 只有新角度帧才会刷新，机器人的 0x9A/0x70 心跳**不算**：
+        绝对位置帧不许拿"几分钟前的角度"当目标（2026-11-24 事故链之一）。
+        """
+        t = self._angle_recv.get(int(mid))
+        return None if t is None else time.monotonic() - float(t)
+
+    # ---- 角度快照 / 丢圈（多圈跳变）------------------------------------
+    def _tick_snapshot(self) -> None:
+        """快照定期落盘：掉电时最多丢一个周期的角度变化。"""
+        if self._snap is not None and not self.stop_event.is_set():
+            self._snap.save()
+
+    def _observe_angle_snapshot(self, mid: int, m: dict, view) -> None:
+        """把新角度喂给跨掉电快照；判定丢圈时锁死该台的绝对位置帧。
+
+        电轴角口径：V3 用 0x92 校准出的固件多圈角（与 E0/标定无关）；
+        其他协议用显示角换算的 out2rot。同一台始终同一口径，才可比。
+        """
+        if self._snap is None or view is None:
+            return
+        if not isinstance(view.last_angle, (int, float)):
+            return
+        if m.get("proto") == "V3" and not self.tracks.of(mid).has92:
+            # 0x92 还没校准就别污染快照：此时显示角来自单圈相位，不是同一个量
+            return
+        # 「一圈」= 注册表 turnDeg（V4 系多圈计数掉一档的输出角，如 10°/12.78°）；
+        # 没有 turnDeg 的协议（V3 单圈编码器）用 360/gear = 电轴整圈折到输出轴。
+        step = m.get("turnDeg")
+        if not isinstance(step, (int, float)) or not math.isfinite(float(step)) \
+                or float(step) <= 0:
+            gear = m.get("gear")
+            gear = float(gear) if isinstance(gear, (int, float)) and float(gear) > 0 else 1.0
+            step = 360.0 / gear
+        bad = self._snap.observe(mid, view.last_angle, step,
+                                 proto=m.get("proto", ""))
+        if bad is not None and int(mid) not in self._warp:
+            self._warp[int(mid)] = bad
+            self._last_alarm = (f"#{m['name']} {bad['reason']}；"
+                                "绝对定位与保持帧已锁定，核对后设零或标定可解除")
+            self.get_logger().error(self._last_alarm)
+        self._snap.save()
+
+    def _warp_block(self, mid: int, what: str, seq: int = -1,
+                    kind_num: int = -1) -> bool:
+        """丢圈判决未解除时拦绝对位置帧；返回 True 表示已拦并回报。"""
+        bad = self._warp.get(int(mid))
+        if bad is None:
+            return False
+        # 只有单圈编码器族（V3）丢圈会整差一整圈（6:1 下 60° 输出），必须锁绝对运动；
+        # V4 族多圈在固件里、掉一档是 10° 量级且显示与判断同源，锁了反而让用户无法
+        # 用运动把臂摆回参考位（2026-11-24 死锁教训），只记日志。
+        if str((self._motor(mid) or {}).get("proto", "")).upper() != "V3":
+            return False
+        why = (f"{bad['reason']}；{what}被拒（点动/停止/失能仍可用）。"
+               "请核对臂的实际位置后设零或标定该台以解除")
+        self._last_alarm = f"#{self._name(mid)} {why}"
+        self.get_logger().error(self._last_alarm)
+        if seq >= 0:
+            self._cmd_result(seq, int(mid), int(kind_num), False, why)
+        return True
+
+    def _clear_warp(self, mid: int, why: str) -> None:
+        """人工确认（设零/标定）后解除该台丢圈判决并重写快照。"""
+        if self._snap is None:
+            return
+        had = self._warp.pop(int(mid), None)
+        self._snap.clear(int(mid))
+        self._snap.save(force=True)
+        if had is not None:
+            self.get_logger().info(
+                f"#{self._name(mid)} 丢圈判决已由{why}解除（绝对位置帧恢复）")
+
     def _hold_frame_for(self, mid: int) -> bytes | None:
         """V3 停止保持要补的 0xA4 保持帧；非 V3/角度未知/相位未开张 → None（只发 0x81）。
 
@@ -620,12 +718,25 @@ class CommNode(Node):
         m = self._motor(mid)
         if m is None:
             return None
+        if self._warp.get(int(mid)) is not None:
+            # 丢圈未确认：只发 0x81（停但无位置环），绝不发绝对保持帧
+            return None
         v = self.views.get(mid)
         cur = v.last_angle if v is not None else None
-        ready = self.tracks.of(mid).lastEnc is not None
-        hold, why = plan_hold_frame(m, cur, ready)
-        if hold is None and m.get("proto") == "V3":
-            self.get_logger().error(f"V3 保持帧未生成 #{self._name(mid)}: {why}")
+        st = self.tracks.of(mid)
+        hold, why = plan_hold_frame(
+            m, cur, st.lastEnc is not None,
+            rot_deg=st.rotDeg,
+            angle_src=(v.angle_src if v is not None else None),
+            age_s=self._angle_age(mid),
+        )
+        if m.get("proto") != "V3":
+            return hold
+        # 生成与不生成都要留痕：这是"停止后还会不会动"的唯一判据（2026-11-24 事故）。
+        if hold is None:
+            self.get_logger().warn(f"V3 保持帧未生成 #{self._name(mid)}: {why}（只发 0x81）")
+        else:
+            self.get_logger().info(f"V3 保持帧 #{self._name(mid)}: {why}")
         return hold
 
     def _send_stop_and_repeat(self, mid: int) -> bool:
@@ -962,8 +1073,13 @@ class CommNode(Node):
         v = self.views.get(mid)
         cur_angle = v.last_angle if v and isinstance(v.last_angle, (int, float)) else None
         cur_spd = v.last_spd if v and isinstance(v.last_spd, (int, float)) else None
+        # 绝对位置类指令(kind=1/2/5)的当前角可信闸：来源必须是多圈绝对值、必须新鲜。
+        # 2026-11-24 #1 自转事故：丢圈后的单圈相位 / 过期角度都能让目标整差一圈。
+        abs_gate = ((v.angle_src, self._angle_age(mid)) if v is not None else None)
         safety = getattr(self.runner, "safety", None)
         latched = bool(safety is not None and safety.latched)
+        if kind in (1, 2, 5) and self._warp_block(mid, "绝对位置指令", seq, kind):
+            return
         if kind in (1, 2, 5, 6) and (self.supervisor.mode == MODE_LOCKED or latched):
             why = "整臂 LOCKED，运动指令不放行" if self.supervisor.mode == MODE_LOCKED \
                 else "安全层已闩锁，需 SafetyReset 复位"
@@ -1138,7 +1254,8 @@ class CommNode(Node):
         v3_ready = self.tracks.of(mid).lastEnc is not None if m["proto"] == "V3" else True
         ok, why, frame = plan_command(m, v.alarm if v else None, int(msg.kind),
                                       float(msg.deg), float(msg.spd_dps),
-                                      cur_angle, cur_spd, v3_ready)
+                                      cur_angle, cur_spd, v3_ready,
+                                      abs_gate=abs_gate)
         if not ok:
             self._last_alarm = f"JointCmd 拦截 #{m['name']}: {why}"
             self.get_logger().warn(self._last_alarm)
@@ -1248,7 +1365,11 @@ class CommNode(Node):
                 raw = str(request.channels or "").strip()
                 if raw:
                     channels = json.loads(raw)
-                data = runner.start_record(tag=str(request.tag or ""), channels=channels)
+                # 清单优先：有清单就完全按清单（勾了才录）；只有**空清单**才用 unit 的
+                # imu 开关兜底，避免"没勾设备 → 连 IMU 一起丢"。
+                data = runner.start_record(
+                    tag=str(request.tag or ""), channels=channels,
+                    imu=(True if (channels is None and self._auto_imu) else None))
             elif op == "stop":
                 data = runner.stop_record()
             elif op == "status":
@@ -1543,6 +1664,8 @@ class CommNode(Node):
             response.msg = str(exc)
             return response
         self._persist()
+        # 标定 = 人工确认了当前位置，丢圈判决随之解除（绝对位置帧恢复）
+        self._clear_warp(mid, "标定")
         # 立即把显示角改成目标值；下一次轮询会用新 E0/E4 重算，不会回到旧值。
         v.last_angle = float(request.calib_deg)
         response.ok = True
@@ -1584,6 +1707,7 @@ class CommNode(Node):
                 m["E0Date"] = time.strftime("%Y-%m-%d")
                 st.E0 = e0
                 self._persist()
+                self._clear_warp(mid, "设零")
                 v.last_angle = 0.0
                 response.ok = True
                 response.msg = f"V3 零点已标定: 当前位置=0°, E0={e0}°(档案)"
@@ -1617,6 +1741,7 @@ class CommNode(Node):
             m["E4"] = 0.0
             m["E0"] = None
             self._persist()
+            self._clear_warp(mid, "设零")
             v.last_angle = 0.0
             v.angle_src = SRC_92
             response.ok = True
@@ -1631,6 +1756,8 @@ class CommNode(Node):
     # ---- 退出 -----------------------------------------------------------
     def shutdown(self) -> None:
         self.stop_event.set()
+        if self._snap is not None:
+            self._snap.save(force=True)   # 停栈/掉电前最后一份角度快照
         self.thread.join(timeout=3.0)
         for t in (self.state_timer, self.status_timer, self.write_stats_timer):
             try:

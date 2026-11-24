@@ -336,8 +336,10 @@ def _build_modules():
     aimsg.MotorState = MotorState
     aimsg.RegistryEntry = RegistryEntry
     aisrv = types.ModuleType("arm_interfaces.srv")
-    for _name in ("GetRegistry", "RemoveRegistryEntry", "SafetyReset", "Scan",
-                  "SetCalib", "SetLimits", "SetRegistry", "SetZero"):
+    # 与 arm_interfaces/srv/*.srv 一一对应：新增服务必须同步这里，否则 5 个 node 级
+    # 离线测试会在收集阶段就 ImportError（2026-11-24 录制改造加 RecordControl 后的坑）。
+    for _name in ("GetRegistry", "RecordControl", "RemoveRegistryEntry", "SafetyReset",
+                  "Scan", "SetCalib", "SetLimits", "SetRegistry", "SetZero"):
         setattr(aisrv, _name, _service_cls(_name))
     ai.msg = aimsg
     ai.srv = aisrv
