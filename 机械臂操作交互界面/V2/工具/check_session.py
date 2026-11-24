@@ -129,8 +129,13 @@ def file_facts(session: Path):
     return rows, manifest
 
 
-def motor_facts(blob: bytes, declared_size: int | None, declared_records: int | None):
-    """电机原始帧：只解容器头，不算角度（角度是设备协议，导出器负责）。"""
+def motor_facts(blob: bytes, declared_size: int | None, declared_records: int | None,
+                mid: int | None = None):
+    """电机原始帧：只解容器头，不算角度（角度是设备协议，导出器负责）。
+
+    mid 给了就只统计这一台的帧（命令 0x140+mid / 回复 0x240+mid），
+    否则统计整个容器的——**不同电机不能共用一份统计**，否则四台看起来一模一样。
+    """
     out = {"container_ok": blob[:8] == MOTOR_FORMAT_PREFIX.encode(),
            "declared_record_size": declared_size, "declared_records": declared_records}
     if not out["container_ok"]:
@@ -145,15 +150,26 @@ def motor_facts(blob: bytes, declared_size: int | None, declared_records: int | 
     out["tail_bytes"] = len(body) % size
     times = []
     can_ids = {}
-    tx = 0
+    total = {"rx": 0, "tx": 0}
+    mine = {"rx": 0, "tx": 0}
+    scope = (0x140 + mid, 0x240 + mid) if mid is not None else None
     for i in range(n):
         t_ns, can_id, _dlc, flags, _data = MOTOR_CONTAINER.unpack_from(body, i * size)
+        key = "tx" if flags & 1 else "rx"
+        total[key] += 1
+        slot = can_ids.setdefault("0x%03X" % can_id, {"tx": 0, "rx": 0})
+        slot[key] += 1
+        if scope is not None and can_id not in scope:
+            continue
+        mine[key] += 1
         times.append(t_ns)
-        can_ids[can_id] = can_ids.get(can_id, 0) + 1
-        if flags & 1:
-            tx += 1
-    out["frames"] = {"rx": n - tx, "tx": tx}
-    out["can_ids"] = {"0x%03X" % k: v for k, v in sorted(can_ids.items())}
+    out["frames"] = total
+    out["can_ids"] = {k: can_ids[k] for k in sorted(can_ids)}
+    if scope is not None:
+        # 这一台自己有哪几路 can_id（命令/回复未必同名：V3 老电机的回复可能和命令同 ID）
+        out["scope"] = "、".join(sorted({k for k, v in can_ids.items() if v["tx"] or v["rx"]}
+                                        & {"0x%03X" % c for c in scope})) or "无"
+        out["scope_frames"] = mine
     out["time"] = gaps_stats(times)
     return out
 
@@ -231,8 +247,12 @@ def collect(session: Path) -> dict:
             continue
         blob = path.read_bytes()
         if st.get("kind") == "motor":
+            try:
+                mid = int(st.get("id"))
+            except (TypeError, ValueError):
+                mid = None
             item["facts"] = motor_facts(blob, decl.get("record_size") or st.get("record_size"),
-                                        decl.get("records"))
+                                        decl.get("records"), mid=mid)
         else:
             meta = load_json(path.parent / "meta.json") or {}
             facts = imu_facts(blob, meta)
@@ -299,6 +319,7 @@ def print_report(rep: dict) -> None:
         print("  %-44s %10d B  sha256=%s%s"
               % (row.get("name"), row.get("size") or 0, (row.get("sha256") or "")[:16], tail))
 
+    motor_can_shown = False
     for st in rep.get("streams") or []:
         f = st.get("facts") or {}
         print("\n-- %s %s（%s）--" % (st.get("kind"), st.get("id"), st.get("file")))
@@ -313,8 +334,17 @@ def print_report(rep: dict) -> None:
                   % (f.get("record_size"), fmt_num(f.get("declared_record_size"), 0),
                      f.get("records") or 0, fmt_num(f.get("declared_records"), 0),
                      f.get("tail_bytes") or 0))
-            print("  can_id：%s" % json.dumps(f.get("can_ids") or {}, ensure_ascii=False))
-            print("  rx/tx：%s / %s" % ((f.get("frames") or {}).get("rx"), (f.get("frames") or {}).get("tx")))
+            if not motor_can_shown:
+                print("  can_id（含 tx/rx 分列，整个 motors.bin）：%s"
+                      % json.dumps(f.get("can_ids") or {}, ensure_ascii=False))
+                motor_can_shown = True
+            sc = f.get("scope_frames")
+            if sc is not None:
+                print("  本台 can_id %s · 帧数 %d（rx %s / tx %s）"
+                      % (f.get("scope"), sc.get("rx", 0) + sc.get("tx", 0), sc.get("rx"), sc.get("tx")))
+            else:
+                print("  rx/tx：%s / %s" % ((f.get("frames") or {}).get("rx"),
+                                            (f.get("frames") or {}).get("tx")))
             t = f.get("time") or {}
             print("  时间：跨度 %s s · 间隔 p50=%s p95=%s p99=%s max=%s ms（max 在第 %s 条）· 回退 %s 次"
                   % (fmt_num(t.get("total_s")), fmt_num(t.get("p50")), fmt_num(t.get("p95")),
