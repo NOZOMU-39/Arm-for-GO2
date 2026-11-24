@@ -1,0 +1,9 @@
+# 录制开关（2026-11-24 录制框架）。
+# 故意用字符串 JSON 承载通道清单：不扩既有 .msg 契约、网关帧格式不用跟着改。
+string op        # start | stop | status
+string tag       # 会话标签（可选，如 P01-S02）
+string channels  # JSON: {"items":[{"kind":"imu"|"motor","id":...,"param":"..."}]}; 空=全录
+---
+bool ok          # 操作是否成功
+string message   # 失败原因（ok=true 时为空）
+string data      # JSON: start/stop/status 的完整返回（dir/counts/imu/channels…）

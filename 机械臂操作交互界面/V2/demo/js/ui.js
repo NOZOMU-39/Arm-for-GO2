@@ -415,7 +415,7 @@
     var sumBox = U.el("div", "rec-summary");
     sumBox.id = "rec_summary";
     if (isRealRec) {
-      sumBox.textContent = "真机录制：imu_daemon 按 1000 Hz 写两路 IMU 原始流（勾选只作标记，不裁剪数据）";
+      sumBox.textContent = "真机录制：勾选的设备真的写盘（没勾的电机/IMU 那一路不写；原始帧全字段保留）";
       sumBox.className = "rec-summary ok";
     } else if (!(rc.items || []).length) {
       sumBox.textContent = "还没有任何录制通道 → 开始录制前先加一行";
@@ -451,14 +451,14 @@
         kb.onclick = function (ev) { ev.stopPropagation(); mock.setKeep(x.name, !x.keep); };
         line1.appendChild(kb);
         var dl = U.el("button", "primary", "下载");
-        dl.title = "选择保存格式和文件夹，把这段会话导出到本机";
+        dl.title = "选保存文件夹，把整段会话（电机帧+IMU 帧+通道清单）下载到本机并逐文件核对 sha256";
         dl.onclick = function (ev) { ev.stopPropagation(); mock.downloadSession(x.name); };
         line1.appendChild(dl);
         var db = U.el("button", "ghost", "删除");
-        db.title = "从 Jetson ~/imu_data 删除这个会话";
+        db.title = "从 Jetson ~/arm_sessions 删除这个会话（还没收尾的会被拒绝）";
         db.onclick = function (ev) { ev.stopPropagation(); mock.removeSession(x.name); };
         line1.appendChild(db);
-        var metaEl = U.el("div", "rec-session-meta", U.fmt(x.sizeMB, 1) + " MB · " + (x.state === "recording" ? "录制中" : (x.state || "已关闭")) + (x.keep ? " · 锁定" : ""));
+        var metaEl = U.el("div", "rec-session-meta", U.fmt(x.sizeMB, 1) + " MB · " + (x.state === "recording" ? "录制中" : (x.state || "已关闭")) + (x.keep ? " · 锁定" : "") + (x.channels && x.channels.length ? " · " + x.channels.slice(0, 3).join(" / ") : ""));
         row.appendChild(line1); row.appendChild(metaEl);
       } else {
         row.appendChild(U.el("span", "nm", x.name));

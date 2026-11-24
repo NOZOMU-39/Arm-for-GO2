@@ -20,6 +20,7 @@ import argparse
 import errno
 import json
 import os
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -31,6 +32,7 @@ from .adapter import DeviceAdapter
 from .blackbox import BlackBox
 from .bus import BusFaultError, BusPool, BusTransientError
 from .command import CommandPort, PRIORITY_ALGORITHM, PRIORITY_SAFETY, SubmitResult
+from . import record_channels
 from .imu_link import ImuSession
 from .recorder import SessionRecorder
 from .router import Assignment, assign
@@ -114,15 +116,28 @@ class MultiBusRunner:
         self.stop_event = stop_event
         self._proto = {m.motor_id: m.proto for m in book.motors}
         self.cache = StateCache([m.motor_id for m in book.motors])
-        self.recorder = SessionRecorder(session_root, meta={
-            "device": "auto" if not devices else devices,
-            "dynamic_hz": book.dynamic_hz,
-            "motors": [{"id": m.motor_id, "name": m.name, "proto": m.proto,
-                        "model": m.model, "min_self_gap_ms": m.min_self_gap_ms,
-                        "commands": [{"command": c.command, "target_hz": c.target_hz}
-                                     for c in m.commands]} for m in book.motors],
-        }, tag=tag, keep=keep) if record else None
-        self.imu = ImuSession(socket_path=imu_socket) if (record and imu) else None
+        # 录制改为运行时可开关（2026-11-24 录制框架）：构造时只记参数，session 由
+        # start_record() 现开、stop_record() 现收；record=True 时 run() 开头自动开一段全录，
+        # 保持旧 CLI 行为。self.recorder 保留最近一次的对象（停止后仍能读 .dir）。
+        self.recorder = None
+        self.imu = None
+        self._recording = False
+        self._rec_motors = None          # None = 不按电机过滤（全录）
+        self._rec_sel = None
+        self._rec_channels = None      # 界面原始清单（None = 全录）
+        self._rec_lock = threading.Lock()
+        self._rec_cfg = {
+            "root": session_root, "tag": tag, "keep": keep,
+            "imu_socket": imu_socket, "auto": bool(record), "auto_imu": bool(imu),
+            "meta": {
+                "device": "auto" if not devices else devices,
+                "dynamic_hz": book.dynamic_hz,
+                "motors": [{"id": m.motor_id, "name": m.name, "proto": m.proto,
+                            "model": m.model, "min_self_gap_ms": m.min_self_gap_ms,
+                            "commands": [{"command": c.command, "target_hz": c.target_hz}
+                                         for c in m.commands]} for m in book.motors],
+            },
+        }
         self.blackbox = BlackBox(root=blackbox_root, meta={"source": "blackbox"}) \
             if blackbox else None
 
@@ -590,20 +605,129 @@ class MultiBusRunner:
                 "blind_buses": sorted(self._probe_blind_buses),
                 "last_error": self._probe_last_error}
 
+    # ---- 录制（运行时开关；2026-11-24 录制框架）--------------------------
+    def start_record(self, tag: str = "", channels=None, imu: bool | None = None) -> dict:
+        """开一段录制：新 session 目录 + 按通道清单挂接 IMU。
+
+        channels 形如 {"items": [{"kind": "imu"|"motor", "id": ..., "param": ...}]}；
+        None = 不裁剪（全部电机 + 全部 IMU 岗位），保持旧 --record 行为。
+        imu 显式 True/False 覆盖「清单里有没有 IMU 行」的推断；失败了也只记原因，不碰总线。
+        """
+        with self._rec_lock:
+            if self._recording:
+                d = self.recorder.dir if self.recorder is not None else ""
+                return {"ok": False, "error": "已在录制：%s" % d}
+            sel = None
+            motors = None
+            want_imu = None
+            if channels is not None:
+                try:
+                    sel = record_channels.normalize(channels)
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc)}
+                motors = set(sel["motor"]) if sel["motor"] else None
+                if sel["imu"]:
+                    want_imu = True
+                elif sel["motor"]:
+                    want_imu = False
+                known = {m.motor_id for m in self.book.motors}
+                unknown = sorted(motors - known) if motors else []
+                if unknown:
+                    return {"ok": False, "error": "未知电机 id：%s" % unknown}
+            if imu is None:
+                imu = bool(want_imu)
+            meta = dict(self._rec_cfg["meta"])
+            meta["selection"] = {
+                "motors": sorted(motors) if motors else "all",
+                "imu": list(sel["imu"]) if sel else "all",
+            }
+            rec = SessionRecorder(self._rec_cfg["root"], meta=meta,
+                                  tag=tag or self._rec_cfg["tag"],
+                                  keep=self._rec_cfg["keep"])
+            try:
+                rec.start()
+            except Exception as exc:
+                return {"ok": False, "error": "开会话失败：%s: %s" % (type(exc).__name__, exc)}
+            self.recorder = rec
+            self._rec_motors = motors
+            self._rec_sel = sel
+            self._rec_channels = channels
+            self._recording = True
+            imu_info = {"enabled": False}
+            if imu:
+                self.imu = ImuSession(socket_path=self._rec_cfg["imu_socket"])
+                roles = sel["imu"] if sel else None
+                resp = self.imu.start(str(rec.dir), tag="imu", roles=roles)
+                imu_info = {"enabled": True, "ok": bool(resp.get("ok")),
+                            "dir": resp.get("dir"), "error": resp.get("error")}
+            return {"ok": True, "dir": str(rec.dir), "tag": rec.tag,
+                    "motors": sorted(motors) if motors else "all",
+                    "imu": imu_info, "started_ns": rec._t0_ns}
+
+    def stop_record(self) -> dict:
+        """收一段录制：先停 IMU、再停电机侧，最后按实际落盘写 channels.json。"""
+        with self._rec_lock:
+            if not self._recording or self.recorder is None:
+                return {"ok": False, "error": "当前没有录制"}
+            rec = self.recorder
+            self._recording = False
+            self._rec_motors = None
+            imu_resp = {}
+            if self.imu is not None:
+                imu_resp = self.imu.stop()
+                self.imu = None
+            motor_meta = rec.stop()
+            out = {"ok": True, "dir": str(rec.dir),
+                   "duration_s": motor_meta.get("duration_s"),
+                   "counts": dict(rec.counts), "imu": imu_resp}
+            try:
+                imu_dir = imu_resp.get("dir") if imu_resp.get("ok") else None
+                imu_meta = None
+                if imu_dir:
+                    with open(os.path.join(imu_dir, "meta.json"), encoding="utf-8") as fh:
+                        imu_meta = json.load(fh)
+                doc = record_channels.build(str(rec.dir), self._rec_channels,
+                                            motor_meta=motor_meta, imu_meta=imu_meta,
+                                            imu_dir=imu_dir, created_ns=rec._t0_ns)
+                record_channels.write(str(rec.dir), doc)
+                out["channels"] = doc
+            except Exception as exc:
+                out["channels_error"] = "%s: %s" % (type(exc).__name__, exc)
+            self._rec_sel = None
+            self._rec_channels = None
+            return out
+
+    def record_status(self) -> dict:
+        with self._rec_lock:
+            rec = self.recorder
+            return {"ok": True, "recording": self._recording,
+                    "dir": str(rec.dir) if rec is not None and rec.dir else None,
+                    "counts": dict(rec.counts) if rec is not None else None,
+                    "motors": sorted(self._rec_motors) if self._rec_motors else "all"}
+
+    def _record_frame(self, t_ns, can_id, data, mid=None, tx=False) -> None:
+        """总线线程热路径：没在录直接返回；选了电机就只落选中电机的帧。"""
+        rec = self.recorder
+        if not self._recording or rec is None:
+            return
+        motors = self._rec_motors
+        if motors is not None and mid not in motors:
+            return
+        rec.record(t_ns, can_id, data, tx=tx)
+
     # ---- 收发 -----------------------------------------------------------
     def _ingest(self, frames) -> int:
         """解析一批原始帧；正常轮询与探测视图共用，探测时其它总线的帧也照常入缓存。"""
         n = 0
         for bus, can_id, data, t_ns in frames:
-            if self.recorder:
-                self.recorder.record(t_ns, can_id, data, tx=False)
-            if self.blackbox:
-                self.blackbox.record(t_ns, can_id, data, tx=False)
             mid = None
             if 0x140 <= can_id <= 0x15F:
                 mid = can_id - 0x140
             elif 0x240 <= can_id <= 0x25F:
                 mid = can_id - 0x240
+            self._record_frame(t_ns, can_id, data, mid=mid, tx=False)
+            if self.blackbox:
+                self.blackbox.record(t_ns, can_id, data, tx=False)
             if mid is None or mid == self.drop_motor:
                 continue
             cfg = self._motor_cfg.get(mid)
@@ -705,8 +829,7 @@ class MultiBusRunner:
             raise
         self.sent[(mid, cmd)] = self.sent.get((mid, cmd), 0) + 1
         self.tx_ns.setdefault(mid, deque(maxlen=4096)).append(t_ns)
-        if self.recorder:
-            self.recorder.record(t_ns, can_id, payload, tx=True)
+        self._record_frame(t_ns, can_id, payload, mid=mid, tx=True)
         if self.blackbox:
             self.blackbox.record(t_ns, can_id, payload, tx=True)
         if self.safety is not None:
@@ -752,8 +875,7 @@ class MultiBusRunner:
         self.sent[(mid, cmd)] = self.sent.get((mid, cmd), 0) + 1
         self.tx_ns.setdefault(mid, deque(maxlen=4096)).append(t_ns)
         self._last_tx[mid] = time.perf_counter()
-        if self.recorder:
-            self.recorder.record(t_ns, can_id, payload, tx=True)
+        self._record_frame(t_ns, can_id, payload, mid=mid, tx=True)
         if self.blackbox:
             self.blackbox.record(t_ns, can_id, payload, tx=True)
         return SubmitResult(True, "sent")
@@ -859,10 +981,11 @@ class MultiBusRunner:
             rebalance_s: float = 5.0) -> dict:
         if self.blackbox:
             self.blackbox.start()
-        if self.recorder:
-            self.recorder.start()
-            if self.imu:
-                self.imu.start(str(self.recorder.dir), tag="imu")
+        if self._rec_cfg["auto"]:
+            # 旧 CLI 行为：--record 时 run() 开头自动开一段全录；开录失败不阻断总线。
+            resp = self.start_record(tag=self._rec_cfg["tag"], imu=self._rec_cfg["auto_imu"])
+            if not resp.get("ok"):
+                print("[record] 自动开录失败：%s" % resp.get("error"))
         self._discover()
         t_start = time.perf_counter()
         try:
@@ -1032,13 +1155,10 @@ class MultiBusRunner:
                     self._cpu_pct = round(100.0 * cpu_s / el, 1)
                 except Exception:
                     self._cpu_pct = None
-            if self.imu:
-                try:
-                    self.imu.stop()
-                except Exception:
-                    pass
-            if self.recorder:
-                self.recorder.stop()
+            try:
+                self.stop_record()
+            except Exception as exc:
+                print("[record] 收尾停止失败：%s: %s" % (type(exc).__name__, exc))
             if self.blackbox:
                 self.blackbox.stop()
             # stats() 依赖打开的 fd；必须在 close() 之前快照，否则 report 里的 buses 永远是空。

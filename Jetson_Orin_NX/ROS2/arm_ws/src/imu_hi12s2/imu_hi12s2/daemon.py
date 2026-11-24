@@ -674,13 +674,25 @@ class Daemon(object):
 
     # ---- 录制
 
-    def record_start(self, tag="", parent=""):
+    def record_start(self, tag="", parent="", roles=None):
         with self.record_lock:
             if self.writer is not None:
                 return {"ok": False, "error": "已在录制：%s" % self.writer.dir}
+            # roles：只录选中的岗位（界面通道清单里勾了的 IMU 设备）；None = 不裁剪，两路都录（旧行为）。
+            # 未选岗位的帧在 append_blob 里按 stream 不存在自动丢弃，无需在这里拦。
+            wanted = None
+            if roles is not None:
+                wanted = set(str(r) for r in roles if str(r))
             streams = {}
             for w in self.workers:
+                if wanted is not None and w.role not in wanted:
+                    continue
                 streams[w.role] = {"device": w.identity.key if w.identity else w.dev}
+            if wanted is not None:
+                missing = sorted(wanted - set(streams))
+                if missing:
+                    return {"ok": False,
+                            "error": "选中的 IMU 岗位没有在采的设备：%s" % ", ".join(missing)}
             # parent：把本次录制放进调用方给的会话目录（2026-11-15，电机与 IMU 同一 session）。
             # 不传则沿用原来的 ~/imu_data，行为与旧版完全一致。
             root = self.root
@@ -690,15 +702,17 @@ class Daemon(object):
                     return {"ok": False, "error": "parent 目录不存在：%s" % parent}
                 root = os.path.join(parent, "imu")
                 os.makedirs(root, exist_ok=True)
-                if not any(streams.values()):
-                    return {"ok": False, "error": "没有在采的 IMU 设备，拒绝录制"}
+            if not streams:
+                return {"ok": False, "error": "没有在采的 IMU 设备，拒绝录制"}
             self.writer = record_mod.SessionWriter(
                 root, tag=tag, streams=streams,
                 config={"baud": self.cfg["baud"], "rate_hz": self.cfg["rate_hz"],
                         "parent_session": parent or "",
+                        "selected_roles": sorted(streams),
                         "devices": [w.info() for w in self.workers]},
             )
             self.record_info = {"dir": self.writer.dir, "tag": tag,
+                                "roles": sorted(streams),
                                 "started_utc": self.writer.meta.get("created_utc")}
             self.log("开始录制 -> %s" % self.writer.dir)
             return {"ok": True, **self.record_info}
@@ -777,7 +791,8 @@ class Daemon(object):
             return self.status()
         if cmd == "record.start":
             return self.record_start(tag=req.get("tag") or "",
-                                     parent=req.get("parent") or "")
+                                     parent=req.get("parent") or "",
+                                     roles=req.get("roles"))
         if cmd == "record.stop":
             return self.record_stop()
         if cmd == "dump":

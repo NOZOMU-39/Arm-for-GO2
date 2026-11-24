@@ -46,8 +46,8 @@ from arm_controller.algorithm import (
 from arm_controller.track import V3Tracks
 from arm_interfaces.msg import ArmStatus, JointCmd, MotorState, RegistryEntry
 from arm_interfaces.srv import (
-    GetRegistry, RemoveRegistryEntry, SafetyReset, Scan, SetCalib, SetLimits,
-    SetRegistry, SetZero,
+    GetRegistry, RecordControl, RemoveRegistryEntry, SafetyReset, Scan, SetCalib,
+    SetLimits, SetRegistry, SetZero,
 )
 from arm_protocol import angles as arm_angles
 from arm_protocol import build as arm_build
@@ -200,6 +200,8 @@ class CommNode(Node):
         self.create_subscription(JointCmd, self._remote_topic, self._on_remote_cmd, 20,
                                  callback_group=self._cmd_group)
         self.create_service(SafetyReset, "safety_reset", self._on_safety_reset)
+        # 录制开关（2026-11-24 录制框架）：界面经网关调这里，node 再统一管电机+IMU 录制。
+        self.create_service(RecordControl, "record_control", self._on_record_control)
         for name, cb in (("get_registry", self._on_get_registry),
                          ("set_registry", self._on_set_registry),
                          ("remove_registry_entry", self._on_remove_entry),
@@ -1227,6 +1229,44 @@ class CommNode(Node):
     def _name(self, mid: int) -> str:
         m = self._motor(mid)
         return m["name"] if m else f"#{mid}"
+
+    # ---- 录制开关（2026-11-24 录制框架）----------------------------------
+    def _on_record_control(self, request, response):
+        """op=start/stop/status；通道清单用 JSON 字符串传（见 arm_interfaces/RecordControl.srv）。
+
+        内核不支持运行时录制（device 非 auto 的单总线只读路径）时明确拒绝，不静默当成功。
+        """
+        op = str(request.op or "").strip().lower()
+        runner = self.runner
+        data = {}
+        message = ""
+        try:
+            if not hasattr(runner, "start_record"):
+                message = "当前内核不支持运行时录制（device 非 auto 的单总线路径）"
+            elif op == "start":
+                channels = None
+                raw = str(request.channels or "").strip()
+                if raw:
+                    channels = json.loads(raw)
+                data = runner.start_record(tag=str(request.tag or ""), channels=channels)
+            elif op == "stop":
+                data = runner.stop_record()
+            elif op == "status":
+                data = runner.record_status()
+            else:
+                message = "未知 op：%s" % op
+        except ValueError as exc:
+            message = "channels 不是合法 JSON：%s" % exc
+        except Exception as exc:
+            message = "%s: %s" % (type(exc).__name__, exc)
+        if data:
+            message = message or str(data.get("error") or "")
+            response.ok = bool(data.get("ok"))
+        else:
+            response.ok = False
+        response.message = message
+        response.data = json.dumps(data, ensure_ascii=False) if data else "{}"
+        return response
 
     # ---- 人工复位 -------------------------------------------------------
     def _on_safety_reset(self, request, response):

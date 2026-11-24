@@ -16,10 +16,12 @@
 默认监听 0.0.0.0:8899，默认落盘 ~/.config/armgo2/input-map.json；
 可用环境变量覆盖：PORT、ARMG02_INPUT_MAP、ARMG02_GAMEPAD_CTL。
 """
+import hashlib
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -33,7 +35,17 @@ PORT = int(os.environ.get("PORT", "8899"))
 STORE = os.environ.get("ARMG02_INPUT_MAP") or os.path.expanduser("~/.config/armgo2/input-map.json")
 CTL = os.environ.get("ARMG02_GAMEPAD_CTL") or os.path.expanduser("~/.config/armgo2/gamepad-ctl.json")
 IMU_ROOT = os.environ.get("ARMG02_IMU_DATA") or os.path.expanduser("~/imu_data")
+# 2026-11-24 录制框架：电机+IMU 同会话落在 ~/arm_sessions（旧的 ~/imu_data 只由 IMU 单录使用）。
+ARM_ROOT = os.environ.get("ARMG02_ARM_SESSIONS") or os.path.expanduser("~/arm_sessions")
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+# 导出器（唯一协议解析源在 arm_communication/export_session.py）：下载时先让 Jetson 把
+# 原始帧解成 CSV，电脑侧只读 CSV 出图，不另写一套解析。
+EXPORT_SCRIPT = os.environ.get("ARMG02_EXPORT_SCRIPT") or os.path.expanduser(
+    "~/ROS2/arm_ws/src/arm_communication/arm_communication/export_session.py")
+EXPORT_REGISTRY = os.environ.get("ARMG02_EXPORT_REGISTRY") or os.path.expanduser(
+    "~/ROS2/arm_ws/config/registry.json")
+EXPORT_PYTHONPATH = os.environ.get("ARMG02_EXPORT_PYTHONPATH")
 
 # 控制状态文件（gamepad-ctl.json）里允许界面写、也允许界面读的字段。
 # 2026-11-12 教训：旧实现只认 estop/stopDisable，restConfirm 被静默丢弃——界面点了
@@ -65,6 +77,85 @@ def imu_session_files(name):
         fp = os.path.join(path, fn)
         if os.path.isfile(fp) and SAFE_NAME.match(fn):
             out.append({"name": fn, "size": os.path.getsize(fp)})
+    return out
+
+
+def export_pythonpath():
+    """导出器需要的三个源码根（ament_python 包的父目录，不是包目录）。"""
+    if EXPORT_PYTHONPATH:
+        return EXPORT_PYTHONPATH
+    return os.pathsep.join(os.path.expanduser(p) for p in (
+        "~/ROS2/arm_ws/src/arm_protocol",
+        "~/ROS2/arm_ws/src/arm_controller",
+        "~/ROS2/arm_ws/src/arm_communication",
+    ))
+
+
+def session_closed(path):
+    """会话是否已收尾：新会话看 channels.json，旧会话看 session.json 的 ended_ns。
+
+    录制中的目录两个都不满足，删除/导出一律拒绝——不给半截会话动手。
+    """
+    if os.path.isfile(os.path.join(path, "channels.json")):
+        return True
+    try:
+        with open(os.path.join(path, "session.json"), "r", encoding="utf-8") as fh:
+            sess = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return bool(sess.get("ended_ns"))
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(4 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def arm_session_dir(name):
+    """~/arm_sessions 下的单层会话目录；拒绝路径穿越，只返回目录。"""
+    if not name or not SAFE_NAME.match(name) or name in (".", ".."):
+        return None
+    root = os.path.realpath(ARM_ROOT)
+    path = os.path.realpath(os.path.join(root, name))
+    if not path.startswith(root + os.sep):
+        return None
+    return path if os.path.isdir(path) else None
+
+
+def safe_rel(rel):
+    """会话内相对路径逐段校验：不许 ..、不许隐藏项，段内只允许 [A-Za-z0-9._-]。"""
+    parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p]
+    if not parts:
+        return None
+    for p in parts:
+        if p in (".", "..") or p.startswith(".") or not SAFE_NAME.match(p):
+            return None
+    return "/".join(parts)
+
+
+def arm_session_files(name):
+    """递归列出会话文件（含 sha256），供电脑侧逐文件核对。会话不存在返回 None。"""
+    path = arm_session_dir(name)
+    if not path:
+        return None
+    out = []
+    for dirpath, dirnames, filenames in os.walk(path):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for fn in sorted(filenames):
+            if fn.startswith("."):
+                continue
+            fp = os.path.join(dirpath, fn)
+            rel = os.path.relpath(fp, path).replace(os.sep, "/")
+            try:
+                st = os.stat(fp)
+                digest = _sha256_file(fp)
+            except OSError as e:
+                out.append({"name": rel, "error": str(e)})
+                continue
+            out.append({"name": rel, "size": int(st.st_size), "sha256": digest})
     return out
 
 
@@ -237,6 +328,48 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as e:
                 print("[imu] 读取失败 %s: %s" % (fp, e), flush=True)
             return
+        path_only = urllib.parse.urlsplit(self.path).path
+        if path_only == "/api/session-files":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            name = (q.get("session") or [""])[0]
+            files = arm_session_files(name)
+            if files is None:
+                self._json(404, {"ok": False, "error": "会话不存在或目录名非法"})
+            else:
+                self._json(200, {"ok": True, "session": name, "root": ARM_ROOT, "files": files})
+            return
+        if path_only == "/api/session-file":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            name = (q.get("session") or [""])[0]
+            rel = safe_rel((q.get("file") or [""])[0])
+            session = arm_session_dir(name)
+            if not session or not rel:
+                self._json(404, {"ok": False, "error": "文件不存在或路径非法"})
+                return
+            fp = os.path.realpath(os.path.join(session, rel))
+            if not (fp.startswith(session + os.sep) and os.path.isfile(fp)):
+                self._json(404, {"ok": False, "error": "文件不存在"})
+                return
+            try:
+                size = os.path.getsize(fp)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", "attachment; filename=\"" +
+                                 os.path.basename(fp) + "\"")
+                self.send_header("Content-Length", str(size))
+                self._cors()
+                self.end_headers()
+                with open(fp, "rb") as fh:
+                    while True:
+                        chunk = fh.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except OSError as e:
+                print("[arm] 读取失败 %s: %s" % (fp, e), flush=True)
+            return
         self._json(404, {"ok": False, "error": "未知路径"})
 
     def do_POST(self):
@@ -268,6 +401,78 @@ class Handler(BaseHTTPRequestHandler):
                 return
             print("[imu] 已删除会话 %s" % path, flush=True)
             self._json(200, {"ok": True, "session": name, "deleted": path})
+            return
+        if self.path == "/api/session-delete":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(n).decode("utf-8"))
+                name = str((data or {}).get("session") or "")
+            except Exception as e:
+                self._json(400, {"ok": False, "error": "读不到合法 JSON：%s" % e})
+                return
+            path = arm_session_dir(name)
+            if not path:
+                self._json(404, {"ok": False, "error": "会话不存在或目录名非法"})
+                return
+            if not session_closed(path):
+                self._json(409, {"ok": False, "error": "会话还没收尾（缺 channels.json 且 session.json 无 ended_ns），先停止录制"})
+                return
+            try:
+                shutil.rmtree(path)
+            except Exception as e:
+                self._json(500, {"ok": False, "error": "删除失败：%s" % e})
+                return
+            print("[arm] 已删除会话 %s" % path, flush=True)
+            self._json(200, {"ok": True, "session": name, "deleted": path})
+            return
+        if self.path == "/api/session-export":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(n).decode("utf-8"))
+                name = str((data or {}).get("session") or "")
+            except Exception as e:
+                self._json(400, {"ok": False, "error": "读不到合法 JSON：%s" % e})
+                return
+            path = arm_session_dir(name)
+            if not path:
+                self._json(404, {"ok": False, "error": "会话不存在或目录名非法"})
+                return
+            if not session_closed(path):
+                self._json(409, {"ok": False, "error": "会话还没收尾（缺 channels.json 且 session.json 无 ended_ns），先停止录制"})
+                return
+            if not os.path.isfile(EXPORT_SCRIPT):
+                self._json(500, {"ok": False, "error": "导出脚本不存在：%s" % EXPORT_SCRIPT})
+                return
+            if not os.path.isfile(EXPORT_REGISTRY):
+                self._json(500, {"ok": False, "error": "电机档案不存在：%s" % EXPORT_REGISTRY})
+                return
+            env = dict(os.environ)
+            pre = env.get("PYTHONPATH")
+            env["PYTHONPATH"] = export_pythonpath() + (os.pathsep + pre if pre else "")
+            t0 = time.time()
+            try:
+                p = subprocess.run(
+                    [sys.executable, EXPORT_SCRIPT, path, "--registry", EXPORT_REGISTRY],
+                    env=env, capture_output=True, timeout=900)
+            except subprocess.TimeoutExpired:
+                self._json(500, {"ok": False, "error": "导出超时（900 s）"})
+                return
+            out = p.stdout.decode("utf-8", "replace")
+            err = p.stderr.decode("utf-8", "replace")
+            if p.returncode != 0:
+                self._json(500, {"ok": False, "error": "导出失败（退出码 %d）：%s" %
+                                 (p.returncode, (err or out)[-1200:])})
+                return
+            export_dir = os.path.join(path, "export")
+            try:
+                files = sorted(os.listdir(export_dir))
+            except OSError:
+                files = []
+            print("[arm] 已导出会话 %s → %s（%.1f s）" %
+                  (name, export_dir, time.time() - t0), flush=True)
+            self._json(200, {"ok": True, "session": name, "export_dir": export_dir,
+                             "files": files, "elapsed_s": round(time.time() - t0, 2),
+                             "stdout": out[-2000:]})
             return
         if self.path not in ("/api/input-map", "/api/gamepad-ctl"):
             self._json(404, {"ok": False, "error": "未知路径"})

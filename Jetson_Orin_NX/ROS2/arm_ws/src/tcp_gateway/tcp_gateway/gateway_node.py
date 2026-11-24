@@ -26,8 +26,8 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import String
 
 from arm_interfaces.msg import ArmStatus, CanFrame, JointCmd, MotorState, RegistryEntry
-from arm_interfaces.srv import (GetRegistry, RemoveRegistryEntry, SafetyReset, Scan, SetCalib,
-                                SetLimits, SetRegistry)
+from arm_interfaces.srv import (GetRegistry, RecordControl, RemoveRegistryEntry, SafetyReset,
+                                Scan, SetCalib, SetLimits, SetRegistry)
 
 from .frames import (CMD_ENABLE_BATCH, CMD_QUERY_CAN, CMD_QUERY_IP, CMD_QUERY_RTC,
                      CMD_SET_CAN_RATE, CMD_TELEMETRY, FRAME_CAN_PUSH, FRAME_CAN_SEND,
@@ -150,6 +150,11 @@ class GatewayNode(Node):
         # 直接和 imu_daemon 的 Unix socket 说话；imu_ctl 不在 PATH，也不希望启子进程。
         self.declare_parameter("imu_ctl_socket", "~/.local/share/imu/ctl.sock")
         self._imu_ctl_socket = os.path.expanduser(str(self.get_parameter("imu_ctl_socket").value))
+        # 2026-11-24 录制框架：开关交给 arm_communication 的 record_control 服务（电机+IMU 同会话），
+        # 会话目录也从这里扫（~ 展开由 arm_communication 负责，这里只读）。
+        self.declare_parameter("session_root", "~/arm_sessions")
+        self._session_root = os.path.expanduser(str(self.get_parameter("session_root").value))
+        self.cli_record = self.create_client(RecordControl, "record_control")
         self._record_lock = threading.Lock()
         self._record_sessions: list[dict] = []
         self._record_last: dict = {}
@@ -317,6 +322,106 @@ class GatewayNode(Node):
         for obj in self._imu_objects():
             self._broadcast_telemetry(obj)
 
+    # ---------------- 录制控制(0x09)：统一走 arm_communication ----------------
+    def _node_record(self, op: str, tag: str = "", channels: str = "",
+                     timeout: float = 3.0) -> dict:
+        """调 record_control 服务；失败返回 {ok:false,error}，绝不抛到客户端线程。"""
+        if not self.cli_record.service_is_ready():
+            return {"ok": False, "error": "arm_communication 的 record_control 服务未就绪"}
+        req = RecordControl.Request()
+        req.op = op
+        req.tag = tag
+        req.channels = channels
+        fut = self.cli_record.call_async(req)
+        deadline = time.monotonic() + timeout
+        while not fut.done() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if not fut.done():
+            return {"ok": False, "error": "record_control 超时（%s）" % op}
+        try:
+            res = fut.result()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+        try:
+            data = json.loads(res.data or "{}")
+        except (TypeError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {"value": data}
+        data["ok"] = bool(res.ok)
+        if res.message:
+            data["error"] = res.message
+        return data
+
+    def _scan_sessions(self, limit: int = 8) -> list[dict]:
+        """扫 ~/arm_sessions：只认真正落过盘的会话（有 channels.json 或 session.json）。
+
+        默认只取最近 8 个、且不带绝对路径/参数明细：遥测帧硬上限 MAX_FRAME=4096，
+        会话一多，带 path 的长列表会把 record 帧撑爆（2026-11-24 实测：网关
+        "telemetry payload too large" 打死客户端线程，桥反复断连）。完整列表走 HTTP。
+        """
+        root = self._session_root
+        out: list[dict] = []
+        try:
+            names = os.listdir(root)
+        except OSError:
+            return out
+        for name in names:
+            if name.startswith("_") or name.startswith("."):
+                continue
+            path = os.path.join(root, name)
+            if not os.path.isdir(path):
+                continue
+            has_ch = os.path.isfile(os.path.join(path, "channels.json"))
+            has_sess = os.path.isfile(os.path.join(path, "session.json"))
+            if not (has_ch or has_sess):
+                continue
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            size = 0
+            for dp, _dn, fn in os.walk(path):
+                for fname in fn:
+                    try:
+                        size += os.path.getsize(os.path.join(dp, fname))
+                    except OSError:
+                        pass
+            rec = {"name": name, "size": size, "created": st.st_mtime,
+                   "keep": os.path.isfile(os.path.join(path, ".keep")),
+                   "state": "recording", "frames": 0, "streams": []}
+            if has_ch:
+                rec["state"] = "closed"
+            try:
+                with open(os.path.join(path, "session.json"), encoding="utf-8") as fh:
+                    sess = json.load(fh)
+                # 旧会话没有 channels.json：session.json 的 ended_ns 才是「已收尾」的证据
+                if not has_ch and sess.get("ended_ns"):
+                    rec["state"] = "closed"
+                counts = sess.get("counts") or {}
+                rec["frames"] = int(counts.get("rx", 0)) + int(counts.get("tx", 0))
+                if sess.get("started_ns"):
+                    rec["started_ns"] = int(sess["started_ns"])
+                if sess.get("duration_s") is not None:
+                    rec["duration_s"] = float(sess["duration_s"])
+                if sess.get("tag"):
+                    rec["tag"] = str(sess["tag"])
+            except (OSError, ValueError):
+                pass
+            if has_ch:
+                try:
+                    with open(os.path.join(path, "channels.json"), encoding="utf-8") as fh:
+                        ch = json.load(fh)
+                    rec["streams"] = [{"kind": s.get("kind"), "id": s.get("id")}
+                                      for s in ch.get("streams") or []]
+                except (OSError, ValueError):
+                    pass
+            out.append(rec)
+        # 按目录名倒序 = 时间倒序：名字是 <本地时间戳>_<tag>，比 mtime 可靠
+        # （旧会话被导出/下载改过 mtime，按 mtime 排会把 11-18 的会话排到最前）。
+        out.sort(key=lambda r: r["name"], reverse=True)
+        return out[:limit]
+
     # ---------------- IMU 录制控制(0x09) ----------------
     def _imu_ctl(self, cmd: str, timeout: float = 1.0, **kwargs) -> dict:
         """直接和 imu_daemon 的 ctl.sock 说话。失败返回 {ok:false,error}，绝不抛到客户端线程。"""
@@ -351,39 +456,43 @@ class GatewayNode(Node):
         if not self._record_lock.acquire(blocking=False):
             return
         try:
-            st = self._imu_ctl("status", timeout=0.6)
+            st = self._node_record("status", timeout=1.5)
             now = time.monotonic()
             if not st.get("ok"):
                 err = str(st.get("error") or "未连接")
                 if err != self._record_last_error:
                     self._record_last_error = err
-                    self.get_logger().warn("IMU 录制状态不可用: " + err)
+                    self.get_logger().warn("录制状态不可用: " + err)
                 obj = {"type": "record", "ok": False, "error": err,
                        "recording": False, "tag": "", "dir": "",
-                       "usage_bytes": 0, "quota_gb": 0,
-                       "sessions": self._record_sessions}
+                       "usage_bytes": 0, "quota_gb": 5,
+                       "sessions": list(self._record_sessions)}
             else:
                 self._record_last_error = ""
-                rec = st.get("record") or {}
                 if force_sessions or not self._record_sessions or (now - self._record_last_sessions) > 5.0:
-                    ss = self._imu_ctl("sessions", timeout=1.0)
-                    if ss.get("ok"):
-                        self._record_sessions = list(ss.get("sessions") or [])
-                        self._record_last_sessions = now
+                    try:
+                        self._record_sessions = self._scan_sessions()
+                    except Exception as exc:  # noqa: BLE001 会话扫描失败不影响遥测
+                        self.get_logger().warn("会话列表扫描失败: %s" % exc)
+                    self._record_last_sessions = now
+                usage = sum(int(s.get("size") or 0) for s in self._record_sessions)
+                d = str(st.get("dir") or "")
                 obj = {
                     "type": "record", "ok": True,
                     "recording": bool(st.get("recording")),
-                    "tag": str(rec.get("tag") or ""),
-                    "dir": str(rec.get("dir") or ""),
-                    "started_utc": str(rec.get("started_utc") or ""),
-                    "usage_bytes": int(st.get("usage_bytes") or 0),
-                    "quota_gb": float(st.get("quota_gb") or 0),
+                    "tag": os.path.basename(d) if d else "",
+                    "dir": d,
+                    "started_utc": "",
+                    "usage_bytes": int(usage),
+                    "quota_gb": 5,
+                    "counts": st.get("counts") or {},
+                    "motors": st.get("motors"),
                     "sessions": list(self._record_sessions),
                 }
             self._record_last = obj
             self._broadcast_telemetry(obj)
         finally:
-            self._record_lock.release()
+            self._record_lock.release();
 
     def _record_loop(self) -> None:
         # 先给缓存一个值，再每秒刷新；daemon 没起时也只是 record.ok=false，不影响电机遥测。
@@ -408,16 +517,31 @@ class GatewayNode(Node):
                 raise ValueError("载荷必须是 JSON 对象")
             op = str(req.get("op") or "").strip()
             if op == "start":
-                resp = self._imu_ctl("record.start", timeout=3.0, tag=str(req.get("tag") or ""))
+                # 通道清单：{"channels": {...}} 或 {"items": [...]}（界面旧字段名兼容）
+                ch = req.get("channels")
+                if ch is None:
+                    ch = req.get("items")
+                channels = json.dumps(ch, ensure_ascii=False) if ch else ""
+                resp = self._node_record("start", tag=str(req.get("tag") or ""),
+                                         channels=channels, timeout=5.0)
             elif op == "stop":
-                resp = self._imu_ctl("record.stop", timeout=3.0)
+                resp = self._node_record("stop", timeout=5.0)
             elif op == "sessions":
-                resp = self._imu_ctl("sessions", timeout=2.0)
+                resp = {"ok": True, "sessions": self._scan_sessions()}
             elif op == "keep":
-                resp = self._imu_ctl("keep", timeout=2.0, dir=str(req.get("dir") or ""),
-                                     keep=bool(req.get("keep", True)))
+                target = str(req.get("dir") or "")
+                path = target if os.path.isabs(target) else os.path.join(self._session_root, target)
+                if not os.path.isdir(path):
+                    resp = {"ok": False, "error": "目录不存在：%s" % path}
+                else:
+                    kp = os.path.join(path, ".keep")
+                    if bool(req.get("keep", True)):
+                        open(kp, "a").close()
+                    elif os.path.exists(kp):
+                        os.remove(kp)
+                    resp = {"ok": True, "dir": path, "keep": os.path.exists(kp)}
             elif op == "status":
-                resp = self._imu_ctl("status", timeout=1.0)
+                resp = self._node_record("status", timeout=1.5)
             else:
                 resp = {"ok": False, "error": "未知录制操作: " + op}
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
@@ -946,7 +1070,10 @@ class GatewayNode(Node):
             for obj in self._imu_objects():
                 self._send(conn, encode_telemetry(obj))
             if self._record_last:
-                self._send(conn, encode_telemetry(self._record_last))
+                try:
+                    self._send(conn, encode_telemetry(self._record_last))
+                except ValueError:
+                    self.get_logger().warn("record 状态帧超长，订阅时跳过（界面等下一拍）")
             self.get_logger().info(f"遥测订阅已建立: {conn.getpeername()[0]}")
         else:
             self.get_logger().warn(f"未知命令 0x{cmd:04X}")
