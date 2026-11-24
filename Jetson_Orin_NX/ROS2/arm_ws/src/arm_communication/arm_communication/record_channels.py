@@ -59,7 +59,15 @@ def normalize(selection) -> dict:
     imu_roles: list[str] = []
     motor_ids: list[int] = []
     params: dict[tuple[str, object], list[str]] = {}
-    items = (selection or {}).get("items") if isinstance(selection, dict) else None
+    # 2026-11-24 修：界面传的是裸数组（[{"kind":..}]），网关/服务把它原样 json.dumps，
+    # 这边只认 {"items": [...]}，于是整份清单被当成空——IMU 一路不录、channels.json
+    # 收尾时又因同一格式抛异常写不出来。两种形态都接受。
+    if isinstance(selection, (list, tuple)):
+        items = list(selection)
+    elif isinstance(selection, dict):
+        items = selection.get("items")
+    else:
+        items = None
     for i, it in enumerate(items or []):
         if not isinstance(it, dict):
             raise ValueError("第 %d 行通道不是对象：%r" % (i + 1, it))
@@ -104,6 +112,9 @@ def build(session_dir: str, selection, motor_meta: dict | None = None,
         motor_ids = [int(m["id"]) for m in (motor_meta or {}).get("motors") or []]
         imu_roles = list((imu_meta or {}).get("streams") or {})
         sel = {"imu": imu_roles, "motor": motor_ids, "params": {}}
+    elif isinstance(selection, (list, tuple)):
+        # 界面原始清单（裸数组）
+        sel = normalize(list(selection))
     elif isinstance(selection, dict) and "items" in selection:
         # 界面原始结构
         sel = normalize(selection)
@@ -123,10 +134,18 @@ def build(session_dir: str, selection, motor_meta: dict | None = None,
         counts = motor_meta.get("counts") or {}
         records = int(counts.get("rx", 0)) + int(counts.get("tx", 0))
         files["motors.bin"] = {"format": fmt, "record_size": rec_size, "records": records}
+        # 设备名从电机 session 的 motors[].name 抄（如「基座云台Yaw」）：出图与核对
+        # 要用它给子图起名，不能只留 #1 这种编号（用户 2026-11-24 明确要求）。
+        names = {}
+        for m in (motor_meta or {}).get("motors") or []:
+            try:
+                names[int(m.get("id"))] = str(m.get("name") or "")
+            except (TypeError, ValueError):
+                continue
         for mid in sel["motor"]:
             streams.append({
-                "kind": "motor", "id": mid, "file": "motors.bin",
-                "record_size": rec_size,
+                "kind": "motor", "id": mid, "name": names.get(int(mid), ""),
+                "file": "motors.bin", "record_size": rec_size,
                 "params": list(sel["params"].get(("motor", mid), [])),
             })
 
@@ -145,7 +164,8 @@ def build(session_dir: str, selection, motor_meta: dict | None = None,
                 "records": int(info.get("frames", 0)),
             }
             streams.append({
-                "kind": "imu", "id": role, "device": info.get("device", ""),
+                "kind": "imu", "id": role, "name": str(info.get("role") or role),
+                "device": info.get("device", ""),
                 "file": rel, "record_size": rec_size,
                 "params": list(sel["params"].get(("imu", role), [])),
             })

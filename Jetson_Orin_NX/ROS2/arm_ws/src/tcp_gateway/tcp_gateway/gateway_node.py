@@ -521,6 +521,11 @@ class GatewayNode(Node):
                 ch = req.get("channels")
                 if ch is None:
                     ch = req.get("items")
+                # 2026-11-24：界面发的是裸数组（items），controller 侧的契约是
+                # {"items": [...]}；不包这一层，controller 会把整份清单当空
+                # ——IMU 不录、channels.json 写不出来（13:43 实测）。
+                if isinstance(ch, list):
+                    ch = {"items": ch}
                 channels = json.dumps(ch, ensure_ascii=False) if ch else ""
                 resp = self._node_record("start", tag=str(req.get("tag") or ""),
                                          channels=channels, timeout=5.0)

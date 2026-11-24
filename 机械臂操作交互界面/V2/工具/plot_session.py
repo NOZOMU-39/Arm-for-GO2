@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把一段会话原样画成一张多子图 PNG（随手核对用，不用于论文）。
+"""把一段会话画成一张多子图 PNG（随手核对用，不用于论文）。
 
 用法：
     python plot_session.py <会话目录>
     python plot_session.py <会话目录> -o 我自己的名字.png
 
-口径：
+口径（用户 2026-11-24 定）：
+  - **画什么由 channels.json 决定**：清单里每一条「设备 × 数据项」= 一张子图，
+    标题就是「设备名_数据项」（例：基座云台Yaw_位置），不是内部编号；
   - 时间轴覆盖**实际全部数据**：不截断、不降采样、不插值、不自动检测击发；
   - 每路数据的 x 都是同一 CLOCK_MONOTONIC：t = (t_ns - 全部数据的最小 t_ns) / 1e9；
   - 数据来源优先 export/*.csv（Jetson 用 export_session.py 解好的，唯一协议解析源）；
-    没有 export/ 时退回原始帧的「到达间隔」图——那种图不解释角度，只看数据是否连续。
+  - 清单缺失时照落盘实际文件画，但标题一律标「清单缺失」，不冒充你选的通道。
+
+设备名：电机从 channels.json 的 name（控制器 registry 抄来的中文名）；IMU 角色用下面
+IMU_NAMES 这张对照表——它与界面录制卡片 devices 下拉里显示的名字一致（demo/js/ui.js）。
 
 依赖：Python 3 + numpy + Pillow（不需要 matplotlib）。
 """
@@ -55,6 +60,23 @@ COLORS = [
 MOTOR_CONTAINER = struct.Struct("<QIBB8s")
 MOTOR_FORMAT_PREFIX = "ARMREC01"
 
+# IMU 角色 -> 中文显示名（与 demo/js/ui.js 里 devices 下拉的写法一致）
+IMU_NAMES = {"base": "基座 IMU", "muzzle": "枪口 IMU"}
+
+# (kind, param) -> (数据项中文, 单位, 取值方式, 分量说明)
+# 数据项编码来自界面录制卡片的选项（demo/js/ui.js paramOpts）：
+#   电机 pos/vel/cur/tmp，IMU att/gyr/acc
+PARAM_SPEC = {
+    ("motor", "pos"): ("位置", "deg", "deg", ["角度"]),
+    ("motor", "vel"): ("速度", "deg/s", "vel_dps", ["角速度"]),
+    ("motor", "cur"): ("电流", "A", "current_a", ["电流"]),
+    ("motor", "tmp"): ("温度", "℃", "temp", ["温度"]),
+    ("imu", "att"): ("姿态", "deg", "euler", ["roll", "pitch", "yaw"]),
+    ("imu", "gyr"): ("角速度", "deg/s", "gyro", ["gx", "gy", "gz"]),
+    ("imu", "acc"): ("加计", "g", "accel", ["ax", "ay", "az"]),
+}
+PARAM_ORDER = {"pos": 0, "vel": 1, "cur": 2, "tmp": 3, "att": 0, "gyr": 1, "acc": 2}
+
 WIDTH = 1600
 PANEL_H = 240
 MARGIN_L = 100
@@ -62,10 +84,10 @@ MARGIN_R = 40
 MARGIN_T = 46
 MARGIN_B = 40
 
-_font_cache: dict[int, ImageFont.FreeTypeFont] = {}
+_font_cache = {}
 
 
-def font(size: int):
+def font(size):
     if size in _font_cache:
         return _font_cache[size]
     f = None
@@ -82,7 +104,7 @@ def font(size: int):
     return f
 
 
-def read_export_csv(path: Path) -> tuple[list[str], np.ndarray] | None:
+def read_export_csv(path):
     """读 export/ 下的 CSV；返回 (列名, 二维数组)。"""
     try:
         with open(path, "r", encoding="utf-8", newline="") as fh:
@@ -95,29 +117,36 @@ def read_export_csv(path: Path) -> tuple[list[str], np.ndarray] | None:
     return header, arr
 
 
-def load_export(session: Path):
-    """返回 {kind: [(label, t_ns, series{name: values})]}；没有 export 返回 None。"""
+def load_channels(session):
+    path = session / "channels.json"
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def load_export(session):
+    """{t0_ns, motor: {mid: {col: array}}, imu: {role: {col: array}}}；没有 export 返回 None。"""
     export_dir = session / "export"
     if not export_dir.is_dir():
         return None
-    out = {"motor": [], "imu": []}
+    out = {"t0_ns": None, "motor": {}, "imu": {}}
+    t_mins = []
+
     states = read_export_csv(export_dir / "motors_states.csv")
     if states:
         header, arr = states
         col = {name: i for i, name in enumerate(header)}
-        if "t_ns" in col and "motor_id" in col and "deg" in col:
-            mid = arr[:, col["motor_id"]].astype(int)
-            for m in sorted(set(mid.tolist())):
-                sel = arr[mid == m]
-                out["motor"].append({
-                    "label": "#%d" % m,
-                    "t_ns": sel[:, col["t_ns"]],
-                    "series": {
-                        "deg": sel[:, col["deg"]],
-                        "vel_dps": sel[:, col["vel_dps"]] if "vel_dps" in col else None,
-                        "current_a": sel[:, col["current_a"]] if "current_a" in col else None,
-                    },
-                })
+        if "t_ns" in col:
+            t_mins.append(float(np.min(arr[:, col["t_ns"]])))
+            mid_col = col.get("motor_id")
+            for row_i, mid in enumerate(sorted(set(arr[:, mid_col].astype(int).tolist())) if mid_col is not None else []):
+                sel = arr[arr[:, mid_col] == mid]
+                out["motor"][int(mid)] = {
+                    name: sel[:, col[name]] for name in col
+                    if name not in ("motor_id",) and sel.shape[0]
+                }
     for csv_path in sorted(export_dir.glob("imu_*.csv")):
         got = read_export_csv(csv_path)
         if not got:
@@ -126,31 +155,137 @@ def load_export(session: Path):
         col = {name: i for i, name in enumerate(header)}
         if "t_ns" not in col:
             continue
-        series = {}
-        for name in ("ax", "ay", "az", "gx", "gy", "gz"):
-            if name in col:
-                series[name] = arr[:, col[name]]
-        if series:
-            out["imu"].append({"label": csv_path.stem.replace("imu_", ""),
-                               "t_ns": arr[:, col["t_ns"]], "series": series})
-    return out if (out["motor"] or out["imu"]) else None
+        t_mins.append(float(np.min(arr[:, col["t_ns"]])))
+        role = csv_path.stem.replace("imu_", "", 1)
+        out["imu"][role] = {name: arr[:, i] for name, i in col.items()}
+    if not out["motor"] and not out["imu"]:
+        return None
+    out["t0_ns"] = min(t_mins) if t_mins else 0.0
+    return out
 
 
-def load_raw_intervals(session: Path):
+def quat_to_euler(qw, qx, qy, qz):
+    """四元数(WXYZ) -> roll/pitch/yaw（度）。"""
+    qw = np.asarray(qw, dtype=float)
+    qx = np.asarray(qx, dtype=float)
+    qy = np.asarray(qy, dtype=float)
+    qz = np.asarray(qz, dtype=float)
+    roll = np.arctan2(2 * (qw * qx + qy * qz), 1 - 2 * (qx * qx + qy * qy))
+    s = np.clip(2 * (qw * qy - qz * qx), -1.0, 1.0)
+    pitch = np.arcsin(s)
+    yaw = np.arctan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+    return np.degrees(roll), np.degrees(pitch), np.degrees(yaw)
+
+
+def series_for(kind, row, param):
+    """按数据项取曲线：返回 (分量名列表, 二维数组 [分量][样本])；取不到返回 None。"""
+    spec = PARAM_SPEC.get((kind, param))
+    if spec is None:
+        return None
+    cn, unit, how, names = spec
+    if kind == "motor":
+        if how not in row:
+            return None
+        return [names[0]], np.asarray([row[how]], dtype=float)
+    if how == "euler":
+        need = ["qw", "qx", "qy", "qz"]
+        if not all(k in row for k in need):
+            return None
+        r, p, y = quat_to_euler(row["qw"], row["qx"], row["qy"], row["qz"])
+        return names, np.vstack([r, p, y])
+    cols = {"gyro": ["gx", "gy", "gz"], "accel": ["ax", "ay", "az"]}[how]
+    if not all(k in row for k in cols):
+        return None
+    return names, np.vstack([row[k] for k in cols])
+
+
+def device_name(stream):
+    kind = stream.get("kind")
+    sid = stream.get("id")
+    name = str(stream.get("name") or "").strip()
+    if kind == "imu":
+        # 清单里的 name 可能只是角色原名（base/muzzle），统一换成界面上的中文名
+        if str(sid) in IMU_NAMES:
+            return IMU_NAMES[str(sid)]
+        return name or ("IMU %s" % sid)
+    return name or ("电机 #%s" % sid)
+
+
+def available_params(kind, row):
+    """该设备在这份 CSV 里真正画得出来的数据项（按界面顺序）。"""
+    order = ("pos", "vel", "cur", "tmp") if kind == "motor" else ("att", "gyr", "acc")
+    return [p for p in order if series_for(kind, row, p) is not None]
+
+
+def build_panels(session, channels, exp):
+    """按 channels.json 生成面板；清单缺失时按落盘全量生成并标注。"""
+    panels = []
+    t0 = exp["t0_ns"]
+    streams = []
+    missing = channels is None
+    if not missing:
+        streams = channels.get("streams") or []
+    else:
+        # 清单缺失：按「实际有列可画」的项生成，避免出一堆「没有该列」的空面板
+        for mid in sorted(exp["motor"]):
+            streams.append({"kind": "motor", "id": mid, "name": "",
+                            "params": available_params("motor", exp["motor"][mid])})
+        for role in sorted(exp["imu"]):
+            streams.append({"kind": "imu", "id": role, "name": "",
+                            "params": available_params("imu", exp["imu"][role])})
+
+    if not streams:
+        return panels
+
+    for st in streams:
+        kind = str(st.get("kind") or "")
+        sid = st.get("id")
+        params = [str(p) for p in (st.get("params") or []) if str(p).strip()]
+        if not params:
+            # 清单没写数据项（旧的 --record 全录会话）：画该设备能画的全部项，标题注明
+            params = [p for (k, p) in PARAM_SPEC if k == kind]
+            params.sort(key=lambda p: PARAM_ORDER.get(p, 9))
+        if kind == "motor":
+            try:
+                row = exp["motor"].get(int(sid))
+            except (TypeError, ValueError):
+                row = None
+        else:
+            row = exp["imu"].get(str(sid))
+        for param in params:
+            spec = PARAM_SPEC.get((kind, param))
+            title = "%s_%s" % (device_name(st), spec[0] if spec else param)
+            if missing:
+                title = "清单缺失·" + title
+            elif not (st.get("params") or []):
+                title += "（清单未写数据项）"
+            if row is None:
+                panels.append({"title": title, "unit": spec[1] if spec else "", "note": "本会话没有这台设备的数据"})
+                continue
+            got = series_for(kind, row, param)
+            if got is None:
+                col = spec[2] if spec else param
+                panels.append({"title": title, "unit": spec[1] if spec else "",
+                               "note": "导出 CSV 里没有「%s」这一列" % col})
+                continue
+            names, values = got
+            t = (np.asarray(row["t_ns"], dtype=float) - t0) / 1e9
+            panels.append({"title": title, "unit": spec[1], "t": t,
+                           "names": names, "values": values})
+    return panels
+
+
+def load_raw_intervals(session):
     """没有 export 时的退路：原始帧的到达间隔（ms）序列，不做协议解析。"""
     panels = []
-    channels = None
-    try:
-        with open(session / "channels.json", "r", encoding="utf-8") as fh:
-            channels = json.load(fh)
-    except (OSError, ValueError):
-        channels = None
+    channels = load_channels(session)
     declared = (channels or {}).get("files") or {}
     for st in (channels or {}).get("streams") or []:
         rel = str(st.get("file") or "")
         path = session / rel
         if not path.is_file():
             continue
+        name = device_name(st)
         if st.get("kind") == "motor":
             blob = path.read_bytes()
             if blob[:8] != MOTOR_FORMAT_PREFIX.encode():
@@ -159,7 +294,6 @@ def load_raw_intervals(session: Path):
             size = MOTOR_CONTAINER.size
             n = len(body) // size
             times = [MOTOR_CONTAINER.unpack_from(body, i * size)[0] for i in range(n)]
-            label = "电机 %s 帧间隔" % declared.get(rel, {}).get("format", "")
         else:
             meta = {}
             try:
@@ -180,13 +314,13 @@ def load_raw_intervals(session: Path):
             n = len(blob) // size
             idx = fields.index("t_rx_ns")
             times = [st_struct.unpack_from(blob, i * size)[idx] for i in range(n)]
-            label = "IMU %s 帧间隔" % st.get("id")
         if len(times) < 3:
             continue
         t = np.asarray(times, dtype=np.int64)
         dt_ms = np.diff(t) / 1e6
-        panels.append({"label": label, "x": np.arange(1, len(dt_ms) + 1),
-                       "series": {"gap_ms": dt_ms}, "xlabel": "帧序号"})
+        panels.append({"title": name + "_帧间隔", "unit": "ms",
+                       "x": np.arange(1, len(dt_ms) + 1), "xlabel": "帧序号",
+                       "names": ["帧间隔"], "values": np.vstack([dt_ms])})
     return panels
 
 
@@ -213,131 +347,132 @@ def nice_ticks(vmin, vmax, count=5):
     return ticks, (float(lo), float(hi))
 
 
-def draw_panel(draw, box, title, lines, xlabel, ylabel, x_is_index=False):
-    """lines: [(label, xs, ys, color)]；xs 若是绝对时间（秒）按时间轴画。"""
+def fmt_tick(v):
+    if abs(v) >= 1000:
+        return "%.0f" % v
+    s = ("%.4f" % v).rstrip("0").rstrip(".")
+    return s or "0"
+
+
+def draw_panel(draw, box, panel):
     x0, y0, x1, y1 = box
     draw.rectangle([x0, y0, x1, y1], outline=(190, 190, 190))
-    draw.text((x0 + 6, y0 + 4), title, fill=(20, 20, 20), font=font(17))
-    all_x = np.concatenate([np.asarray(l[1]) for l in lines if len(l[1])]) if any(len(l[1]) for l in lines) else np.array([0.0])
-    all_y = np.concatenate([np.asarray(l[2]) for l in lines if len(l[2])]) if any(len(l[2]) for l in lines) else np.array([0.0])
-    xmin, xmax = float(np.min(all_x)), float(np.max(all_x))
-    yr = nice_ticks(float(np.min(all_y)), float(np.max(all_y)))
-    (ymin, ymax) = yr[1]
-    yticks = yr[0]
-    xticks, (xmin2, xmax2) = nice_ticks(xmin, xmax, 6)
-    plot_x0, plot_y0, plot_x1, plot_y1 = x0 + MARGIN_L, y0 + 30, x1 - MARGIN_R, y1 - MARGIN_B
+    draw.text((x0 + 8, y0 + 5), panel["title"], fill=(20, 20, 20), font=font(17))
+    note = panel.get("note")
+    if note:
+        draw.text((x0 + MARGIN_L, y0 + 90), note, fill=(160, 60, 60), font=font(15))
+        return
+    t = np.asarray(panel["t"], dtype=float)
+    values = np.asarray(panel["values"], dtype=float)
+    names = panel.get("names") or []
+    if t.size == 0 or values.size == 0:
+        draw.text((x0 + MARGIN_L, y0 + 90), "没有样本", fill=(160, 60, 60), font=font(15))
+        return
+    xmin, xmax = float(np.min(t)), float(np.max(t))
+    if xmax == xmin:
+        xmax = xmin + 1e-3
+    yticks, (ymin, ymax) = nice_ticks(float(np.nanmin(values)), float(np.nanmax(values)))
+    xticks, (pxmin, pxmax) = nice_ticks(xmin, xmax, 6)
+    plot_x0, plot_y0 = x0 + MARGIN_L, y0 + 32
+    plot_x1, plot_y1 = x1 - MARGIN_R, y1 - MARGIN_B
     if plot_x1 <= plot_x0 or plot_y1 <= plot_y0:
         return
-    # 网格 + 刻度
+
+    def sx(v):
+        return plot_x0 + (v - pxmin) / (pxmax - pxmin) * (plot_x1 - plot_x0)
+
+    def sy(v):
+        if ymax == ymin:
+            return (plot_y0 + plot_y1) / 2
+        return plot_y1 - (v - ymin) / (ymax - ymin) * (plot_y1 - plot_y0)
+
     for vy in yticks:
         if vy < ymin - 1e-12 or vy > ymax + 1e-12:
             continue
-        py = plot_y1 - (vy - ymin) / (ymax - ymin) * (plot_y1 - plot_y0)
-        draw.line([plot_x0, py, plot_x1, py], fill=(235, 235, 235))
-        lbl = ("%.3f" % vy).rstrip("0").rstrip(".")
+        py = sy(vy)
+        draw.line([plot_x0, py, plot_x1, py], fill=(236, 236, 236))
+        lbl = fmt_tick(vy)
         draw.text((plot_x0 - 8 - draw.textlength(lbl, font=font(13)), py - 8), lbl,
                   fill=(90, 90, 90), font=font(13))
     for vx in xticks:
-        if vx < xmin2 - 1e-12 or vx > xmax2 + 1e-12:
+        if vx < pxmin - 1e-12 or vx > pxmax + 1e-12:
             continue
-        px = plot_x0 + (vx - xmin2) / (xmax2 - xmin2) * (plot_x1 - plot_x0)
-        draw.line([px, plot_y0, px, plot_y1], fill=(242, 242, 242))
-        lbl = ("%.3f" % vx).rstrip("0").rstrip(".")
-        draw.text((px - draw.textlength(lbl, font=font(12)) / 2, plot_y1 + 4), lbl,
-                  fill=(90, 90, 90), font=font(12))
-    draw.text((plot_x1, plot_y1 + 20), xlabel, fill=(90, 90, 90), font=font(13))
-    draw.text((x0 + 6, y1 - 20), ylabel, fill=(90, 90, 90), font=font(13))
-    # 折线（原样：每个采样点都映射到像素，不抽稀）
-    lx = plot_x1 - plot_x0
-    ly = plot_y1 - plot_y0
-    for label, xs, ys, color in lines:
-        xs = np.asarray(xs)
-        ys = np.asarray(ys)
-        if len(xs) < 2:
-            continue
-        px = plot_x0 + (xs - xmin2) / (xmax2 - xmin2) * lx
-        py = plot_y1 - (ys - ymin) / (ymax - ymin) * ly
-        pts = list(zip(px.tolist(), py.tolist()))
-        draw.line(pts, fill=color, width=2)
-    # 图例
-    lx_cursor = plot_x0 + 8
-    for label, _xs, _ys, color in lines:
-        draw.line([lx_cursor, y0 + 16, lx_cursor + 18, y0 + 16], fill=color, width=3)
-        draw.text((lx_cursor + 22, y0 + 8), label, fill=(30, 30, 30), font=font(13))
-        lx_cursor += 26 + draw.textlength(label, font=font(13))
+        pxx = sx(vx)
+        draw.line([pxx, plot_y0, pxx, plot_y1], fill=(246, 246, 246))
+        lbl = fmt_tick(vx)
+        draw.text((pxx - draw.textlength(lbl, font=font(13)) / 2, plot_y1 + 6), lbl,
+                  fill=(90, 90, 90), font=font(13))
+    draw.line([plot_x0, plot_y1, plot_x1, plot_y1], fill=(150, 150, 150))
+    draw.line([plot_x0, plot_y0, plot_x0, plot_y1], fill=(150, 150, 150))
+
+    for i in range(values.shape[0]):
+        ys = values[i]
+        color = COLORS[i % len(COLORS)]
+        pts = []
+        for k in range(t.size):
+            if not np.isfinite(ys[k]):
+                continue
+            pts.append((sx(t[k]), sy(ys[k])))
+        if len(pts) >= 2:
+            draw.line(pts, fill=color, width=1)
+        elif len(pts) == 1:
+            draw.ellipse([pts[0][0] - 2, pts[0][1] - 2, pts[0][0] + 2, pts[0][1] + 2], fill=color)
+
+    # 图例（多分量时才有意义）：右上角
+    if values.shape[0] > 1:
+        lx, ly = plot_x1 - 12, plot_y0 + 8
+        for i in range(values.shape[0]):
+            nm = names[i] if i < len(names) else ("#%d" % (i + 1))
+            tw = draw.textlength(nm, font=font(13))
+            draw.line([lx - 26, ly + 7, lx - 4, ly + 7], fill=COLORS[i % len(COLORS)], width=2)
+            draw.text((lx - tw, ly), nm, fill=(70, 70, 70), font=font(13))
+            ly += 17
+
+    draw.text((x0 + 8, y1 - 26), panel.get("xlabel", "t（相对全部数据起点，s）"),
+              fill=(110, 110, 110), font=font(13))
+    draw.text((x0 + 8, y0 + 26), panel.get("unit", ""), fill=(110, 110, 110), font=font(13))
 
 
-def build_panels(session: Path):
-    """返回 [(title, lines, xlabel, ylabel, x_is_index)]。"""
-    data = load_export(session)
-    panels = []
-    if data:
-        motors = data["motor"]
-        if motors:
-            t0 = min(int(np.min(m["t_ns"])) for m in motors)
-            for key, title, ylabel in (
-                    ("deg", "电机角度（deg）", "deg"),
-                    ("vel_dps", "电机速度（deg/s）", "deg/s"),
-                    ("current_a", "电机电流（A）", "A")):
-                lines = []
-                for i, m in enumerate(motors):
-                    ys = m["series"].get(key)
-                    if ys is None:
-                        continue
-                    lines.append((m["label"], (m["t_ns"] - t0) / 1e9, ys, COLORS[i % len(COLORS)]))
-                if lines:
-                    panels.append((title, lines, "t 相对全部数据首帧（s）", ylabel, False))
-        imus = data["imu"]
-        if imus:
-            t0 = min(int(np.min(im["t_ns"])) for im in imus)
-            for key, title, ylabel in (("ax", "IMU 加速度 X（g）", "g"),
-                                       ("ay", "IMU 加速度 Y（g）", "g"),
-                                       ("az", "IMU 加速度 Z（g）", "g"),
-                                       ("gx", "IMU 角速度 X（deg/s）", "deg/s"),
-                                       ("gy", "IMU 角速度 Y（deg/s）", "deg/s"),
-                                       ("gz", "IMU 角速度 Z（deg/s）", "deg/s")):
-                lines = []
-                for i, im in enumerate(imus):
-                    ys = im["series"].get(key)
-                    if ys is None:
-                        continue
-                    lines.append((im["label"], (im["t_ns"] - t0) / 1e9, ys, COLORS[i % len(COLORS)]))
-                if lines:
-                    panels.append((title, lines, "t 相对全部数据首帧（s）", ylabel, False))
-        return panels, "export/（Jetson 导出 CSV）"
-    # 退路：原始帧到达间隔
-    raw = load_raw_intervals(session)
-    for p in raw:
-        panels.append((p["label"], [("gap_ms", p["x"], p["series"]["gap_ms"], COLORS[0])],
-                       p["xlabel"], "ms", True))
-    return panels, "原始帧（无 export/，只画到达间隔）"
+def render(panels, out_path, header_text):
+    n = max(1, len(panels))
+    height = MARGIN_T + n * PANEL_H + MARGIN_B
+    img = Image.new("RGB", (WIDTH, height), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.text((MARGIN_L // 2, 12), header_text, fill=(20, 20, 20), font=font(19))
+    if not panels:
+        draw.text((MARGIN_L, MARGIN_T + 20), "这段会话里没有可画的数据", fill=(160, 60, 60), font=font(17))
+    for i, p in enumerate(panels):
+        top = MARGIN_T + i * PANEL_H
+        draw_panel(draw, (0, top, WIDTH, top + PANEL_H - 8), p)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out_path)
+    return len(panels)
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="会话原样多子图")
-    ap.add_argument("session", help="会话目录（下载后的那个目录）")
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="会话 -> 多子图 PNG（按 channels.json 出图）")
+    ap.add_argument("session", help="会话目录（界面下载下来的那个目录）")
     ap.add_argument("-o", "--out", default="", help="输出 PNG（默认 <会话目录>/session_overview.png）")
     args = ap.parse_args(argv)
     session = Path(args.session).expanduser()
     if not session.is_dir():
         print("目录不存在：%s" % session, file=sys.stderr)
         return 2
-    panels, source = build_panels(session)
-    if not panels:
-        print("没有可画的数据（没有 export/，也没有能解的原始帧）", file=sys.stderr)
-        return 1
-    height = MARGIN_T + PANEL_H * len(panels) + MARGIN_B
-    img = Image.new("RGB", (WIDTH, height), (255, 255, 255))
-    draw = ImageDraw.Draw(img)
-    draw.text((MARGIN_L, 10), "会话 %s · 数据源：%s" % (session.name, source),
-              fill=(20, 20, 20), font=font(20))
-    for i, (title, lines, xlabel, ylabel, x_idx) in enumerate(panels):
-        box = (20, MARGIN_T + i * PANEL_H, WIDTH - 20, MARGIN_T + (i + 1) * PANEL_H - 8)
-        draw_panel(draw, box, title, lines, xlabel, ylabel, x_idx)
+    channels = load_channels(session)
+    exp = load_export(session)
+    if exp:
+        panels = build_panels(session, channels, exp)
+        source = "export/（Jetson 导出 CSV）"
+    else:
+        panels = load_raw_intervals(session)
+        source = "原始帧到达间隔（没有 export/）"
+    if channels is None:
+        head = "会话 %s ｜ 清单缺失：按落盘实际文件画，这不是你选的通道 ｜ %s" % (session.name, source)
+    else:
+        head = "会话 %s ｜ 按 channels.json 出图 ｜ %s" % (session.name, source)
     out = Path(args.out).expanduser() if args.out else session / "session_overview.png"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    img.save(out)
-    print("已出图：%s（%d 个子图，%s）" % (out, len(panels), source))
+    n = render(panels, out, head)
+    print("已出图：%s（%d 个子图，%s）" % (out, n, source))
     return 0
 
 
