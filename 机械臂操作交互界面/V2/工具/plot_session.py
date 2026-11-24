@@ -449,30 +449,112 @@ def render(panels, out_path, header_text):
     return len(panels)
 
 
+def collect_csv_files(paths):
+    """把参数摊平成 CSV 列表：目录取 export/*.csv（没有就取目录下的 *.csv），文件原样收。"""
+    files = []
+    for raw in paths:
+        p = Path(raw).expanduser()
+        if p.is_dir():
+            exp = p / "export"
+            files.extend(sorted((exp if exp.is_dir() else p).glob("*.csv")))
+        elif p.suffix.lower() == ".csv" and p.is_file():
+            files.append(p)
+    return files
+
+
+def build_csv_panels(files):
+    """拖进来的导出 CSV -> 面板（不需要会话目录、也不需要 channels.json）。
+
+    电机 CSV 按 motor_id 分组，每台每项一张；IMU CSV 按文件名认角色（imu_base.csv -> base）。
+    """
+    loaded = []
+    t_mins = []
+    for path in files:
+        got = read_export_csv(path)
+        if not got:
+            continue
+        header, arr = got
+        col = {name: i for i, name in enumerate(header)}
+        if "t_ns" not in col:
+            continue
+        t_mins.append(float(np.min(arr[:, col["t_ns"]])))
+        loaded.append((path, col, arr))
+    if not loaded:
+        return []
+    t0 = min(t_mins)
+    panels = []
+    for path, col, arr in loaded:
+        t_all = (np.asarray(arr[:, col["t_ns"]], dtype=float) - t0) / 1e9
+        if "motor_id" in col:
+            mids = sorted(set(arr[:, col["motor_id"]].astype(int).tolist()))
+            for mid in mids:
+                sel = arr[:, col["motor_id"]].astype(int) == mid
+                row = {k: arr[sel, i] for k, i in col.items() if k != "motor_id"}
+                for param in ("pos", "vel", "cur", "tmp"):
+                    spec = PARAM_SPEC[("motor", param)]
+                    if series_for("motor", row, param) is None:
+                        continue
+                    panels.append({"title": "%s_电机%d_%s" % (path.stem, mid, spec[0]),
+                                   "unit": spec[1], "t": t_all[sel],
+                                   "names": [spec[3][0]],
+                                   "values": np.vstack([np.asarray(row[spec[2]], dtype=float)])})
+        else:
+            role = path.stem.replace("imu_", "", 1)
+            name = IMU_NAMES.get(role, role)
+            row = {k: arr[:, i] for k, i in col.items()}
+            for param in ("att", "gyr", "acc"):
+                got2 = series_for("imu", row, param)
+                if got2 is None:
+                    continue
+                names, values = got2
+                spec = PARAM_SPEC[("imu", param)]
+                panels.append({"title": "%s_%s" % (name, spec[0]), "unit": spec[1],
+                               "t": t_all, "names": names, "values": values})
+    return panels
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="会话 -> 多子图 PNG（按 channels.json 出图）")
-    ap.add_argument("session", help="会话目录（界面下载下来的那个目录）")
-    ap.add_argument("-o", "--out", default="", help="输出 PNG（默认 <会话目录>/session_overview.png）")
+    ap = argparse.ArgumentParser(description="会话或导出 CSV -> 多子图 PNG")
+    ap.add_argument("paths", nargs="+", help="会话目录，或拖进来的导出的 CSV（可多个）")
+    ap.add_argument("-o", "--out", default="", help="输出 PNG（默认会话目录/session_overview.png 或 CSV 旁的 采样总览.png）")
     args = ap.parse_args(argv)
-    session = Path(args.session).expanduser()
-    if not session.is_dir():
-        print("目录不存在：%s" % session, file=sys.stderr)
+    paths = [Path(p).expanduser() for p in args.paths]
+
+    # 情况一：给了会话目录（有 export/ 或 channels.json）——按清单出图
+    if len(paths) == 1 and paths[0].is_dir():
+        session = paths[0]
+        channels = load_channels(session)
+        exp = load_export(session)
+        if exp or channels is not None:
+            if exp:
+                panels = build_panels(session, channels, exp)
+                source = "export/（Jetson 导出 CSV）"
+            else:
+                panels = load_raw_intervals(session)
+                source = "原始帧到达间隔（没有 export/）"
+            if channels is None:
+                head = "会话 %s ｜ 清单缺失：按落盘实际文件画，这不是你选的通道 ｜ %s" % (session.name, source)
+            else:
+                head = "会话 %s ｜ 按 channels.json 出图 ｜ %s" % (session.name, source)
+            out = Path(args.out).expanduser() if args.out else session / "session_overview.png"
+            n = render(panels, out, head)
+            print("已出图：%s（%d 个子图，%s）" % (out, n, source))
+            return 0
+
+    # 情况二：拖进来的 CSV（一个或多个）——合成一张图
+    files = collect_csv_files(paths)
+    if not files:
+        print("没有找到可用的 CSV：给一个会话目录，或把 export/ 里的 .csv 拖进来", file=sys.stderr)
         return 2
-    channels = load_channels(session)
-    exp = load_export(session)
-    if exp:
-        panels = build_panels(session, channels, exp)
-        source = "export/（Jetson 导出 CSV）"
-    else:
-        panels = load_raw_intervals(session)
-        source = "原始帧到达间隔（没有 export/）"
-    if channels is None:
-        head = "会话 %s ｜ 清单缺失：按落盘实际文件画，这不是你选的通道 ｜ %s" % (session.name, source)
-    else:
-        head = "会话 %s ｜ 按 channels.json 出图 ｜ %s" % (session.name, source)
-    out = Path(args.out).expanduser() if args.out else session / "session_overview.png"
+    panels = build_csv_panels(files)
+    if not panels:
+        print("这些 CSV 里没有认得出的数据列（需要 t_ns；电机再带 motor_id/deg，IMU 带 ax/ay/az 等）",
+              file=sys.stderr)
+        return 2
+    head = "采样总览 ｜ %d 个 CSV ｜ %s" % (len(files), "、".join(p.name for p in files[:4]) + ("…" if len(files) > 4 else ""))
+    out = Path(args.out).expanduser() if args.out else files[0].parent / "采样总览.png"
     n = render(panels, out, head)
-    print("已出图：%s（%d 个子图，%s）" % (out, n, source))
+    print("已出图：%s（%d 个子图）" % (out, n))
     return 0
 
 
