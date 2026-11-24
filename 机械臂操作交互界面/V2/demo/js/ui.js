@@ -433,6 +433,17 @@
     };
     var rbr = U.el("div", "btnrow"); rbr.appendChild(rbtn);
 
+    /* 下载保存目录：跟着上一次的走（用户 2026-11-24 要求，像 SW 另存为），
+       只在这里改；第一次下载时若还没设过才弹一次原生选择器。 */
+    var dirText = U.el("span", "meta");
+    dirText.id = "rec_download_dir";
+    dirText.textContent = "保存到：" + (APP.real && APP.real.downloadDir ? APP.real.downloadDir : "（还没设置，点「更改目录」）");
+    var dirBtn = U.el("button", "ghost", "更改目录");
+    dirBtn.title = "改以后下载会话的存放位置；已经下载的文件不受影响";
+    dirBtn.onclick = function () { if (APP.real && APP.real.changeDownloadDir) APP.real.changeDownloadDir(); };
+    var dirRow = U.el("div", "hint");
+    dirRow.appendChild(dirText); dirRow.appendChild(dirBtn);
+
     var rst = U.el("div", "hint"); rst.id = "rec_state";
     rst.textContent = mock.rec.active
       ? ("录制中：" + mock.rec.tag + (isRealRec ? " · 两路 IMU 原始数据" : " · " + ((mock.rec.channels || []).length) + " 通道"))
@@ -451,7 +462,7 @@
         kb.onclick = function (ev) { ev.stopPropagation(); mock.setKeep(x.name, !x.keep); };
         line1.appendChild(kb);
         var dl = U.el("button", "primary", "下载");
-        dl.title = "选保存文件夹，把整段会话（电机帧+IMU 帧+通道清单）下载到本机并逐文件核对 sha256";
+        dl.title = "下载到上面「保存到」那个目录（电机帧+IMU 帧+通道清单），逐文件核对 sha256";
         dl.onclick = function (ev) { ev.stopPropagation(); mock.downloadSession(x.name); };
         line1.appendChild(dl);
         var db = U.el("button", "ghost", "删除");
@@ -480,9 +491,9 @@
     host.appendChild(section("录制", isRealRec ? "真机" : (chans.length + " 通道"), [
       hint("一行 = 一台设备的一个参数。要同一台设备录位置和电流，就加两行。"),
       hint(isRealRec
-        ? "真机录制由 imu_daemon 写 Jetson ~/imu_data/<时间>_<tag>/；开始/停止/保留走 0x09 控制，不经过运动链。点会话行『下载』选择 CSV/JSON/JSONL/TXT/BIN 和保存文件夹。"
+        ? "真机录制写 Jetson ~/arm_sessions/<时间>_<tag>/（电机帧 + IMU 帧 + channels.json 通道清单）；勾选的设备才写盘。点会话行『下载』整段拉到本机并逐文件核对 sha256。"
         : "停止后这一行出现『导出』：点它把这段录制写成文件（演示环境直接下载 JSON）。"),
-      rowsWrap, addRow, sumBox, rbr, rst, sesWrap
+      rowsWrap, addRow, sumBox, rbr, dirRow, rst, sesWrap
     ], true));
 
     var baseSel = U.el("select");

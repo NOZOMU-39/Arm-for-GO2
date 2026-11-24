@@ -648,7 +648,12 @@ class Hub:
                 return {"ok": False, "error": "保存目录必须是绝对路径"}
             target = Path(str(dest)) / name
         else:
-            target = DOWNLOAD_ROOT / name
+            # 2026-11-24 用户要求：像 SW 另存为一样「跟着上一次的目录走」，实验时把一堆录制
+            # 存在同一个地方，不要每次弹窗。一次都没设过才要求先选。
+            last = self._last_dir or str(load_settings().get("download_dir") or "")
+            if not last:
+                return {"ok": False, "error": "还没有保存目录：先在界面上点『更改目录』选一次"}
+            target = Path(last) / name
         with self._download_lock:
             for job, st in self.downloads.items():
                 if st.get("session") == name and st.get("state") == "running":
@@ -667,6 +672,24 @@ class Hub:
         with self._download_lock:
             st = self.downloads.get(str(job))
             return dict(st) if st else {"ok": False, "error": "下载任务不存在"}
+
+    def download_dir(self) -> dict:
+        """当前保存目录（界面读它，不再每次弹窗）。"""
+        d = self._last_dir or str(load_settings().get("download_dir") or "")
+        return {"ok": True, "dir": d, "exists": bool(d and os.path.isdir(d))}
+
+    def set_download_dir(self, path: str = "") -> dict:
+        """改保存目录；path 为空 = 弹一次原生选择器（用户主动改时才弹）。"""
+        path = str(path or "").strip()
+        if not path:
+            return self.pick_folder()
+        if not os.path.isabs(path):
+            return {"ok": False, "error": "必须是绝对路径"}
+        if not os.path.isdir(path):
+            return {"ok": False, "error": "目录不存在：%s" % path}
+        self._last_dir = path
+        save_settings({"download_dir": path})
+        return {"ok": True, "dir": path}
 
     def pick_folder(self) -> dict:
         """Windows 原生选文件夹对话框（浏览器 file:// 的目录选择器会被系统拦）。
@@ -1095,6 +1118,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.split("?")[0] == "/record/download-dir":
+            res = self.hub.download_dir()
+            body = json.dumps(res, ensure_ascii=False).encode()
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.split("?")[0] == "/record/pick-folder":
             res = self.hub.pick_folder()
             body = json.dumps(res, ensure_ascii=False).encode()
@@ -1133,6 +1166,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?")[0]
+        if path == "/record/download-dir":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                res = self.hub.set_download_dir(str(obj.get("dir") or ""))
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200 if res.get("ok") else 400
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/record/download":
             try:
                 n = int(self.headers.get("Content-Length", "0"))

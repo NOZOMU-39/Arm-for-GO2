@@ -668,8 +668,11 @@ class MultiBusRunner:
                 resp = self.imu.start(str(rec.dir), tag="imu", roles=roles)
                 imu_info = {"enabled": True, "ok": bool(resp.get("ok")),
                             "dir": resp.get("dir"), "error": resp.get("error")}
+            # 显示口径与语义一致：有清单且没选电机 = none（那一路不写盘），
+            # 只有无清单（旧全录路径）才是 all。
+            shown = "all" if sel is None else (sorted(motors) if motors else "none")
             return {"ok": True, "dir": str(rec.dir), "tag": rec.tag,
-                    "motors": sorted(motors) if motors else "all",
+                    "motors": shown,
                     "imu": imu_info, "started_ns": rec._t0_ns}
 
     def stop_record(self) -> dict:

@@ -357,7 +357,7 @@ window.APP = window.APP || {};
 
   /* ---------- 电机模型（含 V3/V4 角度换算，移植自现有界面口径）---------- */
   var REAL = { active: false, es: null, status: null, link: false, bridge: "", lastTelemetryMs: 0,
-               cmdQueue: [], cmdBusy: false, jetsonHost: "", gamepadCtlBusy: false,
+               cmdQueue: [], cmdBusy: false, jetsonHost: "", downloadDir: "", gamepadCtlBusy: false,
                disableWatch: {}, disableDone: {}, lastMotion: {}, rearmAt: {}, armedKnown: {},
                moveWatch: {},
                /* 掉电确认门：启动时从 localStorage 恢复（fail-closed），写入点见 persistRestGate。 */
@@ -748,11 +748,30 @@ window.APP = window.APP || {};
       r._sig = sig;
       bus.emit("rec-changed");
     },
+    /* 下载：默认落到「记住的保存目录」（像 SW 另存为跟上次走），不每次弹窗；
+       只有一次都没设过、或目录已失效时才弹一次原生选择器。改目录走 changeDownloadDir。 */
+    loadDownloadDir: function () {
+      var self = this;
+      fetch(realUrl() + "/record/download-dir").then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (j && j.ok) { self.downloadDir = j.dir || ""; bus.emit("rec-changed"); }
+        }).catch(function () {});
+    },
     downloadSession: function (name) {
       if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能下载"); return; }
       if (!APP.real.jetsonHost) { log.error("还没有拿到 Jetson 地址，先等真机连接"); return; }
       var self = this;
-      log.info("选择保存文件夹：" + name);
+      fetch(realUrl() + "/record/download-dir").then(function (r) { return r.json(); })
+        .then(function (j) {
+          var usable = !!(j && j.ok && j.dir && j.exists);
+          self.downloadDir = (j && j.dir) || "";
+          if (usable) { self.realDownload(name, ""); return; }
+          self.pickDownloadDir(name);
+        }).catch(function (e) { log.error("查询保存目录失败：" + e.message); self.pickDownloadDir(name); });
+    },
+    pickDownloadDir: function (name) {
+      var self = this;
+      log.info("还没有可用的保存目录，选一次（之后都下载到这里；要改点「更改目录」）");
       fetch(realUrl() + "/record/pick-folder")
         .then(function (r) { return r.json(); })
         .then(function (j) {
@@ -760,8 +779,24 @@ window.APP = window.APP || {};
             if (!(j && j.cancelled)) log.error("选择文件夹失败：" + ((j && j.error) || "未知原因"));
             return;
           }
-          log.info("下载到 " + j.path + "/" + name);
-          self.realDownload(name, j.path);
+          self.downloadDir = j.path;
+          log.info("保存目录：" + j.path);
+          bus.emit("rec-changed");
+          if (name) self.realDownload(name, "");
+        }).catch(function (e) { log.error("文件夹选择请求失败：" + e.message); });
+    },
+    changeDownloadDir: function () {
+      var self = this;
+      fetch(realUrl() + "/record/pick-folder")
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (!j || !j.ok) {
+            if (!(j && j.cancelled)) log.error("选择文件夹失败：" + ((j && j.error) || "未知原因"));
+            return;
+          }
+          self.downloadDir = j.path;
+          log.info("保存目录改为：" + j.path);
+          bus.emit("rec-changed");
         }).catch(function (e) { log.error("文件夹选择请求失败：" + e.message); });
     },
     realDownload: function (name, dest) {
@@ -2125,6 +2160,7 @@ window.APP = window.APP || {};
           REAL.jetson = String(obj.jetson);
           REAL.jetsonHost = REAL.jetson.split(":")[0];
           setTimeout(function () { if (APP.real && APP.real.readGamepadCtl) APP.real.readGamepadCtl(); }, 120);
+          setTimeout(function () { if (APP.real && APP.real.loadDownloadDir) APP.real.loadDownloadDir(); }, 160);
         }
         log.info("遥测源：" + (obj.source || "jetson") + " " + (obj.jetson || ""));
       }
