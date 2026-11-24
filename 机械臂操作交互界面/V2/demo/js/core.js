@@ -748,8 +748,8 @@ window.APP = window.APP || {};
       r._sig = sig;
       bus.emit("rec-changed");
     },
-    /* 下载：默认落到「记住的保存目录」（像 SW 另存为跟上次走），不每次弹窗；
-       只有一次都没设过、或目录已失效时才弹一次原生选择器。改目录走 changeDownloadDir。 */
+    /* 下载：每次都弹一次保存位置（像 SW 另存为），默认停在上次那个目录——
+       想沿用就回车，想换就另选。这样既不丢「跟上次走」的方便，也永远保留选择权。 */
     loadDownloadDir: function () {
       var self = this;
       fetch(realUrl() + "/record/download-dir").then(function (r) { return r.json(); })
@@ -761,17 +761,17 @@ window.APP = window.APP || {};
       if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能下载"); return; }
       if (!APP.real.jetsonHost) { log.error("还没有拿到 Jetson 地址，先等真机连接"); return; }
       var self = this;
+      // 先刷新「上次保存到」的显示，再弹选择框（框里默认就停在上次那个目录）。
       fetch(realUrl() + "/record/download-dir").then(function (r) { return r.json(); })
         .then(function (j) {
-          var usable = !!(j && j.ok && j.dir && j.exists);
           self.downloadDir = (j && j.dir) || "";
-          if (usable) { self.realDownload(name, ""); return; }
+          bus.emit("rec-changed");
           self.pickDownloadDir(name);
-        }).catch(function (e) { log.error("查询保存目录失败：" + e.message); self.pickDownloadDir(name); });
+        }).catch(function () { self.pickDownloadDir(name); });
     },
     pickDownloadDir: function (name) {
       var self = this;
-      log.info("还没有可用的保存目录，选一次（之后都下载到这里；要改点「更改目录」）");
+      log.info("选保存位置（默认停在上次那个目录，直接确定即可）");
       fetch(realUrl() + "/record/pick-folder")
         .then(function (r) { return r.json(); })
         .then(function (j) {
