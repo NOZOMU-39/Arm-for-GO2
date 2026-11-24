@@ -39,6 +39,7 @@ import socket
 import os
 import struct
 import subprocess
+import sys
 import concurrent.futures
 import threading
 import time
@@ -75,6 +76,32 @@ DOWNLOAD_ROOT = Path(os.environ.get("ARMG02_DOWNLOAD_DIR") or r"D:\CodexCache\Ar
 
 # 桥的小设置（只存「上次选过的保存目录」这类界面偏好）：不存任何运动/安全参数。
 SETTINGS = Path(os.environ.get("LOCALAPPDATA") or ".") / "ArmGO2" / "bridge-settings.json"
+
+
+LOG_T0 = time.time()
+
+
+def _log(*args, **kwargs) -> None:
+    """带时间戳打印：桥的日志要能和 Jetson journal / Windows 事件逐秒对齐。"""
+    stamp = time.strftime("%H:%M:%S", time.localtime()) + ".%03d" % int(time.time() * 1000 % 1000)
+    kwargs.pop("flush", None)
+    sys.stdout.write("[%s] %s\n" % (stamp, " ".join(str(a) for a in args)))
+    sys.stdout.flush()
+
+
+def _wlan_ssid() -> str | None:
+    """当前连着的 WiFi 名（Windows netsh）；拿不到返回 None。"""
+    try:
+        out = subprocess.run(["netsh", "wlan", "show", "interfaces"],
+                             capture_output=True, timeout=4)
+        text = (out.stdout or b"").decode("gbk", "replace")
+        for line in text.splitlines():
+            item = line.strip()
+            if item.startswith("SSID") and "BSSID" not in item:
+                return item.split(":", 1)[1].strip() or None
+    except Exception:
+        pass
+    return None
 
 
 def load_settings() -> dict:
@@ -158,6 +185,46 @@ class Hub:
         self._download_lock = threading.Lock()
         # 上次选过的保存目录：下次弹目录框直接定位到这里（用户要求「每次自己选」，但不要每次翻文件夹）
         self._last_dir = str(load_settings().get("download_dir") or "")
+        self._net_cache: dict | None = None
+        self._net_cache_t = 0.0
+
+    # ---------- 网络诊断 ----------
+    def net_diag(self, max_age: float = 3.0) -> dict:
+        """本机网况：连着哪个 WiFi、配置地址与 AP 候选地址通不通。
+
+        link_up 为真时不重复探测；结果缓存 3 秒，界面高频轮询 /health 也不会打成风暴。
+        """
+        now = time.time()
+        if self._net_cache and now - self._net_cache_t < max_age:
+            return self._net_cache
+        targets: list[tuple[str, int]] = []
+        if self.jetson:
+            targets.append((self.jetson, self.port or 8888))
+        for host in JETSON_AP_CANDIDATES:
+            if host != self.jetson:
+                targets.append((host, self.port or 8888))
+        cands = []
+        for host, port in targets[:4]:
+            ok = self.link_up if host == self.jetson else False
+            if not ok:
+                ok = probe_gateway(host, port, 0.3)
+            cands.append({"addr": "%s:%d" % (host, port), "reachable": bool(ok)})
+        ssid = _wlan_ssid()
+        hint = ""
+        if not self.link_up:
+            ap_ok = any(c["reachable"] for c in cands if "192.168.50.1" in c["addr"])
+            cfg_ok = any(c["reachable"] for c in cands if "192.168.50.1" not in c["addr"])
+            if ssid == "ArmGO2" and not ap_ok:
+                hint = ("电脑连着 ArmGO2，但 192.168.50.1:8888 不通——"
+                        "Jetson 侧热点可能已关闭（先在 Jetson 上点「ArmGO2-开热点」）")
+            elif ssid and ssid != "ArmGO2" and not cfg_ok:
+                hint = ("电脑连的是「%s」，这个网段里联系不上 Jetson（试过 %s）"
+                        % (ssid, "、".join(c["addr"] for c in cands)))
+            elif not ssid:
+                hint = "电脑没有连接任何 WiFi"
+        self._net_cache = {"ssid": ssid, "candidates": cands, "hint": hint}
+        self._net_cache_t = now
+        return self._net_cache
 
     # ---------- 订阅 ----------
     def subscribe(self) -> queue.Queue:
@@ -194,14 +261,14 @@ class Hub:
                 self._run_once()
                 ok = True          # 连上过（随后被对端断开）
             except (OSError, TimeoutError) as exc:
-                print(f"[bridge] 上游断开: {exc}", flush=True)
+                _log(f"[bridge] 上游断开: {exc}", flush=True)
             except Exception as exc:  # noqa: BLE001
                 # 2026-11-24：Jetson 重启/换网时对端会给出各种半截数据（JSON 截断、连接被重置、
                 # 解码失败…），只捕 OSError 会让上游线程直接死掉——桥进程假活、界面永远"未连接"。
                 # 这里一律吞掉并回到重连循环，宁可重连一次也不能让整个桥失能。
-                print(f"[bridge] 上游异常（已忽略并重连）: {type(exc).__name__}: {exc}", flush=True)
+                _log(f"[bridge] 上游异常（已忽略并重连）: {type(exc).__name__}: {exc}", flush=True)
             self.link_up = False
-            self._broadcast({"type": "link", "up": False})
+            self._broadcast({"type": "link", "up": False, "net": self.net_diag()})
             # 2026-11-23 深夜实测：只重连同**一个**地址，换网/切 Jetson AP 之后
             # 旧地址永远连不上，界面就一直"未接通"（F5 只重连 SSE，不起作用）。
             # 连续 3 次**连接失败**就重读配置；配置地址也不通就扫本机网段，找到写回配置。
@@ -233,7 +300,7 @@ class Hub:
                 continue
             self.jetson = cand
             write_jetson_addr(f"{cand}:{self.port}")
-            print(f"[bridge] 改连 Jetson 自建 AP 地址 {cand}:{self.port}（已写回 jetson-addr.txt）",
+            _log(f"[bridge] 改连 Jetson 自建 AP 地址 {cand}:{self.port}（已写回 jetson-addr.txt）",
                   flush=True)
             return True
         return False
@@ -246,40 +313,40 @@ class Hub:
             if conf and conf != f"{self.jetson}:{self.port}":
                 host, _, port_s = conf.partition(":")
                 self.jetson, self.port = host, int(port_s or 8888)
-                print(f"[bridge] 配置地址已变，改用 {self.jetson}:{self.port}", flush=True)
+                _log(f"[bridge] 配置地址已变，改用 {self.jetson}:{self.port}", flush=True)
             if probe_gateway(self.jetson, self.port):
                 return
             # 2026-11-24：换网（STA→AP）时先试已知候选地址，扫网段放最后。
             # 切回 STA 时 50.1 不通，仍会走扫描。
             if self._try_ap_candidates():
                 return
-            print(f"[bridge] {self.jetson}:{self.port} 连不通，扫描本机网段找 Jetson…", flush=True)
+            _log(f"[bridge] {self.jetson}:{self.port} 连不通，扫描本机网段找 Jetson…", flush=True)
             found = discover_jetson()
             if not found:
-                print("[bridge] 没扫到 Jetson，等网络恢复后再试", flush=True)
+                _log("[bridge] 没扫到 Jetson，等网络恢复后再试", flush=True)
                 return
             host, _, port_s = found.partition(":")
             self.jetson, self.port = host, int(port_s or 8888)
             write_jetson_addr(found)
-            print(f"[bridge] 找到 Jetson：{found}（已写回 jetson-addr.txt）", flush=True)
+            _log(f"[bridge] 找到 Jetson：{found}（已写回 jetson-addr.txt）", flush=True)
         except Exception as exc:  # noqa: BLE001
-            print(f"[bridge] 重新发现地址失败: {exc}", flush=True)
+            _log(f"[bridge] 重新发现地址失败: {exc}", flush=True)
     def _run_once(self) -> None:
         s = socket.create_connection((self.jetson, self.port), timeout=5)
         # 4 s：Jetson 正常每秒都在推遥测，4 s 一个字节都没有说明链路已经死了
         #（切 AP 时旧 TCP 是被静默掐断的，等 10 s 才醒过来会让用户以为"连不上"）
         s.settimeout(4)
         s.sendall(encode_frame(FRAME_CMD_REQ, struct.pack(">H", CMD_TELEMETRY)))
-        print(f"[bridge] 已连 Jetson {self.jetson}:{self.port}，等待遥测", flush=True)
+        _log(f"[bridge] 已连 Jetson {self.jetson}:{self.port}，等待遥测", flush=True)
         self.link_up = True
-        self._broadcast({"type": "link", "up": True})
+        self._broadcast({"type": "link", "up": True, "net": self.net_diag()})
         if self.allow_commands:
             # 预热命令连接：第一条按键命令不再付 TCP 握手/网关接受线程的延迟
             try:
                 with self._cmd_lock:
                     self._cmd_connect()
             except OSError as exc:
-                print(f"[bridge] 命令连接预热失败: {exc}", flush=True)
+                _log(f"[bridge] 命令连接预热失败: {exc}", flush=True)
         while True:
             head = recv_exact(s, 2)
             if head is None:
@@ -347,7 +414,7 @@ class Hub:
                     # 0x09 录制等非关节指令的 ACK 也走这条常驻连接，没有 seq/motor_id；
                     # 它们不是网关对 0x07 的拒收，不能混进 cmd_ack。
                     if "seq" not in res and "motor_id" not in res:
-                        print(f"[bridge] 网关回执失败（非关节指令）: {res.get('error')}", flush=True)
+                        _log(f"[bridge] 网关回执失败（非关节指令）: {res.get('error')}", flush=True)
                         continue
                     # 把拒收回执推给界面：ok=true 不推（点动 10 Hz，逐条 ACK 会刷屏）。
                     # 字段一律按 ACK 原样转发（拒绝分支的 motor_id/seq 是 0）；kind 从发帧时
@@ -363,7 +430,7 @@ class Hub:
                         "kind": kind,
                         "error": res.get("error"),
                     }
-                    print(f"[bridge] 网关拒绝命令 seq={res.get('seq')} kind={kind}: "
+                    _log(f"[bridge] 网关拒绝命令 seq={res.get('seq')} kind={kind}: "
                           f"{res.get('error')}", flush=True)
                     self._broadcast(ack)
                 else:
@@ -489,7 +556,7 @@ class Hub:
                                        "限位写入", accept_seq0=True)
         except OSError as exc:
             msg = LIMITS_ACK_TIMEOUT_ERR if isinstance(exc, TimeoutError) else f"限位写入失败：{exc}"
-            print(f"[bridge] {msg} seq={seq}", flush=True)
+            _log(f"[bridge] {msg} seq={seq}", flush=True)
             return {"ok": False, "error": msg, "seq": seq, "motor_id": obj.get("motor_id")}
 
     def send_calib(self, obj: dict) -> dict:
@@ -926,11 +993,11 @@ class Hub:
             with self._download_lock:
                 self.exports[job].update(state="completed", current="", done_bytes=done,
                                          finished=time.time())
-            print(f"[bridge] IMU 导出完成: {out_path} ({fmt})", flush=True)
+            _log(f"[bridge] IMU 导出完成: {out_path} ({fmt})", flush=True)
         except Exception as exc:  # noqa: BLE001
             with self._download_lock:
                 self.exports[job].update(state="error", error=str(exc), finished=time.time())
-            print(f"[bridge] IMU 导出失败 {name}: {exc}", flush=True)
+            _log(f"[bridge] IMU 导出失败 {name}: {exc}", flush=True)
 
     def delete_remote_session(self, name: str) -> dict:
         """删除 Jetson ~/arm_sessions/<name>（电机帧+IMU 帧整段）。
@@ -1043,18 +1110,19 @@ class Hub:
                 self.downloads[job].update(state="completed", current="", done_bytes=done,
                                            finished=time.time(), all_match=ok_all,
                                            mismatch=[m["name"] for m in manifest if not m["match"]])
-            print(f"[bridge] 会话已下载并逐文件核对: {outdir} 全部一致={ok_all}", flush=True)
+            _log(f"[bridge] 会话已下载并逐文件核对: {outdir} 全部一致={ok_all}", flush=True)
         except Exception as exc:  # noqa: BLE001 下载线程不能把桥带崩
             with self._download_lock:
                 self.downloads[job].update(state="error", error=str(exc), finished=time.time())
-            print(f"[bridge] 会话下载失败 {name}: {exc}", flush=True)
+            _log(f"[bridge] 会话下载失败 {name}: {exc}", flush=True)
 
     def snapshot_events(self) -> list[dict]:
         with self._lock:
             motors = list(self.motors.values())
             imus = list(self.imus.values())
             status = self.status
-        evs = [{"type": "hello", "source": "real_bridge", "jetson": f"{self.jetson}:{self.port}"}]
+        evs = [{"type": "hello", "source": "real_bridge", "jetson": f"{self.jetson}:{self.port}",
+                "net": self.net_diag()}]
         evs.append({"type": "link", "up": self.link_up})
         evs.extend(motors)
         evs.extend(imus)
@@ -1095,6 +1163,7 @@ class Handler(BaseHTTPRequestHandler):
                 "rx": self.hub.rx_count,
                 "last_rx_age_s": (round(time.time() - self.hub.last_rx_t, 3)
                                   if self.hub.last_rx_t else None),
+                "net": self.hub.net_diag(),
             }, ensure_ascii=False).encode()
             self.send_response(200)
             self._cors()
@@ -1545,6 +1614,12 @@ def _read_addr_conf() -> str | None:
 
 
 def main() -> None:
+    # 日志要能看中文、也要能被重定向成 UTF-8 文件（Windows 控制台默认 GBK）
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description="只读遥测桥: Jetson TCP → 浏览器 SSE")
     ap.add_argument("--jetson", default=None,
                     help="Jetson tcp_gateway 地址 (默认读同目录 jetson-addr.txt；没有就报错，不猜 IP)")
@@ -1557,7 +1632,7 @@ def main() -> None:
         args.jetson = _read_addr_conf() or ""
     if not args.jetson:
         # 不猜 IP：靶场有三种网络形态，猜错只会连到一个不存在的主机上白等超时。
-        print("[bridge] 没有可用的 Jetson 地址：先双击 V2\\找Jetson.bat 自动发现，"
+        _log("[bridge] 没有可用的 Jetson 地址：先双击 V2\\找Jetson.bat 自动发现，"
               "或在 V2\\jetson-addr.txt 里填一行 host:port", flush=True)
         raise SystemExit(2)
     host, _, port_s = args.jetson.partition(":")
@@ -1568,7 +1643,7 @@ def main() -> None:
     srv = ThreadingHTTPServer((lhost, int(lport_s or 8899)), Handler)
     srv.daemon_threads = True
     mode = "可发语义指令" if args.allow_commands else "只读"
-    print(f"[bridge] SSE 监听 http://{lhost}:{lport_s}/events  ({mode})", flush=True)
+    _log(f"[bridge] SSE 监听 http://{lhost}:{lport_s}/events  ({mode})", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

@@ -173,9 +173,12 @@
         badge.className = "badge ok";
       } else if (APP.real && APP.real.link) {
         badge.textContent = "真机已连接";
+        badge.title = "";
         badge.className = "badge ok";
       } else if (APP.real && APP.real.active) {
-        badge.textContent = "真机连接中";
+        var netHint = APP.real.net && APP.real.net.hint;
+        badge.textContent = netHint ? "真机连接中 · 网络不通" : "真机连接中";
+        badge.title = netHint || "桥正在重连 Jetson；若长时间不变，先确认电脑连的是哪个 WiFi";
         badge.className = "badge warn";
       } else {
         badge.textContent = "真机未接通";
