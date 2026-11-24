@@ -239,6 +239,25 @@ def collect(session: Path) -> dict:
             facts["declared_records"] = decl.get("records")
             item["facts"] = facts
         streams.append(item)
+    if not streams:
+        # 2026-11-24：没有 channels.json（清单缺失/旧会话）不能就此不分析——那会让最该核对的
+        # 原始帧反而没有报告（13:43 那次 IMU 未录且清单没写出来就是这种）。这里按磁盘实际
+        # 文件回退：电机按容器头自解析、IMU 按各自 meta.json 的 fmt/record_size 解析，
+        # 仍然不写死任何设备常量。
+        motor_bin = session / "motors.bin"
+        if motor_bin.is_file():
+            streams.append({"kind": "motor", "id": "（未列清单）", "file": "motors.bin",
+                            "params": [], "record_size": None,
+                            "facts": motor_facts(motor_bin.read_bytes(), None, None)})
+        imu_root = session / "imu"
+        if imu_root.is_dir():
+            for sub in sorted(p for p in imu_root.iterdir() if p.is_dir()):
+                meta = load_json(sub / "meta.json") or {}
+                for binf in sorted(sub.glob("*.bin")):
+                    rel = str(binf.relative_to(session)).replace("\\", "/")
+                    streams.append({"kind": "imu", "id": binf.stem, "file": rel,
+                                    "params": [], "record_size": meta.get("record_size"),
+                                    "facts": imu_facts(binf.read_bytes(), meta)})
     report["streams"] = streams
     export_dir = session / "export"
     if export_dir.is_dir():
@@ -290,9 +309,10 @@ def print_report(rep: dict) -> None:
             if not f.get("container_ok"):
                 print("  %s" % (f.get("note") or "容器头不对"))
                 continue
-            print("  记录长度 %s B（channels.json 声明 %s）· 实际条数 %d（声明 %s）· 尾部残片 %d B"
-                  % (f.get("record_size"), f.get("declared_record_size"), f.get("records") or 0,
-                     fmt_num(f.get("declared_records"), 0), f.get("tail_bytes") or 0))
+            print("  记录长度 %s B（清单声明 %s）· 实际条数 %d（声明 %s）· 尾部残片 %d B"
+                  % (f.get("record_size"), fmt_num(f.get("declared_record_size"), 0),
+                     f.get("records") or 0, fmt_num(f.get("declared_records"), 0),
+                     f.get("tail_bytes") or 0))
             print("  can_id：%s" % json.dumps(f.get("can_ids") or {}, ensure_ascii=False))
             print("  rx/tx：%s / %s" % ((f.get("frames") or {}).get("rx"), (f.get("frames") or {}).get("tx")))
             t = f.get("time") or {}

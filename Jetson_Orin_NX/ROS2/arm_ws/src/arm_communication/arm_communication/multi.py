@@ -625,7 +625,12 @@ class MultiBusRunner:
                     sel = record_channels.normalize(channels)
                 except ValueError as exc:
                     return {"ok": False, "error": str(exc)}
-                motors = set(sel["motor"]) if sel["motor"] else None
+                # 设备级真生效（用户 2026-11-24）：清单里没写的电机那一路就不写盘。
+                # 所以空清单电机 = 空集（丢弃全部电机帧），而不是「没选=全录」；
+                # 只有 channels=None（旧 --record 全录路径）才是不过滤。
+                motors = set(sel["motor"])
+                if not sel["motor"] and not sel["imu"]:
+                    return {"ok": False, "error": "清单里没有任何通道：至少选一台设备"}
                 if sel["imu"]:
                     want_imu = True
                 elif sel["motor"]:
@@ -637,10 +642,13 @@ class MultiBusRunner:
             if imu is None:
                 imu = bool(want_imu)
             meta = dict(self._rec_cfg["meta"])
-            meta["selection"] = {
-                "motors": sorted(motors) if motors else "all",
-                "imu": list(sel["imu"]) if sel else "all",
-            }
+            if sel is None:
+                meta["selection"] = {"motors": "all", "imu": "all"}
+            else:
+                meta["selection"] = {
+                    "motors": sorted(motors) if motors else "none",
+                    "imu": list(sel["imu"]),
+                }
             rec = SessionRecorder(self._rec_cfg["root"], meta=meta,
                                   tag=tag or self._rec_cfg["tag"],
                                   keep=self._rec_cfg["keep"])
