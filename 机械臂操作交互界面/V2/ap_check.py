@@ -16,8 +16,35 @@ try:
 except Exception:
     pass
 
-JETSON = "192.168.50.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _resolve_jetson() -> str:
+    """Jetson 地址：命令行 > ARMGO2_JETSON > jetson-addr.txt > AP 默认网关。
+
+    不把某个 IP 当作唯一事实：换网段只要改 jetson-addr.txt，或直接
+    `python ap_check.py 192.168.137.247` 传参，不用改代码。
+    """
+    for i, a in enumerate(sys.argv[1:]):
+        if a in ("--jetson", "-j") and i + 2 <= len(sys.argv) - 1:
+            return sys.argv[i + 2].split(":")[0]
+        if a[:1].isdigit() and ":" in a:
+            return a.split(":")[0]
+    env = (os.environ.get("ARMGO2_JETSON") or "").strip()
+    if env:
+        return env.split(":")[0]
+    try:
+        with open(os.path.join(HERE, "jetson-addr.txt"), encoding="utf-8") as fh:
+            for line in fh:
+                item = line.strip()
+                if item and not item.startswith("#"):
+                    return item.split(":")[0]
+    except OSError:
+        pass
+    return "192.168.50.1"   # 最后兜底：Jetson 自建热点的默认网关
+
+
+JETSON = _resolve_jetson()
 OUT = os.path.join(HERE, "ap_check_result.txt")
 lines = []
 
@@ -128,7 +155,7 @@ except Exception as e:
 log("[6] 8899 HTTP 探测 ……")
 try:
     s = socket.create_connection((JETSON, 8899), timeout=4)
-    s.sendall(b"GET / HTTP/1.1\r\nHost: 192.168.50.1\r\nConnection: close\r\n\r\n")
+    s.sendall(("GET / HTTP/1.1\r\nHost: " + JETSON + "\r\nConnection: close\r\n\r\n").encode())
     data = s.recv(2048)
     s.close()
     first = data.split(b"\r\n")[0].decode("utf-8", "replace")
