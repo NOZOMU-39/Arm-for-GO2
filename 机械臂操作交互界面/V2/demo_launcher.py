@@ -253,14 +253,13 @@ def main() -> int:
         print("real_bridge 已在运行但 --allow-commands 未开，使能/失能按钮不会生效", file=sys.stderr)
 
     proc = open_window()
-    elapsed = 0.0
     if proc is not None:
-        t0 = time.time()
         proc.wait()
-        elapsed = time.time() - t0
-    if owned is not None and owned.poll() is None and elapsed >= 5.0:
-        # Edge 把 --app 交给已有进程时会立刻退出（elapsed 很小），此时不能杀 bridge；
-        # 只有窗口确实持续了至少 5 s、随后关闭，才认为 bridge 是启动器独占的。
+    # 2026-11-24 更正：旧逻辑用 `elapsed >= 5.0` 判断"窗口是否真的存在过"，
+    # 但 Edge 的 --app 在已有 Edge 实例时会立刻退出（elapsed 很小），于是这里**不杀 bridge**，
+    # 结果启动器自己先退出、bridge 成孤儿并长期占着 8899（实测活过 12 小时）。
+    # owned 只包含"启动器自己起的 bridge"，用户原本开着的桥不在此列，因此可以无条件收走。
+    if owned is not None and owned.poll() is None:
         owned.terminate()
         try:
             owned.wait(timeout=5)
