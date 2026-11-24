@@ -465,9 +465,18 @@ class GamepadNode(Node):
         threading.Thread(target=run, daemon=True).start()
 
     def _on_arm_status(self, msg):
-        """整臂级：控制器进 LOCKED（总线全失联）也开确认门，与界面侧判据一致。"""
+        """整臂级：只有「全失联」才是掉电，才开确认门。
+
+        2026-11-24 修（用户实测"掉电保护关不掉了"）：旧判据是「任何 mode=6 都开门」，
+        但安全闩锁（lock_reason=4，单台静默/停止保持未确认）也让控制器报 mode=6。
+        闩锁期间每一帧 status 都把门重新打开——用户点完确认门刚关，下一帧又弹，
+        怎么都关不掉（13:28 实测，#4 静默 364 ms 触发闩锁后死循环）。
+        界面侧 2026-11-20 已按同一判据修过（只认真实掉线或 lock_reason=1 边沿触发），
+        手柄节点这里跟它对齐：reason=1（全失联）才开门；reason=3 只读栈、4 安全闩锁
+        都不是掉电，该做的是复位整臂锁定。
+        """
         try:
-            if int(msg.mode) == 6:
+            if int(msg.mode) == 6 and int(getattr(msg, "lock_reason", 0)) == 1:
                 self._enter_rest_gate("整臂全失联锁定")
         except Exception:  # noqa: BLE001
             pass
