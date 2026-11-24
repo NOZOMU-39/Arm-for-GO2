@@ -6,6 +6,8 @@
 
     motors_states.csv   逐台状态时间序列（长表）：t_rel_s, motor_id, deg, vel_dps, current_a, angle_src
     motors_frames.csv   总线原始帧（审计/回放）：t_rel_s, can_id, motor_id, cmd, dir, data_hex
+                        **默认不写**（原始帧已在 motors.bin 里，逐条 dump 只对回放/审计有用，
+                        需要时加 --frames；2026-11-24 用户反馈它属于多余产物）
     imu_<role>.csv      IMU 两路（若录制里有）：t_rel_s, ax..az, gx..gy, qw..qz, status, temp
     manifest.json       计数、时长、逐台逐命令的帧间隔统计（median/p95/max）
     motors_states.npz   NumPy 打包（t/motor_id/deg/vel/cur），画图直接 np.load
@@ -40,8 +42,8 @@ def _motor_cfg(registry: list[dict]) -> dict[int, dict]:
     return {int(e["id"]): e for e in registry}
 
 
-def export_motors(session: Path, registry: list[dict]) -> dict:
-    """解 motors.bin：长表状态 + 原始帧。返回统计。"""
+def export_motors(session: Path, registry: list[dict], frames: bool = False) -> dict:
+    """解 motors.bin：长表状态（+ 需要时原始帧）。返回统计。"""
     from arm_controller.state import MotorView, update_from_parse
     from arm_controller.track import V3Tracks
     from arm_protocol.parse import parse_reply
@@ -70,9 +72,11 @@ def export_motors(session: Path, registry: list[dict]) -> dict:
     t0 = t0 or 0
 
     states_f = open(session / "export" / "motors_states.csv", "w", encoding="utf-8", newline="")
-    frames_f = open(session / "export" / "motors_frames.csv", "w", encoding="utf-8", newline="")
+    frames_f = (open(session / "export" / "motors_frames.csv", "w", encoding="utf-8", newline="")
+                if frames else None)
     states_f.write("t_rel_s,t_ns,motor_id,deg,vel_dps,current_a,angle_src,cmd\n")
-    frames_f.write("t_rel_s,t_ns,can_id,motor_id,cmd,dir,data_hex\n")
+    if frames_f:
+        frames_f.write("t_rel_s,t_ns,can_id,motor_id,cmd,dir,data_hex\n")
 
     gaps: dict[tuple[int, int], list[float]] = {}
     last_t: dict[tuple[int, int], int] = {}
@@ -91,8 +95,9 @@ def export_motors(session: Path, registry: list[dict]) -> dict:
         else:
             mid = 0
         cmd = data[0] if dlc else 0
-        frames_f.write(f"{(t_ns - t0) / 1e9:.6f},{t_ns},{can_id},{mid},{cmd},"
-                       f"{'tx' if tx else 'rx'},{data[:dlc].hex()}\n")
+        if frames_f:
+            frames_f.write(f"{(t_ns - t0) / 1e9:.6f},{t_ns},{can_id},{mid},{cmd},"
+                           f"{'tx' if tx else 'rx'},{data[:dlc].hex()}\n")
         if mid and not tx:
             key = (mid, cmd)
             prev = last_t.get(key)
@@ -116,7 +121,8 @@ def export_motors(session: Path, registry: list[dict]) -> dict:
         state_rows += 1
 
     states_f.close()
-    frames_f.close()
+    if frames_f:
+        frames_f.close()
 
     def _p95(xs: list[float]) -> float:
         if not xs:
@@ -198,13 +204,14 @@ def export_npz(session: Path) -> str | None:
     return str(out)
 
 
-def export_session(session: str | Path, registry_path: str, npz: bool = True) -> dict:
+def export_session(session: str | Path, registry_path: str, npz: bool = True,
+                   frames: bool = False) -> dict:
     session = Path(session).expanduser()
     if not session.is_dir():
         raise SystemExit(f"session 目录不存在：{session}")
     (session / "export").mkdir(exist_ok=True)
     registry = _load_registry(registry_path)
-    summary = {"session": str(session), "motors": export_motors(session, registry)}
+    summary = {"session": str(session), "motors": export_motors(session, registry, frames=frames)}
     imu = export_imu(session)
     if imu:
         summary["imu"] = imu
@@ -222,8 +229,10 @@ def main(argv=None) -> int:
     ap.add_argument("session", help="session 目录，例如 ~/arm_sessions/2026-11-15T14-42-22_imu_merge")
     ap.add_argument("--registry", default="~/ROS2/arm_ws/config/registry.json")
     ap.add_argument("--no-npz", action="store_true")
+    ap.add_argument("--frames", action="store_true", help="额外导出 motors_frames.csv（原始帧逐条 dump）")
     args = ap.parse_args(argv)
-    summary = export_session(args.session, os.path.expanduser(args.registry), npz=not args.no_npz)
+    summary = export_session(args.session, os.path.expanduser(args.registry),
+                             npz=not args.no_npz, frames=args.frames)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 

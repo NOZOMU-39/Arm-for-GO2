@@ -533,6 +533,22 @@ def allowed_from_channels(channels):
     return allow
 
 
+def motor_names_from_channels(channels):
+    """清单 -> {motor_id: 中文设备名}（控制器 registry 抄来的，如「基座云台Yaw」）。"""
+    out = {}
+    for st in (channels or {}).get("streams") or []:
+        if str(st.get("kind") or "") != "motor":
+            continue
+        try:
+            mid = int(st.get("id"))
+        except (TypeError, ValueError):
+            continue
+        nm = str(st.get("name") or "").strip()
+        if nm:
+            out[mid] = nm
+    return out
+
+
 def _pick_params(params, order):
     """清单里写了的项就只画那些；没写（旧会话）才退回全部。"""
     chosen = [x for x in order if x in params]
@@ -562,6 +578,7 @@ def build_csv_panels(files):
     t0 = min(t_mins)
     channels, _ = load_channels_near(loaded[0][0])
     allow = allowed_from_channels(channels) if channels else None
+    motor_names = motor_names_from_channels(channels)
     panels = []
     for path, col, arr in loaded:
         t_all = (np.asarray(arr[:, col["t_ns"]], dtype=float) - t0) / 1e9
@@ -580,7 +597,8 @@ def build_csv_panels(files):
                     spec = PARAM_SPEC[("motor", param)]
                     if series_for("motor", row, param) is None:
                         continue
-                    panels.append({"title": "%s_电机%d_%s" % (path.stem, mid, spec[0]),
+                    label = motor_names.get(mid) or ("电机#%d" % mid)
+                    panels.append({"title": "%s_%s" % (label, spec[0]),
                                    "unit": spec[1], "t": t_all[sel],
                                    "names": [spec[3][0]],
                                    "values": np.vstack([np.asarray(row[spec[2]], dtype=float)])})
@@ -647,7 +665,13 @@ def main(argv=None):
     src = "按清单只画勾选的通道" if channels else "未找到清单：按 CSV 里全部可画项出图"
     head = "采样总览 ｜ %d 个 CSV ｜ %s ｜ %s" % (
         len(files), "、".join(x.name for x in files[:4]) + ("…" if len(files) > 4 else ""), src)
-    out = Path(args.out).expanduser() if args.out else files[0].parent / "采样总览.png"
+    if args.out:
+        out = Path(args.out).expanduser()
+    else:
+        tag = str((channels or {}).get("session") or "").strip() or files[0].stem
+        if len(files) > 1:
+            tag = "%s_等%d个" % (tag, len(files))
+        out = files[0].parent / ("采样总览_%s.png" % tag)
     n = render(panels, out, head)
     print("已出图：%s（%d 个子图）" % (out, n))
     return 0
