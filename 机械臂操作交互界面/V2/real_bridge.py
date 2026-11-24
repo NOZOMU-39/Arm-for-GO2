@@ -11,9 +11,9 @@
   - 桥只绑 127.0.0.1；本机任何页面都能访问，调试完请关掉 --allow-commands。
 
 用法：
-  python real_bridge.py                      # 只读：地址取自 jetson-addr.txt，听 127.0.0.1:8899
+  python real_bridge.py                      # 只读：连 192.168.31.114:8888，听 127.0.0.1:8899
   python real_bridge.py --allow-commands     # 允许 POST /cmd（调试/实装时显式开）
-  python real_bridge.py --jetson <IP>:8888 --listen 127.0.0.1:8899
+  python real_bridge.py --jetson 192.168.31.114:8888 --listen 127.0.0.1:8899
 
 浏览器端：
   EventSource("http://127.0.0.1:8899/events")  # 遥测
@@ -57,21 +57,7 @@ FRAME_SET_CALIB = 0x0B      # 零点/偏移标定 → controller /set_calib；�
 FRAME_SET_REGISTRY = 0x0C   # 电机档案增改/删除 → controller /set_registry
 FRAME_SCAN = 0x0D           # 总线扫描 → controller /scan；只读探测
 # 换网时优先探测的已知地址：Jetson 自建 AP（sudo /home/nvidia/arm-ap.sh）的固定地址。
-DEFAULT_AP_CANDIDATES = ("192.168.50.1",)   # Jetson 自建热点的默认网关，可在 bridge-settings.json 的 ap_candidates 覆盖
-
-
-def ap_candidates() -> list[str]:
-    """Jetson 自建热点的候选地址（按顺序试，不是唯一地址）。
-
-    默认取 DEFAULT_AP_CANDIDATES，但允许 bridge-settings.json 里写
-    {"ap_candidates": ["192.168.x.1", ...]} 覆盖——换热点网段不用改代码。
-    """
-    cfg = load_settings().get("ap_candidates")
-    if isinstance(cfg, list):
-        out = [str(x).strip() for x in cfg if str(x).strip()]
-        if out:
-            return out
-    return list(DEFAULT_AP_CANDIDATES)
+JETSON_AP_CANDIDATES = ("192.168.50.1",)
 FRAME_SAFETY_RESET = 0x0E   # 整臂锁定复位 → controller /safety_reset；只清软件锁
 FRAME_REST_FIX = 0x0F      # 上电参考位核对/显示偏移修正 → controller 档案；只读写 E4
 FRAME_CMD_ACK = 0x08
@@ -92,30 +78,16 @@ DOWNLOAD_ROOT = Path(os.environ.get("ARMG02_DOWNLOAD_DIR") or r"D:\CodexCache\Ar
 SETTINGS = Path(os.environ.get("LOCALAPPDATA") or ".") / "ArmGO2" / "bridge-settings.json"
 
 
-LOG_T0 = time.time()
-
-
 def _log(*args, **kwargs) -> None:
-    """带时间戳打印：桥的日志要能和 Jetson journal / Windows 事件逐秒对齐。"""
+    """带时间戳打印：桥的日志要能和 Jetson journal / Windows 事件对齐。
+
+    注意：不在这里改 stdout 编码。启动器按 GBK 读日志，改成 UTF-8 反而会让
+    中文变成乱码（18:44 那次试验证明过）。
+    """
     stamp = time.strftime("%H:%M:%S", time.localtime()) + ".%03d" % int(time.time() * 1000 % 1000)
     kwargs.pop("flush", None)
     sys.stdout.write("[%s] %s\n" % (stamp, " ".join(str(a) for a in args)))
     sys.stdout.flush()
-
-
-def _wlan_ssid() -> str | None:
-    """当前连着的 WiFi 名（Windows netsh）；拿不到返回 None。"""
-    try:
-        out = subprocess.run(["netsh", "wlan", "show", "interfaces"],
-                             capture_output=True, timeout=4)
-        text = (out.stdout or b"").decode("gbk", "replace")
-        for line in text.splitlines():
-            item = line.strip()
-            if item.startswith("SSID") and "BSSID" not in item:
-                return item.split(":", 1)[1].strip() or None
-    except Exception:
-        pass
-    return None
 
 
 def load_settings() -> dict:
@@ -199,44 +171,6 @@ class Hub:
         self._download_lock = threading.Lock()
         # 上次选过的保存目录：下次弹目录框直接定位到这里（用户要求「每次自己选」，但不要每次翻文件夹）
         self._last_dir = str(load_settings().get("download_dir") or "")
-        self._net_cache: dict | None = None
-        self._net_cache_t = 0.0
-
-    # ---------- 网络诊断 ----------
-    def net_diag(self, max_age: float = 3.0) -> dict:
-        """本机网况：连着哪个 WiFi、配置地址与 AP 候选地址通不通。
-
-        link_up 为真时不重复探测；结果缓存 3 秒，界面高频轮询 /health 也不会打成风暴。
-        """
-        now = time.time()
-        if self._net_cache and now - self._net_cache_t < max_age:
-            return self._net_cache
-        targets: list[tuple[str, int, str]] = []
-        if self.jetson:
-            targets.append((self.jetson, self.port or 8888, "configured"))
-        for host in ap_candidates():
-            if host != self.jetson:
-                targets.append((host, self.port or 8888, "ap"))
-        cands = []
-        for host, port, kind in targets[:4]:
-            ok = self.link_up if kind == "configured" else False
-            if not ok:
-                ok = probe_gateway(host, port, 0.3)
-            cands.append({"addr": "%s:%d" % (host, port), "reachable": bool(ok), "kind": kind})
-        ssid = _wlan_ssid()
-        hint = ""
-        if not self.link_up:
-            cfg_ok = any(c["reachable"] for c in cands if c["kind"] == "configured")
-            ap_ok = any(c["reachable"] for c in cands if c["kind"] == "ap")
-            tried = "、".join(c["addr"] for c in cands)
-            if not ssid:
-                hint = "电脑没有连接任何 WiFi"
-            elif not cfg_ok and not ap_ok:
-                hint = ("电脑连着「%s」，但这个网段里联系不上 Jetson（试过 %s）；"
-                        "如果正用 Jetson 自建热点，先在 Jetson 上确认热点已开" % (ssid, tried))
-        self._net_cache = {"ssid": ssid, "candidates": cands, "hint": hint}
-        self._net_cache_t = now
-        return self._net_cache
 
     # ---------- 订阅 ----------
     def subscribe(self) -> queue.Queue:
@@ -280,7 +214,7 @@ class Hub:
                 # 这里一律吞掉并回到重连循环，宁可重连一次也不能让整个桥失能。
                 _log(f"[bridge] 上游异常（已忽略并重连）: {type(exc).__name__}: {exc}", flush=True)
             self.link_up = False
-            self._broadcast({"type": "link", "up": False})   # net 由前端断线时自己 /health 取，别在上游线程里跑 netsh
+            self._broadcast({"type": "link", "up": False})
             # 2026-11-23 深夜实测：只重连同**一个**地址，换网/切 Jetson AP 之后
             # 旧地址永远连不上，界面就一直"未接通"（F5 只重连 SSE，不起作用）。
             # 连续 3 次**连接失败**就重读配置；配置地址也不通就扫本机网段，找到写回配置。
@@ -302,7 +236,7 @@ class Hub:
 
     def _try_ap_candidates(self) -> bool:
         """试 Jetson 自建 AP 的固定候选地址；通了就切过去并写回配置。只花 0.35 s/个。"""
-        for cand in ap_candidates():
+        for cand in JETSON_AP_CANDIDATES:
             if cand == self.jetson:
                 continue
             try:
@@ -351,7 +285,7 @@ class Hub:
         s.sendall(encode_frame(FRAME_CMD_REQ, struct.pack(">H", CMD_TELEMETRY)))
         _log(f"[bridge] 已连 Jetson {self.jetson}:{self.port}，等待遥测", flush=True)
         self.link_up = True
-        self._broadcast({"type": "link", "up": True, "net": self.net_diag()})
+        self._broadcast({"type": "link", "up": True})
         if self.allow_commands:
             # 预热命令连接：第一条按键命令不再付 TCP 握手/网关接受线程的延迟
             try:
@@ -838,7 +772,7 @@ class Hub:
             "$d.AddExtension = $true",
             "$d.OverwritePrompt = $true",
             "$d.FileName = '" + default + "'",
-            "$d.InitialDirectory = '" + str(load_settings().get("download_dir") or DOWNLOAD_ROOT).replace("'", "''") + "'",
+            "$d.InitialDirectory = 'D:\\CodexCache\\ArmGO2_imu'",
             "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {",
             "  @{ path = $d.FileName; filter = $d.FilterIndex } | ConvertTo-Json -Compress",
             "}",
@@ -1133,8 +1067,7 @@ class Hub:
             motors = list(self.motors.values())
             imus = list(self.imus.values())
             status = self.status
-        evs = [{"type": "hello", "source": "real_bridge", "jetson": f"{self.jetson}:{self.port}",
-                "net": self.net_diag()}]
+        evs = [{"type": "hello", "source": "real_bridge", "jetson": f"{self.jetson}:{self.port}"}]
         evs.append({"type": "link", "up": self.link_up})
         evs.extend(motors)
         evs.extend(imus)
@@ -1175,7 +1108,6 @@ class Handler(BaseHTTPRequestHandler):
                 "rx": self.hub.rx_count,
                 "last_rx_age_s": (round(time.time() - self.hub.last_rx_t, 3)
                                   if self.hub.last_rx_t else None),
-                "net": self.hub.net_diag(),
             }, ensure_ascii=False).encode()
             self.send_response(200)
             self._cors()
@@ -1626,12 +1558,6 @@ def _read_addr_conf() -> str | None:
 
 
 def main() -> None:
-    # 日志要能看中文、也要能被重定向成 UTF-8 文件（Windows 控制台默认 GBK）
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
     ap = argparse.ArgumentParser(description="只读遥测桥: Jetson TCP → 浏览器 SSE")
     ap.add_argument("--jetson", default=None,
                     help="Jetson tcp_gateway 地址 (默认读同目录 jetson-addr.txt；没有就报错，不猜 IP)")
