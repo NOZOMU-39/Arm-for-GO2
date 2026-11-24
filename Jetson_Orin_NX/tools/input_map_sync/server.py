@@ -91,19 +91,38 @@ def export_pythonpath():
     ))
 
 
-def session_closed(path):
-    """会话是否已收尾：新会话看 channels.json，旧会话看 session.json 的 ended_ns。
+QUIET_S = 300   # 目录里最新的文件 5 分钟没动过，就当作「已停」（重启/异常中断留下的残骸）
 
-    录制中的目录两个都不满足，删除/导出一律拒绝——不给半截会话动手。
+
+def session_closed(path):
+    """会话是否已经停了（删除/导出前的护栏）。
+
+    判据按顺序：
+      1) 有 channels.json        -> 正常收尾的新会话；
+      2) session.json 有 ended_ns -> 正常收尾的旧会话；
+      3) 目录里最新的文件 5 分钟没被写过 -> 已停（重启、拔电、进程被杀留下的残骸）。
+    只有「正在录」才拒绝动手；录制中 motors.bin 每秒都在写，不可能满足第 3 条。
     """
     if os.path.isfile(os.path.join(path, "channels.json")):
         return True
+    sess = {}
     try:
         with open(os.path.join(path, "session.json"), "r", encoding="utf-8") as fh:
-            sess = json.load(fh)
+            sess = json.load(fh) or {}
     except (OSError, ValueError):
-        return False
-    return bool(sess.get("ended_ns"))
+        sess = {}
+    if sess.get("ended_ns"):
+        return True
+    newest = 0.0
+    for root, _dirs, files in os.walk(path):
+        for fn in files:
+            if fn.startswith("."):
+                continue
+            try:
+                newest = max(newest, os.path.getmtime(os.path.join(root, fn)))
+            except OSError:
+                continue
+    return bool(newest) and (time.time() - newest) > QUIET_S
 
 
 def _sha256_file(path):
