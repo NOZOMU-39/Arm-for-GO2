@@ -668,6 +668,26 @@ class MultiBusRunner:
                 resp = self.imu.start(str(rec.dir), tag="imu", roles=roles)
                 imu_info = {"enabled": True, "ok": bool(resp.get("ok")),
                             "dir": resp.get("dir"), "error": resp.get("error")}
+                if not bool(resp.get("ok")):
+                    # fail-closed（用户 2026-11-24 定的红线）：清单勾了 IMU 却没起来，
+                    # **宁可这段不录**，也不产出"看起来正常、实际没有 IMU"的数据。
+                    # 理由：每次实验都打实弹、弹是有限的；打完才发现缺 IMU = 整组白打。
+                    # 旧行为只把 ok=False 塞进 imu_info 就继续录，界面照样显示"录制中"，
+                    # 操作者事后看导出才发现只有 4 路电机（2026-11-24T23-01-44 会话实况）。
+                    why = str(resp.get("error") or "IMU 未就绪")
+                    self.imu = None
+                    self.recorder = None
+                    self._recording = False
+                    self._rec_motors = None
+                    self._rec_sel = None
+                    self._rec_channels = None
+                    try:
+                        rec.stop()      # 收尾电机侧，避免半开文件
+                    except Exception:
+                        pass
+                    return {"ok": False,
+                            "error": ("IMU 未就绪（%s）：已拒绝开始录制，先恢复 base/muzzle 两路再录" % why),
+                            "dir": str(rec.dir), "imu": imu_info}
             # 显示口径与语义一致：有清单且没选电机 = none（那一路不写盘），
             # 只有无清单（旧全录路径）才是 all。
             shown = "all" if sel is None else (sorted(motors) if motors else "none")

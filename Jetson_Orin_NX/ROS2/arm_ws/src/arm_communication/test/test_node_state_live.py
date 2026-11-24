@@ -31,7 +31,10 @@ import pytest
 HERE = Path(__file__).resolve().parent
 PKG = HERE.parent
 SRC = PKG.parent
-for _p in (str(HERE), str(PKG), str(SRC), str(SRC / "arm_protocol"),
+# 只插本仓的包目录，**不插整个 src**：src 下还有 arm_interfaces（ROS 生成包），
+# 整目录插入会让源码目录遮蔽 install 里生成好的 arm_interfaces（srv 解析成
+# namespace package → unknown location），测试在 Jetson 上就永远收集失败。
+for _p in (str(HERE), str(PKG), str(SRC / "arm_protocol"),
            str(SRC / "can_bridge"), str(SRC / "arm_controller")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
