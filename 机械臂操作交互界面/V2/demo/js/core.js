@@ -2155,7 +2155,9 @@ window.APP = window.APP || {};
         bus.emit("lock-state", obj);
       } else if (obj.type === "link") {
         REAL.link = !!obj.up;
+        noteNetHint(obj.net);
       } else if (obj.type === "hello") {
+        noteNetHint(obj.net);
         if (obj.jetson) {
           REAL.jetson = String(obj.jetson);
           REAL.jetsonHost = REAL.jetson.split(":")[0];
@@ -2170,6 +2172,21 @@ window.APP = window.APP || {};
 
   /* ---------- 按住点动：真机用相对增量，松开立即 stop-hold ---------- */
   var JOG = { timer: null, id: 0, dir: 0, speedDps: 10, rateHz: 10, stopToken: 0 };
+
+  /* 桥断线时会把本机网况一起带下来（连着哪个 WiFi、候选地址通不通、一句人话提示）。
+     只把提示刷一次，避免重连循环里同一句话刷屏；恢复连接后清掉，下次再断能重新提示。 */
+  function noteNetHint(net) {
+    if (!net) return;
+    REAL.net = net;
+    if (net.hint) {
+      if (REAL.netHintShown !== net.hint) {
+        REAL.netHintShown = net.hint;
+        log.warn("网络：" + net.hint);
+      }
+    } else if (REAL.link) {
+      REAL.netHintShown = "";
+    }
+  }
 
   function jogTick() {
     if (mock.estop) { jogStop(JOG.id); return; }
