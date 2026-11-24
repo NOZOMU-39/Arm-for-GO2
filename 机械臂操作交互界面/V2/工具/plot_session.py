@@ -81,7 +81,7 @@ PARAM_ORDER = {"pos": 0, "vel": 1, "cur": 2, "tmp": 3, "att": 0, "gyr": 1, "acc"
 WIDTH = 1600
 PANEL_H = 240
 MARGIN_L = 100
-MARGIN_R = 72
+MARGIN_R = 40
 MARGIN_T = 46
 MARGIN_B = 40
 
@@ -216,6 +216,22 @@ def device_name(stream):
     return name or ("电机 #%s" % sid)
 
 
+def explode_series(title_base, unit, t, names, values):
+    """一个分量一张图：多分量的项（姿态/角速度/加计的三轴）拆开，标题带轴名。"""
+    n = int(values.shape[0])
+    out = []
+    for i in range(n):
+        nm = names[i] if i < len(names) else ("#%d" % (i + 1))
+        out.append({
+            "title": ("%s_%s" % (title_base, nm)) if n > 1 else title_base,
+            "unit": unit,
+            "t": t,
+            "names": [nm],
+            "values": np.vstack([np.asarray(values[i], dtype=float)]),
+        })
+    return out
+
+
 def available_params(kind, row):
     """该设备在这份 CSV 里真正画得出来的数据项（按界面顺序）。"""
     order = ("pos", "vel", "cur", "tmp") if kind == "motor" else ("att", "gyr", "acc")
@@ -275,8 +291,7 @@ def build_panels(session, channels, exp):
                 continue
             names, values = got
             t = (np.asarray(row["t_ns"], dtype=float) - t0) / 1e9
-            panels.append({"title": title, "unit": spec[1], "t": t,
-                           "names": names, "values": values})
+            panels.extend(explode_series(title, spec[1], t, names, values))
     return panels
 
 
@@ -582,8 +597,8 @@ def build_csv_panels(files):
                     continue
                 names, values = got2
                 spec = PARAM_SPEC[("imu", param)]
-                panels.append({"title": "%s_%s" % (name, spec[0]), "unit": spec[1],
-                               "t": t_all, "names": names, "values": values})
+                panels.extend(explode_series("%s_%s" % (name, spec[0]), spec[1],
+                                             t_all, names, values))
     return panels, channels
 
 
