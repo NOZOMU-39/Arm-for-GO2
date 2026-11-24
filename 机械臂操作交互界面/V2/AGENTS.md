@@ -24,7 +24,7 @@
 | 有效 | 确认/纠圈通过后整臂仍锁定，必须再解锁；核对不通过不解门、解不了锁；门开着时整臂应真锁（fail-closed）。 | 未批 | 代码；ui.js、core.js；01 2026-11-15 | 每次掉电/上电 |
 | 有效 | 标定 `/calib`→0x0B→`/set_calib` 只改 registry 的显示坐标/限位/参考位/默认位置，不写电机零位、不发运动；成功后才落本地。 | 未批 | core.js、ui.js | 改标定链后 |
 | 有效 | `/registry`→0x0C、`/scan`→0x0D；设置页只同步名称/协议/减速比/方向，限位走安全页、坐标走标定页。 | 未批 | real_bridge.py、ui.js | 改 registry 后 |
-| 有效 | 录制与下载：界面开关 → `/record` → 0x09 → node `/record_control` → 电机会话 + imu_daemon 挂 `~/arm_sessions/<时间>_<tag>/`（**设备级真生效**：没勾的电机一路不写；`channels.json` 记设备名/参数）；下载请 Jetson 导出 CSV、逐文件核 sha256 写 `manifest.json`，**目录跟上次走**（`/record/download-dir`，`pick-folder` 只在没设过/主动改时弹）。 | 未批 | record_channels.py、multi.py、real_bridge.py、8899 server.py；11-24 真机 | 改录制/下载链后 |
+| 有效 | 录制与下载：界面开关 → `/record` → 0x09 → node `/record_control` → 电机会话 + imu_daemon 挂 `~/arm_sessions/<时间>_<tag>/`（**设备级真生效**：没勾的电机一路不写；`channels.json` 记设备名/参数）；下载请 Jetson 导出 CSV、逐文件核 sha256 写 `manifest.json`，**每次弹选择框、默认停上次目录**（`/record/download-dir` 只用于显示上次）。 | 未批 | record_channels.py、multi.py、real_bridge.py、8899 server.py；11-24 真机 | 改录制/下载链后 |
 | 有效 | 运动前 UI 先发 kind=3（preArm）；`_armed` 只是软件闩锁，不等于已上力；0x80 后四台仍执行位置帧，失能不能当执行闸。 | 未批 | 实测；core.js、04 | 改控制器/固件后 |
 | 有效 | 驱动器偶发静默忽略位置帧：controller 0.45 s/4 轮补发；界面 900 ms×2；手柄 1.2 s。 | 未批 | 实测；core.js、gamepad | 换驱动/固件后 |
 | 有效 | 反馈速度报警线 `lim+max(10,0.6·lim)`，命令侧仍按 `lim` 拦；core.js 与 controller 同改。 | 未批 | 实测；Jetson AGENTS、core.js | 改限速后 |
@@ -71,7 +71,7 @@ curl http://127.0.0.1:8899/health               # 桥/链路快照
 3. 掉电/换电池：门开时先把臂人工摆到上电参考位；从界面、Jetson 屏幕或手柄确认同一套核对；等 `rest_ok`；通过后仍锁定，再点「复位整臂锁定」解锁；核对失败停止。
 4. 整臂 LOCKED：确认四台在线后点横幅「复位整臂锁定」→ `/reset`；只清软件锁不上力，之后首次运动仍由 preArm 恢复上力。
 5. 标定：先 `UI.confirm`，真机走 `/calib` 等控制器成功；只改显示坐标/限位/参考位/默认位置；标定前备份 registry，不拿物理设零代替。
-6. 录制：勾选设备 → 开始（写 tag）→ 停止；会话在 `~/arm_sessions/`，勾选决定哪一路真写盘；下载落到「保存到」那个目录（默认上次的，可改）、逐文件核 sha256；自查 `工具/check_session.py`（事实）与 `工具/plot_session.py`（按清单出「设备_数据项」子图，导出 CSV 可直接拖 `工具/拖进来出图.bat`）；录制中删除会被拒。
+6. 录制：勾选设备 → 开始（写 tag）→ 停止；会话在 `~/arm_sessions/`，勾选决定哪一路真写盘；下载每次弹框选位置（默认上次那个，直接确定即可）、逐文件核 sha256；自查 `工具/check_session.py`（事实）与 `工具/plot_session.py`（按清单出「设备_数据项」子图，导出 CSV 可直接拖 `工具/拖进来出图.bat`）；录制中删除会被拒。
 7. 停止/失能：顶栏锁定是本地急停锁存，不是硬件急停；失能前先扶住或支撑；等 cmd_result/回显，不把 0x81 主动保持当纯重力。
 8. 改完文档：README 只给人看；过程写 `demo/日志/`；同步本表与 01。
 

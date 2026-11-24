@@ -433,16 +433,13 @@
     };
     var rbr = U.el("div", "btnrow"); rbr.appendChild(rbtn);
 
-    /* 下载保存目录：跟着上一次的走（用户 2026-11-24 要求，像 SW 另存为），
-       只在这里改；第一次下载时若还没设过才弹一次原生选择器。 */
+    /* 下载位置：每次都弹选择框，默认停在上次那个目录（像 SW 另存为）。这里只显示上次用过哪。 */
     var dirText = U.el("span", "meta");
     dirText.id = "rec_download_dir";
-    dirText.textContent = "保存到：" + (APP.real && APP.real.downloadDir ? APP.real.downloadDir : "（还没设置，点「更改目录」）");
-    var dirBtn = U.el("button", "ghost", "更改目录");
-    dirBtn.title = "改以后下载会话的存放位置；已经下载的文件不受影响";
-    dirBtn.onclick = function () { if (APP.real && APP.real.changeDownloadDir) APP.real.changeDownloadDir(); };
+    dirText.textContent = "上次保存到：" + (APP.real && APP.real.downloadDir ? APP.real.downloadDir : "（还没选过）")
+      + " · 每次都弹框，默认停在这里";
     var dirRow = U.el("div", "hint");
-    dirRow.appendChild(dirText); dirRow.appendChild(dirBtn);
+    dirRow.appendChild(dirText);
 
     var rst = U.el("div", "hint"); rst.id = "rec_state";
     rst.textContent = mock.rec.active
