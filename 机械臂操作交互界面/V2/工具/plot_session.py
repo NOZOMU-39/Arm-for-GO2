@@ -139,19 +139,35 @@ def load_export(session):
     out = {"t0_ns": None, "motor": {}, "imu": {}}
     t_mins = []
 
+    # 新格式：一设备一文件 export/motor_<id>.csv
+    for csv_path in sorted(export_dir.glob("motor_*.csv")):
+        stem = csv_path.stem[len("motor_"):]
+        if not stem.isdigit():
+            continue
+        got = read_export_csv(csv_path)
+        if not got:
+            continue
+        header, arr = got
+        col = {name: i for i, name in enumerate(header)}
+        if "t_ns" not in col:
+            continue
+        t_mins.append(float(np.min(arr[:, col["t_ns"]])))
+        out["motor"][int(stem)] = {name: arr[:, i] for name, i in col.items()}
+
+    # 旧格式（2026-11-24 之前导出）：一台长表 motors_states.csv，按 motor_id 拆
     states = read_export_csv(export_dir / "motors_states.csv")
     if states:
         header, arr = states
         col = {name: i for i, name in enumerate(header)}
-        if "t_ns" in col:
+        if "t_ns" in col and int(arr.shape[0]) > 0:
             t_mins.append(float(np.min(arr[:, col["t_ns"]])))
             mid_col = col.get("motor_id")
-            for row_i, mid in enumerate(sorted(set(arr[:, mid_col].astype(int).tolist())) if mid_col is not None else []):
+            for mid in (sorted(set(arr[:, mid_col].astype(int).tolist())) if mid_col is not None else []):
                 sel = arr[arr[:, mid_col] == mid]
-                out["motor"][int(mid)] = {
+                out["motor"].setdefault(int(mid), {
                     name: sel[:, col[name]] for name in col
                     if name not in ("motor_id",) and sel.shape[0]
-                }
+                })
     for csv_path in sorted(export_dir.glob("imu_*.csv")):
         got = read_export_csv(csv_path)
         if not got:
@@ -582,18 +598,22 @@ def build_csv_panels(files):
     panels = []
     for path, col, arr in loaded:
         t_all = (np.asarray(arr[:, col["t_ns"]], dtype=float) - t0) / 1e9
-        if "motor_id" in col:
-            mids = sorted(set(arr[:, col["motor_id"]].astype(int).tolist()))
+        stem_mid = path.stem[len("motor_"):] if path.stem.startswith("motor_") else ""
+        one_motor = stem_mid.isdigit()   # 一设备一文件：这个 CSV 就只装那一台
+        if one_motor or "motor_id" in col:
+            if one_motor:
+                mids = [int(stem_mid)]
+            else:
+                mids = sorted(set(arr[:, col["motor_id"]].astype(int).tolist()))
             for mid in mids:
-                if allow is not None:
-                    params = allow["motor"].get(mid)
-                    if params is None:
-                        continue
-                else:
-                    params = None
-                sel = arr[:, col["motor_id"]].astype(int) == mid
+                params = allow["motor"].get(mid) if allow is not None else None
+                if allow is not None and params is None:
+                    continue      # 清单里没勾这台
+                sel = (np.ones(arr.shape[0], dtype=bool) if one_motor
+                       else arr[:, col["motor_id"]].astype(int) == mid)
                 row = {k: arr[sel, i] for k, i in col.items() if k != "motor_id"}
-                for param in _pick_params(params if params is not None else set(), ("pos", "vel", "cur", "tmp")):
+                for param in _pick_params(params if params is not None else set(),
+                                          ("pos", "vel", "cur", "tmp")):
                     spec = PARAM_SPEC[("motor", param)]
                     if series_for("motor", row, param) is None:
                         continue
@@ -667,11 +687,11 @@ def main(argv=None):
         len(files), "、".join(x.name for x in files[:4]) + ("…" if len(files) > 4 else ""), src)
     if args.out:
         out = Path(args.out).expanduser()
+    elif len(files) == 1:
+        # 拖一个 CSV 就生成同名 PNG（motors_states.csv -> motors_states.png）
+        out = files[0].with_suffix(".png")
     else:
-        tag = str((channels or {}).get("session") or "").strip() or files[0].stem
-        if len(files) > 1:
-            tag = "%s_等%d个" % (tag, len(files))
-        out = files[0].parent / ("采样总览_%s.png" % tag)
+        out = files[0].parent / ("%s_等%d个.png" % (files[0].stem, len(files)))
     n = render(panels, out, head)
     print("已出图：%s（%d 个子图）" % (out, n))
     return 0

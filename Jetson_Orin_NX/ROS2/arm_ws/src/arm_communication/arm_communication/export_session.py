@@ -4,7 +4,7 @@
 输入：一个 session 目录（`motors.bin` + `session.json` + 可选 `imu/`）
 输出：`<session>/export/` 下
 
-    motors_states.csv   逐台状态时间序列（长表）：t_rel_s, motor_id, deg, vel_dps, current_a, angle_src
+    motor_<id>.csv      每台电机一个文件（只给这次录了的台）：t_rel_s, t_ns, motor_id, deg, vel_dps, current_a, angle_src, cmd
     motors_frames.csv   总线原始帧（审计/回放）：t_rel_s, can_id, motor_id, cmd, dir, data_hex
                         **默认不写**（原始帧已在 motors.bin 里，逐条 dump 只对回放/审计有用，
                         需要时加 --frames；2026-11-24 用户反馈它属于多余产物）
@@ -71,10 +71,9 @@ def export_motors(session: Path, registry: list[dict], frames: bool = False) -> 
         t0 = t_ns if t0 is None else min(t0, t_ns)
     t0 = t0 or 0
 
-    states_f = open(session / "export" / "motors_states.csv", "w", encoding="utf-8", newline="")
     frames_f = (open(session / "export" / "motors_frames.csv", "w", encoding="utf-8", newline="")
                 if frames else None)
-    states_f.write("t_rel_s,t_ns,motor_id,deg,vel_dps,current_a,angle_src,cmd\n")
+    rows_by_mid: dict[int, list[tuple]] = {}
     if frames_f:
         frames_f.write("t_rel_s,t_ns,can_id,motor_id,cmd,dir,data_hex\n")
 
@@ -116,13 +115,28 @@ def export_motors(session: Path, registry: list[dict], frames: bool = False) -> 
             continue
         vel = v.last_spd if v.last_spd is not None else 0.0
         cur = v.last_iq if v.last_iq is not None else 0.0
-        states_f.write(f"{(t_ns - t0) / 1e9:.6f},{t_ns},{mid},{v.last_angle:.4f},"
-                       f"{vel:.4f},{cur:.4f},{v.angle_src},{cmd}\n")
+        rows_by_mid.setdefault(mid, []).append(
+            (t_ns, mid, v.last_angle, vel, cur, v.angle_src, cmd))
         state_rows += 1
 
-    states_f.close()
     if frames_f:
         frames_f.close()
+
+    # 一设备一文件：只有这次真的解出状态的台才有 CSV（没录/没数据的台不产生空文件）
+    # 旧长表（motors_states.csv/.npz）在这里清掉，免得新旧两种产物同时躺在 export/ 里
+    for stale in ("motors_states.csv", "motors_states.npz"):
+        p = session / "export" / stale
+        if p.is_file():
+            p.unlink()
+    motor_files = []
+    for mid in sorted(rows_by_mid):
+        path = session / "export" / f"motor_{mid}.csv"
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write("t_rel_s,t_ns,motor_id,deg,vel_dps,current_a,angle_src,cmd\n")
+            for t_ns, m_id, deg, vel, cur, src, cmd in rows_by_mid[mid]:
+                fh.write(f"{(t_ns - t0) / 1e9:.6f},{t_ns},{m_id},{deg:.4f},"
+                         f"{vel:.4f},{cur:.4f},{src},{cmd}\n")
+        motor_files.append(path.name)
 
     def _p95(xs: list[float]) -> float:
         if not xs:
@@ -140,7 +154,8 @@ def export_motors(session: Path, registry: list[dict], frames: bool = False) -> 
         for (mid, cmd), xs in sorted(gaps.items())
     }
     return {"records": n, "tx": counts["tx"], "rx": counts["rx"],
-            "state_rows": state_rows, "duration_s": round((max(last_t.values()) - t0) / 1e9, 3)
+            "state_rows": state_rows, "files": motor_files,
+            "duration_s": round((max(last_t.values()) - t0) / 1e9, 3)
             if last_t else 0.0, "gaps": gap_stats}
 
 
@@ -174,34 +189,37 @@ def export_imu(session: Path) -> dict:
     return out
 
 
-def export_npz(session: Path) -> str | None:
-    """把状态长表打成 npz，画图时一行 np.load 就能用。"""
+def export_npz(session: Path) -> list[str]:
+    """每台电机一个 npz（与 motor_<id>.csv 一一对应），画图时一行 np.load 就能用。"""
     try:
         import numpy as np
     except Exception:
-        return None
-    csv = session / "export" / "motors_states.csv"
-    if not csv.is_file():
-        return None
-    t, mid, deg, vel, cur = [], [], [], [], []
-    with open(csv, encoding="utf-8") as f:
-        next(f)
-        for line in f:
-            a = line.rstrip("\n").split(",")
-            if len(a) < 8:
-                continue
-            t.append(float(a[0]))
-            mid.append(int(a[2]))
-            deg.append(float(a[3]))
-            vel.append(float(a[4]))
-            cur.append(float(a[5]))
-    out = session / "export" / "motors_states.npz"
-    np.savez_compressed(out, t_s=np.asarray(t, dtype=np.float64),
-                        motor_id=np.asarray(mid, dtype=np.int16),
-                        deg=np.asarray(deg, dtype=np.float32),
-                        vel_dps=np.asarray(vel, dtype=np.float32),
-                        current_a=np.asarray(cur, dtype=np.float32))
-    return str(out)
+        return []
+    made = []
+    for csv_path in sorted((session / "export").glob("motor_*.csv")):
+        t, deg, vel, cur = [], [], [], []
+        try:
+            with open(csv_path, encoding="utf-8") as f:
+                next(f)
+                for line in f:
+                    a = line.rstrip("\n").split(",")
+                    if len(a) < 8:
+                        continue
+                    t.append(float(a[0]))
+                    deg.append(float(a[3]))
+                    vel.append(float(a[4]))
+                    cur.append(float(a[5]))
+        except OSError:
+            continue
+        if not t:
+            continue
+        out = csv_path.with_suffix(".npz")
+        np.savez_compressed(out, t_s=np.asarray(t, dtype=np.float64),
+                            deg=np.asarray(deg, dtype=np.float32),
+                            vel_dps=np.asarray(vel, dtype=np.float32),
+                            current_a=np.asarray(cur, dtype=np.float32))
+        made.append(out.name)
+    return made
 
 
 def export_session(session: str | Path, registry_path: str, npz: bool = True,
@@ -216,9 +234,9 @@ def export_session(session: str | Path, registry_path: str, npz: bool = True,
     if imu:
         summary["imu"] = imu
     if npz:
-        p = export_npz(session)
-        if p:
-            summary["npz"] = p
+        made = export_npz(session)
+        if made:
+            summary["npz"] = made
     (session / "export" / "manifest.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return summary
