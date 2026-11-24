@@ -683,8 +683,12 @@ def main(argv=None):
                   file=sys.stderr)
         return 2
     src = "按清单只画勾选的通道" if channels else "未找到清单：按 CSV 里全部可画项出图"
-    head = "采样总览 ｜ %d 个 CSV ｜ %s ｜ %s" % (
-        len(files), "、".join(x.name for x in files[:4]) + ("…" if len(files) > 4 else ""), src)
+    if len(files) == 1:
+        head = "%s ｜ %d 个子图 ｜ %s" % (files[0].name, len(panels), src)
+    else:
+        head = "%d 个 CSV（%s）｜ %d 个子图 ｜ %s" % (
+            len(files), "、".join(x.name for x in files[:4]) + ("…" if len(files) > 4 else ""),
+            len(panels), src)
     if args.out:
         out = Path(args.out).expanduser()
     elif len(files) == 1:
