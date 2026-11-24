@@ -280,7 +280,7 @@ class Hub:
                 # 这里一律吞掉并回到重连循环，宁可重连一次也不能让整个桥失能。
                 _log(f"[bridge] 上游异常（已忽略并重连）: {type(exc).__name__}: {exc}", flush=True)
             self.link_up = False
-            self._broadcast({"type": "link", "up": False, "net": self.net_diag()})
+            self._broadcast({"type": "link", "up": False})   # net 由前端断线时自己 /health 取，别在上游线程里跑 netsh
             # 2026-11-23 深夜实测：只重连同**一个**地址，换网/切 Jetson AP 之后
             # 旧地址永远连不上，界面就一直"未接通"（F5 只重连 SSE，不起作用）。
             # 连续 3 次**连接失败**就重读配置；配置地址也不通就扫本机网段，找到写回配置。

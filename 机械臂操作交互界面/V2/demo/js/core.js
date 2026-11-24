@@ -2156,6 +2156,7 @@ window.APP = window.APP || {};
       } else if (obj.type === "link") {
         REAL.link = !!obj.up;
         noteNetHint(obj.net);
+        if (!obj.up) refreshNetHint();
       } else if (obj.type === "hello") {
         noteNetHint(obj.net);
         if (obj.jetson) {
@@ -2186,6 +2187,18 @@ window.APP = window.APP || {};
     } else if (REAL.link) {
       REAL.netHintShown = "";
     }
+  }
+
+  /* 断线后自己去桥的 /health 取一次网络诊断：桥不在上游线程里跑 netsh，免得拖慢重连。 */
+  function refreshNetHint() {
+    if (typeof fetch !== "function") return;
+    clearTimeout(REAL.netTimer);
+    REAL.netTimer = setTimeout(function () {
+      fetch(realUrl() + "/health", { cache: "no-store" })
+        .then(function (r) { return r.json(); })
+        .then(function (j) { if (j && j.net) noteNetHint(j.net); })
+        .catch(function () {});
+    }, 900);
   }
 
   function jogTick() {
