@@ -2267,6 +2267,12 @@ window.APP = window.APP || {};
       } else if (obj.type === "link") {
         REAL.link = !!obj.up;
         noteNetHint(obj.net);
+        /* 2026-11-26 断网演练实测：桥在断开瞬间推 type=link/up=false，这里已把 REAL.link 置 false，
+           但没有转发事件；而顶部徽标只挂在 SSE 自己的 onopen/onerror 上。
+           浏览器↔桥（127.0.0.1:8899）不受断网影响，SSE 不会断开，
+           于是桥↔Jetson 已经断了、徽标却一直显示「真机已连接」（靶场困惑的直接来源）。
+           这里补一行转发，让链路状态变化立刻反映到界面。 */
+        bus.emit("real-link", REAL.link);
       } else if (obj.type === "hello") {
         noteNetHint(obj.net);
         if (obj.jetson) {
