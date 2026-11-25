@@ -23,6 +23,8 @@
     setInterval(function () {
       var m = APP.mock;
       if (m && typeof m.refreshSessions === "function") m.refreshSessions();
+      /* 回收站也顺带刷新：删除/恢复后在别的窗口或另一处动过时能自愈 */
+      if (m && typeof m.listTrash === "function") m.listTrash();
     }, 5000);
 
     /* 低频心跳，证明总线在跑（不刷屏） */

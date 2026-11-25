@@ -3,9 +3,48 @@
   "use strict";
   var U = APP.util, bus = APP.bus, log = APP.log, mock = APP.mock, store = APP.store;
   var UI = APP.ui = { sel: null, tab: "状态", chart: null };
-  /* 2026-11-25：会话列表每删一个都会整表重建，滚动条跳回顶部——用户因此在删最下面那个时
-     被跳顶坑到，手一抖误删了中间一个会话。这里记住滚动位置，重建后恢复。 */
-  var REC_LIST_SCROLL = { top: 0 };
+  /* 2026-11-25：会话列表原来每 5 秒无条件整栏重建，滚动条被弹回顶部；用户因此在读最下面
+     那几行时手一抖误删了中间一个会话。修法两层：
+     ① core.js 的 refreshSessions：内容签名不变就不 emit，不再无条件重画；
+     ② 这里不再只记“像素位置”，而是记「顶部可见的那条会话名 + 它相对容器顶的偏移」，
+        重建后按名字找回来——列表变长变短、行高变化都不会把位置弄丢。 */
+  var REC_LIST_SCROLL = { top: 0, name: "", delta: 0 };
+  var REC_TRASH_OPEN = false;
+
+  /* 记录会话列表的滚动锚点：取第一条“底边还在容器可视区里”的会话行。 */
+  function captureRecAnchor(wrap) {
+    if (!wrap) return;
+    REC_LIST_SCROLL.top = wrap.scrollTop;
+    var cr = wrap.getBoundingClientRect();
+    var rows = wrap.querySelectorAll(".rec-session[data-name]");
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i].getBoundingClientRect();
+      if (r.bottom > cr.top + 1) {
+        REC_LIST_SCROLL.name = rows[i].getAttribute("data-name") || "";
+        REC_LIST_SCROLL.delta = r.top - cr.top;
+        return;
+      }
+    }
+  }
+
+  /* 重建后按锚点会话名恢复；锚点行被删了就退回到原像素值（宁可小幅偏移也不跳顶）。 */
+  function restoreRecAnchor(wrap) {
+    if (!wrap) return;
+    if (REC_LIST_SCROLL.name) {
+      var rows = wrap.querySelectorAll(".rec-session[data-name]");
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].getAttribute("data-name") !== REC_LIST_SCROLL.name) continue;
+        var cr = wrap.getBoundingClientRect(), r = rows[i].getBoundingClientRect();
+        wrap.scrollTop += (r.top - cr.top) - REC_LIST_SCROLL.delta;
+        REC_LIST_SCROLL.top = wrap.scrollTop;
+        return;
+      }
+    }
+    if (REC_LIST_SCROLL.top > 0) {
+      wrap.scrollTop = Math.min(REC_LIST_SCROLL.top, wrap.scrollHeight - wrap.clientHeight);
+      REC_LIST_SCROLL.top = wrap.scrollTop;
+    }
+  }
 
   /* 只读栈判据走 core.js 的同一口径（mode=6 + lock_reason=3）：写路径未开启是当前配置，
      不是故障。顶栏这类“整组动作”在入口先拦，不留给 core 逐台重复拦。 */
@@ -453,10 +492,11 @@
       : ("未录制 · " + (isRealRec ? "真机" : "") + "会话 " + mock.rec.sessions.length + " 个");
 
     var sesWrap = U.el("div", "mlist");
-    sesWrap.onscroll = function () { REC_LIST_SCROLL.top = sesWrap.scrollTop; };
+    sesWrap.onscroll = function () { captureRecAnchor(sesWrap); };
     /* 2026-11-25 用户定：显示全部会话（容器本身可滚动），不再只显示最近 8 个。 */
     (mock.rec.sessions || []).forEach(function (x) {
       var row = U.el("div", isRealRec ? "rec-session" : "mitem online");
+      row.setAttribute("data-name", x.name || "");
       if (isRealRec) {
         var line1 = U.el("div", "rec-session-line");
         var nameEl = U.el("span", "nm", x.name);
@@ -471,7 +511,7 @@
         dl.onclick = function (ev) { ev.stopPropagation(); mock.downloadSession(x.name); };
         line1.appendChild(dl);
         var db = U.el("button", "ghost", "删除");
-        db.title = "从 Jetson ~/arm_sessions 删除这个会话（还没收尾的会被拒绝）";
+        db.title = "移入回收站：从 ~/arm_sessions 移到 _trash，保留 7 天可恢复（还没收尾的会被拒绝）";
         db.onclick = function (ev) { ev.stopPropagation(); mock.removeSession(x.name); };
         line1.appendChild(db);
         var metaEl = U.el("div", "rec-session-meta", U.fmt(x.sizeMB, 1) + " MB · " + (x.state === "recording" ? "录制中" : (x.state || "已关闭")) + (x.keep ? " · 锁定" : "") + (x.channels && x.channels.length ? " · " + x.channels.slice(0, 3).join(" / ") : ""));
@@ -493,18 +533,56 @@
       sesWrap.appendChild(row);
     });
 
+    /* 回收站（2026-11-25）：删除 = 移入 _trash，保留 7 天；这里给出可恢复入口。
+       默认收起，避免把正常列表挤没；条数一直显示，避免"删了却不知道去哪了"。 */
+    var trashBox = null;
+    if (isRealRec) {
+      var tr = (mock.rec.trash || []);
+      trashBox = U.el("div", "hint");
+      trashBox.style.marginTop = "2px";
+      var trBtn = U.el("button", "ghost",
+        "回收站 " + tr.length + " 条" + (tr.length ? (" · 保留 " + (mock.rec.trashKeepDays || 7) + " 天，可恢复") : "（空）"));
+      trBtn.style.fontSize = "11px";
+      trBtn.onclick = function (ev) { ev.stopPropagation(); REC_TRASH_OPEN = !REC_TRASH_OPEN; UI.renderSidebar(); };
+      trashBox.appendChild(trBtn);
+      if (REC_TRASH_OPEN && tr.length) {
+        var trList = U.el("div", "mlist");
+        trList.style.maxHeight = "180px";
+        tr.forEach(function (x) {
+          var trow = U.el("div", "rec-session");
+          trow.setAttribute("data-trash", x.trash || "");
+          var tline = U.el("div", "rec-session-line");
+          var tnm = U.el("span", "nm", x.session || x.trash);
+          tnm.title = x.trash || "";
+          tline.appendChild(tnm);
+          var rb = U.el("button", "primary", "恢复");
+          rb.title = "原样恢复到 ~/arm_sessions（重名时会拒绝，可先彻底删掉同名的另一条）";
+          rb.onclick = function (ev) { ev.stopPropagation(); mock.restoreSession(x.trash); };
+          tline.appendChild(rb);
+          var pb = U.el("button", "ghost", "彻底删除");
+          pb.title = "真正从磁盘删除，不可恢复；确认框会再问一次";
+          pb.onclick = function (ev) { ev.stopPropagation(); mock.purgeTrash(x.trash); };
+          tline.appendChild(pb);
+          var tmeta = U.el("div", "rec-session-meta",
+            "删除于 " + (x.deleted_utc || "—") + " · " + U.fmt((x.size || 0) / 1048576, 1) + " MB · " +
+            (x.expired ? "已超过保留期（仍未被自动删除）" : ("剩 " + U.fmt((x.expires_in_s || 0) / 86400, 1) + " 天")));
+          trow.appendChild(tline);
+          trow.appendChild(tmeta);
+          trList.appendChild(trow);
+        });
+        trashBox.appendChild(trList);
+      }
+    }
+
     host.appendChild(section("录制", isRealRec ? "真机" : (chans.length + " 通道"), [
       hint("一行 = 一台设备的一个参数。要同一台设备录位置和电流，就加两行。"),
       hint(isRealRec
         ? "真机录制写 Jetson ~/arm_sessions/<时间>_<tag>/（电机帧 + IMU 帧 + channels.json 通道清单）；勾选的设备才写盘。点会话行『下载』整段拉到本机并逐文件核对 sha256。"
         : "停止后这一行出现『导出』：点它把这段录制写成文件（演示环境直接下载 JSON）。"),
       rowsWrap, addRow, sumBox, rbr, dirRow, rst, sesWrap
-    ], true));
-    /* 恢复滚动位置：删除/刷新后不要跳回顶部（列表变短时浏览器会钳制，回写实际值） */
-    if (REC_LIST_SCROLL.top > 0) {
-      sesWrap.scrollTop = REC_LIST_SCROLL.top;
-      REC_LIST_SCROLL.top = sesWrap.scrollTop;
-    }
+    ].concat(trashBox ? [trashBox] : []), true));
+    /* 恢复滚动位置：按「顶部可见会话名」找回来，删除/刷新后都不跳回顶部 */
+    restoreRecAnchor(sesWrap);
 
     var baseSel = U.el("select");
     [["fixed", "固定（世界水平）"], ["input", "IMU 输入"], ["manual", "手动欧拉角"]].forEach(function (o) {

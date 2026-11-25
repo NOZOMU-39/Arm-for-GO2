@@ -39,6 +39,13 @@ IMU_ROOT = os.environ.get("ARMG02_IMU_DATA") or os.path.expanduser("~/imu_data")
 ARM_ROOT = os.environ.get("ARMG02_ARM_SESSIONS") or os.path.expanduser("~/arm_sessions")
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 
+# 会话回收站（2026-11-25 用户定：删除不再硬删，必须留可还原的时限）。
+# 删除 = 同一文件系统内 rename 到 ~/arm_sessions/_trash/<会话名>__<epoch>/，秒级、无覆盖风险；
+# 保留 TRASH_DAYS 天，期间可原样恢复。只有用户显式「彻底删除」才真删。
+ARM_TRASH = os.path.join(ARM_ROOT, "_trash")
+TRASH_DAYS = float(os.environ.get("ARMG02_TRASH_DAYS", "7"))
+TRASH_SCHEMA = "armgo2.trash.v1"
+
 # 导出器（唯一协议解析源在 arm_communication/export_session.py）：下载时先让 Jetson 把
 # 原始帧解成 CSV，电脑侧只读 CSV 出图，不另写一套解析。
 EXPORT_SCRIPT = os.environ.get("ARMG02_EXPORT_SCRIPT") or os.path.expanduser(
@@ -142,6 +149,80 @@ def arm_session_dir(name):
     if not path.startswith(root + os.sep):
         return None
     return path if os.path.isdir(path) else None
+
+
+def arm_trash_root():
+    return os.path.realpath(ARM_TRASH)
+
+
+def arm_trash_dir(name):
+    """~/arm_sessions/_trash 下的单层条目；拒绝路径穿越，只返回目录。"""
+    if not name or not SAFE_NAME.match(name) or name in (".", ".."):
+        return None
+    root = arm_trash_root()
+    path = os.path.realpath(os.path.join(root, name))
+    if not path.startswith(root + os.sep):
+        return None
+    return path if os.path.isdir(path) else None
+
+
+def _trash_meta(path):
+    try:
+        with open(os.path.join(path, "TRASH.json"), "r", encoding="utf-8") as fh:
+            return json.load(fh) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _dir_usage(path):
+    """(总字节数, 文件数)。"""
+    total = 0
+    files = 0
+    for dp, _dn, fns in os.walk(path):
+        for fn in fns:
+            try:
+                total += os.path.getsize(os.path.join(dp, fn))
+                files += 1
+            except OSError:
+                pass
+    return total, files
+
+
+def arm_trash_list():
+    """回收站清单（按删除时刻倒序）。expired=True 表示已超过保留期，但仍不自动删。"""
+    root = arm_trash_root()
+    out = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return out
+    now = time.time()
+    for name in names:
+        path = arm_trash_dir(name)
+        if not path:
+            continue
+        meta = _trash_meta(path)
+        size, files = _dir_usage(path)
+        deleted = float(meta.get("deleted_epoch") or 0.0)
+        if not deleted:
+            try:
+                deleted = os.path.getmtime(path)
+            except OSError:
+                deleted = now
+        left = deleted + TRASH_DAYS * 86400.0 - now
+        out.append({
+            "trash": name,
+            "session": meta.get("name") or "",
+            "deleted_epoch": round(deleted, 3),
+            "deleted_utc": meta.get("deleted_utc") or "",
+            "size": size,
+            "files": files,
+            "keep_days": TRASH_DAYS,
+            "expires_in_s": round(left, 1),
+            "expired": left <= 0,
+        })
+    out.sort(key=lambda x: x.get("deleted_epoch") or 0.0, reverse=True)
+    return out
 
 
 def safe_rel(rel):
@@ -415,6 +496,10 @@ class Handler(BaseHTTPRequestHandler):
                 print("[imu] 读取失败 %s: %s" % (fp, e), flush=True)
             return
         path_only = urllib.parse.urlsplit(self.path).path
+        if path_only == "/api/session-trash":
+            self._json(200, {"ok": True, "root": arm_trash_root(),
+                             "keep_days": TRASH_DAYS, "items": arm_trash_list()})
+            return
         if path_only == "/api/session-list":
             # 2026-11-25：完整会话列表（不限条数），界面列表走这里而不是遥测帧。
             try:
@@ -512,13 +597,97 @@ class Handler(BaseHTTPRequestHandler):
             if not session_closed(path):
                 self._json(409, {"ok": False, "error": "会话还没收尾（缺 channels.json 且 session.json 无 ended_ns），先停止录制"})
                 return
+            # 2026-11-25 用户定：删除 = 移入回收站，不再是 shutil.rmtree 硬删。
+            # 误删一条实验数据的代价远高于多占几天盘；真删要显式走 /api/session-purge。
+            root = arm_trash_root()
+            try:
+                os.makedirs(root, exist_ok=True)
+                stamp = int(time.time())
+                trash_name = "%s__%d" % (name, stamp)
+                dest = os.path.join(root, trash_name)
+                seq = 1
+                while os.path.exists(dest):
+                    seq += 1
+                    trash_name = "%s__%d_%d" % (name, stamp, seq)
+                    dest = os.path.join(root, trash_name)
+                size, files = _dir_usage(path)
+                os.rename(path, dest)
+                with open(os.path.join(dest, "TRASH.json"), "w", encoding="utf-8") as fh:
+                    json.dump({
+                        "schema": TRASH_SCHEMA,
+                        "name": name,
+                        "deleted_epoch": round(time.time(), 3),
+                        "deleted_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "size": size,
+                        "files": files,
+                        "keep_days": TRASH_DAYS,
+                        "source": "ui",
+                    }, fh, ensure_ascii=False, indent=2)
+            except OSError as e:
+                self._json(500, {"ok": False, "error": "移入回收站失败：%s" % e})
+                return
+            print("[arm] 已移入回收站 %s -> %s（保留 %.0f 天）" % (path, dest, TRASH_DAYS), flush=True)
+            self._json(200, {"ok": True, "session": name, "trashed": True, "trash": trash_name,
+                             "keep_days": TRASH_DAYS, "size": size, "files": files,
+                             "restore_before_epoch": round(time.time() + TRASH_DAYS * 86400.0, 3)})
+            return
+        if self.path == "/api/session-restore":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(n).decode("utf-8"))
+                trash_name = str((data or {}).get("trash") or "")
+                alt = str((data or {}).get("as") or "").strip()
+            except Exception as e:
+                self._json(400, {"ok": False, "error": "读不到合法 JSON：%s" % e})
+                return
+            path = arm_trash_dir(trash_name)
+            if not path:
+                self._json(404, {"ok": False, "error": "回收站里没有这一条（名字非法或已被彻底删除）"})
+                return
+            meta = _trash_meta(path)
+            name = alt or meta.get("name") or trash_name.split("__")[0]
+            if not SAFE_NAME.match(name or "") or name in (".", ".."):
+                self._json(400, {"ok": False, "error": "恢复后的目录名非法"})
+                return
+            root = os.path.realpath(ARM_ROOT)
+            dest = os.path.join(root, name)
+            if os.path.exists(dest):
+                self._json(409, {"ok": False, "error": "同名会话已存在：%s（可换个名字恢复）" % name})
+                return
+            try:
+                meta_path = os.path.join(path, "TRASH.json")
+                if os.path.isfile(meta_path):
+                    os.remove(meta_path)   # 回收站元数据不带回正式目录
+                os.rename(path, dest)
+            except OSError as e:
+                self._json(500, {"ok": False, "error": "恢复失败：%s" % e})
+                return
+            print("[arm] 已从回收站恢复 %s -> %s" % (path, dest), flush=True)
+            self._json(200, {"ok": True, "session": name, "restored": True, "path": dest})
+            return
+        if self.path == "/api/session-purge":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(n).decode("utf-8"))
+                trash_name = str((data or {}).get("trash") or "")
+                confirm = str((data or {}).get("confirm") or "")
+            except Exception as e:
+                self._json(400, {"ok": False, "error": "读不到合法 JSON：%s" % e})
+                return
+            path = arm_trash_dir(trash_name)
+            if not path:
+                self._json(404, {"ok": False, "error": "回收站里没有这一条"})
+                return
+            if confirm != trash_name:
+                self._json(400, {"ok": False, "error": "彻底删除需要 confirm 与回收站目录名完全一致"})
+                return
             try:
                 shutil.rmtree(path)
-            except Exception as e:
-                self._json(500, {"ok": False, "error": "删除失败：%s" % e})
+            except OSError as e:
+                self._json(500, {"ok": False, "error": "彻底删除失败：%s" % e})
                 return
-            print("[arm] 已删除会话 %s" % path, flush=True)
-            self._json(200, {"ok": True, "session": name, "deleted": path})
+            print("[arm] 已彻底删除回收站条目 %s" % path, flush=True)
+            self._json(200, {"ok": True, "trash": trash_name, "purged": True})
             return
         if self.path == "/api/session-export":
             try:

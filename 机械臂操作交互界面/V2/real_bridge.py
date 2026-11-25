@@ -961,10 +961,47 @@ class Hub:
                 self.exports[job].update(state="error", error=str(exc), finished=time.time())
             _log(f"[bridge] IMU 导出失败 {name}: {exc}", flush=True)
 
-    def delete_remote_session(self, name: str) -> dict:
-        """删除 Jetson ~/arm_sessions/<name>（电机帧+IMU 帧整段）。
+    def jetson_api(self, path: str, payload=None, timeout: float = 15) -> dict:
+        """直接打 Jetson 8899 的 JSON 小接口（会话回收站/恢复这类不经过 ROS 的操作）。"""
+        if not self.link_up:
+            return {"ok": False, "error": "遥测链路未连接"}
+        url = f"http://{self.jetson}:8899{path}"
+        try:
+            if payload is None:
+                req = urllib.request.Request(url, method="GET")
+            else:
+                req = urllib.request.Request(
+                    url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                return json.loads(exc.read().decode("utf-8"))
+            except Exception:
+                return {"ok": False, "error": f"Jetson 请求失败: HTTP {exc.code}"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"Jetson 请求失败: {exc}"}
 
-        真正的路径校验和「没收尾的会话拒绝删除」在 Jetson 端（缺 channels.json 即视为未完）。
+    def list_trash(self) -> dict:
+        """Jetson 会话回收站（~/arm_sessions/_trash）。"""
+        return self.jetson_api("/api/session-trash")
+
+    def restore_session(self, trash: str, as_name: str = "") -> dict:
+        """把回收站条目恢复回 ~/arm_sessions/<原名>（重名时可用 as 换名）。"""
+        return self.jetson_api("/api/session-restore",
+                               {"trash": str(trash or ""), "as": str(as_name or "")})
+
+    def purge_session(self, trash: str, confirm: str) -> dict:
+        """彻底删除回收站条目（confirm 必须与回收站目录名完全一致）。"""
+        return self.jetson_api("/api/session-purge",
+                               {"trash": str(trash or ""), "confirm": str(confirm or "")})
+
+    def delete_remote_session(self, name: str) -> dict:
+        """把 Jetson ~/arm_sessions/<name> 移入回收站（电机帧+IMU 帧整段）。
+
+        2026-11-25 用户定：这里是「可恢复的删除」，Jetson 侧做 rename 到 _trash/，保留 7 天；
+        真正的硬删只能走 /api/session-purge。路径校验与「没收尾的会话拒绝删除」仍在 Jetson 端。
         """
         if not self.link_up:
             return {"ok": False, "error": "遥测链路未连接"}
@@ -1132,6 +1169,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.split("?")[0] == "/record/trash":
+            res = self.hub.list_trash()
+            body = json.dumps(res, ensure_ascii=False).encode()
+            self.send_response(200 if res.get("ok") else 502)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.split("?")[0] == "/record/sessions":
             res = self.hub.list_sessions()
             _log("[bridge] 会话列表请求 -> ok=%s 条数=%d err=%s"
@@ -1275,6 +1322,44 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("body must be object")
                 res = self.hub.start_export(str(obj.get("name") or ""), str(obj.get("format") or "csv"),
                                             str(obj.get("dest") or ""))
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200 if res.get("ok") else 409
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/record/restore":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                res = self.hub.restore_session(str(obj.get("trash") or ""), str(obj.get("as") or ""))
+                body = json.dumps(res, ensure_ascii=False).encode()
+                code = 200 if res.get("ok") else 409
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode()
+                code = 400
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/record/purge":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                obj = json.loads(self.rfile.read(n).decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("body must be object")
+                res = self.hub.purge_session(str(obj.get("trash") or ""), str(obj.get("confirm") or ""))
                 body = json.dumps(res, ensure_ascii=False).encode()
                 code = 200 if res.get("ok") else 409
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
