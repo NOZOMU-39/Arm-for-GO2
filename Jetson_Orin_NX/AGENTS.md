@@ -32,8 +32,8 @@
 | 有效 | 开机由 root oneshot `imu-hub-reset.service`（Before=imu-daemon）先复位父 HUB 1-3.2；daemon(nvidia) 无权 ioctl reset，只 log WARN。开机实测 OK、ttyUSB0/1 自动打开、1000 Hz。 | 未批 | 2026-11-17 EIO/开机；imu-hub-reset.service | 每次开机 |
 | 有效 | 服务 active ≠ IMU 有数；判死活只看 `imu_ctl status` 的 frames 是否增长/两路 1000 Hz/crc=0。 | 未批 | 旧 AGENTS 2026-11-14 | 每次查 IMU |
 | 有效 | CH340 自愈判据（2026-11-23）：**60 s 内重连 ≥5 次**即退出→systemd→root 复位 HUB→重启，实测 12 s 恢复；**「连续 N 次空帧」判据对半死状态无效**（出帧即清零）。详见 [日志](日志/2026-11-23_自愈与断电失能.md#一ch340-自愈为什么连续空帧失效)。 | 未批 | daemon.py；2026-11-23 21:30:51 真机 | 改判据后重测 |
-| 有效 | **IMU 937.5 Hz（11-25）**：运行中突掉到 937 并保持，**非重启触发、非 daemon**；换口/重启不根治。 | 未批 | 实测 | 后查 |
-| 有效 | **#3 断电失能（已知现象，非故障）**：动力不停、Jetson 断电瞬间只有 #3 失能，#1/#2/#4 保持；旧栈同总线时不复现。唯一结构差异是 33 只挂 #3 一台（节点少→断电瞬变陡→Bus-Off，推断）。不影响使用。详见 [日志](日志/2026-11-23_自愈与断电失能.md#二3-断电失能已知现象非故障)。 | 未批 | 2026-11-23 用户现场；USB 1-3.1/1-3.4 | 接回 32 或加终端电阻后重测 |
+| 有效 | **IMU 937.5 Hz**：运行中突掉到 937 并保持，**非重启触发、非 daemon**；换口/重启不根治。 | 未批 | 实测 | 后查 |
+| 有效 | **#3 断电失能（已知现象，非故障）**：断电瞬间只有 #3 失能、1/2/4 保持；旧栈同总线不复现，推断 33 只挂一台致瞬变陡。不影响使用。详见 [日志](日志/2026-11-23_自愈与断电失能.md#二3-断电失能已知现象非故障)。 | 未批 | 2026-11-23 用户现场；USB 1-3.1/1-3.4 | 接回 32 或加终端电阻后重测 |
 | 有效 | 手柄接收器在 Jetson，gamepad/input-map-sync active；连上即锁定，Start 双击解锁。 | 未批 | 01 2026-11-15；systemctl | 拔插/重启后重查 |
 | 有效 | 起栈前清 tmux ops 残留脚本；停栈前确认高势能轴有人扶；旧 `arm-motion` 被 kill 后 5 s 自起，须 systemctl stop。 | 未批 | 旧 AGENTS 2026-11-14 | 每次起停 |
 | 有效 | ROS 包保留 docstring、单位/来源、移植注释；每包 README 同步。 | 未批 | 旧 AGENTS 2026-09-05 | 代码评审前 |
@@ -61,7 +61,7 @@ imu_ctl status
 | 生产参数 | 旧栈 `poll_ms=20 gap_ms=1.5`；新栈 ~145 Hz | 以 service 为准 |
 | 端口 | 8888 gateway；8899 input-map-sync | 界面/映射 |
 | ROS | /arm/status、/arm/motor_states、/arm/remote_cmd、/arm/cmd_result、/imu/{base,muzzle}/... | 代码为准 |
-| registry | `~/ROS2/arm_ws/config/registry.json`（部署副本为唯一真源）；界面 json 另核 | 重装前 diff |
+| registry | `~/ROS2/arm_ws/config/registry.json`（唯一真源）；界面 json 另核 | 重装前 diff；**源码种子落后**（11-25 实测 E4：#2 310.28→349.69、#3 -169.93→-250.01），换算用部署副本 |
 | 部署 | deploy/README.md + install.sh | 换机/重刷 |
 | 包地图 | arm_* 六包 + imu_* 三包 + arm_communication | 各包 AGENTS |
 
