@@ -88,7 +88,8 @@ def local_subnets() -> list[str]:
     """本机 IPv4 网卡所在的 /24 前缀（排除回环与 169.254 链路本地）。"""
     out: list[str] = []
     try:
-        txt = subprocess.run(["ipconfig"], capture_output=True, text=True, timeout=8).stdout
+        txt = subprocess.run(["ipconfig"], capture_output=True, text=True, timeout=8,
+                             creationflags=CREATE_NO_WINDOW).stdout
     except Exception:
         return out
     for m in re.finditer(r"IPv4[^\d]*?(\d+\.\d+\.\d+\.\d+)", txt):
@@ -155,7 +156,8 @@ def kill_bridge_on_port(port: int = 8899) -> bool:
     """杀掉占用 port 的进程（Windows netstat+taskkill）。换网后旧 bridge 会一直连旧 IP，必须换掉。"""
     try:
         out = subprocess.run(["netstat", "-ano", "-p", "TCP"],
-                             capture_output=True, text=True, timeout=8).stdout
+                             capture_output=True, text=True, timeout=8,
+                             creationflags=CREATE_NO_WINDOW).stdout
     except Exception:
         return False
     killed = False
@@ -168,7 +170,8 @@ def kill_bridge_on_port(port: int = 8899) -> bool:
             continue
         try:
             subprocess.run(["taskkill", "/PID", pid, "/F"],
-                           capture_output=True, text=True, timeout=8)
+                           capture_output=True, text=True, timeout=8,
+                           creationflags=CREATE_NO_WINDOW)
             killed = True
         except Exception:
             pass

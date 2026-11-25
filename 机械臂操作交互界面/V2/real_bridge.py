@@ -50,6 +50,11 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# 2026-11-25：桥在断线重发现时每轮都调 ipconfig 取本机网段；不带 CREATE_NO_WINDOW 时
+# Windows 会给每个控制台子进程配一个 conhost 黑框，闪一下就消失（用户看到的"弹窗闪现"）。
+# 本文件只有两处 PowerShell 目录选择框故意用 CREATE_NEW_CONSOLE，其余子进程一律无窗口。
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
 FRAME_TELEMETRY = 0x06
 FRAME_JOINT_CMD = 0x07
 FRAME_SET_LIMITS = 0x0A
@@ -1760,7 +1765,8 @@ def local_subnets() -> list[str]:
     out: list[str] = []
     try:
         txt = subprocess.run(["ipconfig"], capture_output=True, text=True,
-                             encoding="gbk", errors="replace", timeout=5).stdout
+                             encoding="gbk", errors="replace", timeout=5,
+                             creationflags=CREATE_NO_WINDOW).stdout
     except (OSError, subprocess.TimeoutExpired):
         return out
     import re
