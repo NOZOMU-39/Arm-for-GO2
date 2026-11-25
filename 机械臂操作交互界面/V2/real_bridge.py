@@ -707,6 +707,22 @@ class Hub:
             st = self.downloads.get(str(job))
             return dict(st) if st else {"ok": False, "error": "下载任务不存在"}
 
+    def list_sessions(self) -> dict:
+        """完整会话列表：走 Jetson 8899 的 HTTP，不走遥测帧。
+
+        2026-11-25 用户定：界面要能看全部会话（滚动条翻），不能有「只显示最近 N 个」。
+        遥测 record 帧有 4096 字节硬上限，会话一多整帧被网关丢弃，所以列表必须走 HTTP。
+        """
+        url = f"http://{self.jetson}:8899/api/session-list"
+        try:
+            with urllib.request.urlopen(url, timeout=8.0) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001 列表失败不影响遥测
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        if not isinstance(data, dict):
+            return {"ok": False, "error": "应答不是对象"}
+        return data
+
     def download_dir(self) -> dict:
         """当前保存目录（界面读它，不再每次弹窗）。"""
         d = self._last_dir or str(load_settings().get("download_dir") or "")
@@ -1110,6 +1126,18 @@ class Handler(BaseHTTPRequestHandler):
                                   if self.hub.last_rx_t else None),
             }, ensure_ascii=False).encode()
             self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.split("?")[0] == "/record/sessions":
+            res = self.hub.list_sessions()
+            _log("[bridge] 会话列表请求 -> ok=%s 条数=%d err=%s"
+                 % (res.get("ok"), len(res.get("sessions") or []), res.get("error", "")), flush=True)
+            body = json.dumps(res, ensure_ascii=False).encode()
+            self.send_response(200 if res.get("ok") else 502)
             self._cors()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

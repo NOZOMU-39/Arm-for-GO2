@@ -450,7 +450,8 @@
       : ("未录制 · " + (isRealRec ? "真机" : "") + "会话 " + mock.rec.sessions.length + " 个");
 
     var sesWrap = U.el("div", "mlist");
-    (mock.rec.sessions || []).slice(0, 8).forEach(function (x) {
+    /* 2026-11-25 用户定：显示全部会话（容器本身可滚动），不再只显示最近 8 个。 */
+    (mock.rec.sessions || []).forEach(function (x) {
       var row = U.el("div", isRealRec ? "rec-session" : "mitem online");
       if (isRealRec) {
         var line1 = U.el("div", "rec-session-line");

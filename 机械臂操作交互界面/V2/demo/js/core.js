@@ -727,9 +727,14 @@ window.APP = window.APP || {};
       r.dir = obj.dir || "";
       r.usageBytes = Number(obj.usage_bytes) || 0;
       r.quotaGb = Number(obj.quota_gb) || 0;
-      r.sessions = (obj.sessions || []).slice().sort(function (a, b) {
-        return (Number(b.created) || 0) - (Number(a.created) || 0);
-      }).map(function (s) {
+      /* 2026-11-25：遥测帧里的 sessions 只有最近 8 条（record 帧 4096 字节硬上限，多了整帧被网关丢弃）。
+         完整列表由 refreshSessions() 每 5 秒走 HTTP 拉取；一旦拿到过，这里就**不再覆盖**，
+         否则遥测帧每 1 秒到一次，会把刚拉回的完整列表冲回 8 条（实测现象：
+         列表永远只有 8 个、"会话 8 个"）。 */
+      if (!r.sessionsFull) {
+        r.sessions = (obj.sessions || []).slice().sort(function (a, b) {
+          return (Number(b.created) || 0) - (Number(a.created) || 0);
+        }).map(function (s) {
         var chans = (s.streams || []).map(function (st) {
           return st.kind === "motor" ? ("#" + st.id) : ("IMU " + st.id);
         });
@@ -738,15 +743,47 @@ window.APP = window.APP || {};
           start: s.created || "", sizeMB: (Number(s.size) || 0) / (1024 * 1024),
           keep: !!s.keep, state: s.state || "",
           dur: (typeof s.duration_s === "number" ? s.duration_s : null),
-          channels: chans, real: true
-        };
-      });
+            channels: chans, real: true
+          };
+        });
+      }
       var sig = JSON.stringify({ a: r.active, t: r.tag, d: r.dir, s: r.sessions.map(function (x) {
         return [x.name, x.keep, x.state, Math.round(x.sizeMB * 10)];
       }) });
       if (sig === r._sig) return;
       r._sig = sig;
       bus.emit("rec-changed");
+      /* 2026-11-25 用户定：界面要能看全部会话、滚动条翻。
+         网关的遥测帧最多带 8 个（4096 字节硬上限，多了整帧被丢弃），
+         所以这里再向桥要一次完整列表（走 HTTP，不限条数）。 */
+      this.refreshSessions();
+    },
+    refreshSessions: function () {
+      var now = Date.now();
+      if (this._sessBusy || (now - (this._sessAt || 0)) < 3000) return;
+      this._sessBusy = true;
+      this._sessAt = now;
+      var self = this;
+      fetch(realUrl() + "/record/sessions").then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (!j || !j.ok || !Array.isArray(j.sessions)) return;
+          self.rec.sessions = j.sessions.map(function (s) {
+            var chans = (s.streams || []).map(function (st) {
+              return st.kind === "motor" ? ("#" + st.id) : ("IMU " + st.id);
+            });
+            return {
+              name: s.name || "", dir: s.path || s.name || "",
+              start: s.created || "", sizeMB: (Number(s.size) || 0) / (1024 * 1024),
+              keep: !!s.keep, state: s.state || "",
+              dur: (typeof s.duration_s === "number" ? s.duration_s : null),
+              channels: chans, real: true
+            };
+          }).sort(function (a, b) { return (Number(b.start) || 0) - (Number(a.start) || 0); });
+          self.rec.sessionsFull = true;
+          bus.emit("rec-changed");
+        })
+        .catch(function () {})
+        .then(function () { self._sessBusy = false; });
     },
     /* 下载：每次都弹一次保存位置（像 SW 另存为），默认停在上次那个目录——
        想沿用就回车，想换就另选。这样既不丢「跟上次走」的方便，也永远保留选择权。 */
@@ -1530,7 +1567,7 @@ window.APP = window.APP || {};
         if (APP.limit) APP.limit.clear(m.id);
       });
       log.warn("真机连接：四台按「已失能」处理；首次运动会先发停止保持恢复上力");
-      if (mock.rec) { mock.rec.real = true; mock.rec.sessions = []; mock.rec.active = false; mock.rec._sig = ""; }
+      if (mock.rec) { mock.rec.real = true; mock.rec.sessions = []; mock.rec.sessionsFull = false; mock.rec.active = false; mock.rec._sig = ""; }
       /* 真机模式: 第一条 IMU 真数据到达前，界面显示“—”，不把上一轮模拟值当实时值 */
       (mock.imus || []).forEach(function (im) {
         im.realSeen = false; im.lastRealMs = 0; im.realUuid = "";
