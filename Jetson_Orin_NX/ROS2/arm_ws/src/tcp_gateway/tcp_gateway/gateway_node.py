@@ -356,9 +356,10 @@ class GatewayNode(Node):
     def _scan_sessions(self, limit: int = 8) -> list[dict]:
         """扫 ~/arm_sessions：只认真正落过盘的会话（有 channels.json 或 session.json）。
 
-        默认只取最近 8 个、且不带绝对路径/参数明细：遥测帧硬上限 MAX_FRAME=4096，
-        会话一多，带 path 的长列表会把 record 帧撑爆（2026-11-24 实测：网关
-        "telemetry payload too large" 打死客户端线程，桥反复断连）。完整列表走 HTTP。
+        只取最近 8 个、且不带绝对路径/参数明细：遥测帧硬上限 MAX_FRAME=4096，
+        会话一多会把 record 帧撑爆（2026-11-24 实测 "telemetry payload too large"；
+        2026-11-25 把它提到 12 后立即复现：网关日志刷 "遥测帧超长已丢弃: type=record"，
+        桥一个会话都收不到）。要更多只能走 HTTP 或分页，不要调大这个数。
         """
         root = self._session_root
         out: list[dict] = []
@@ -387,7 +388,15 @@ class GatewayNode(Node):
                         size += os.path.getsize(os.path.join(dp, fname))
                     except OSError:
                         pass
-            rec = {"name": name, "size": size, "created": st.st_mtime,
+            # 2026-11-25 用户定：排序键用**数据文件**的 mtime，不用目录 mtime、更不用目录名。
+            # 目录名里的时间是 Jetson 墙钟，AP 无外网时整段停在 1970；目录 mtime 会被
+            # 「导出」改掉（导出会新建 export/ 子目录，父目录 mtime 变成导出时刻）。
+            # motors.bin 只在录制时写，导出/下载都不碰，是唯一稳定的「这次录完的时刻」。
+            try:
+                stamp = os.path.getmtime(os.path.join(path, "motors.bin"))
+            except OSError:
+                stamp = st.st_mtime
+            rec = {"name": name, "size": size, "created": stamp,
                    "keep": os.path.isfile(os.path.join(path, ".keep")),
                    "state": "recording", "frames": 0, "streams": []}
             if has_ch:
@@ -432,9 +441,10 @@ class GatewayNode(Node):
                 if newest and (time.time() - newest) > 300:
                     rec["state"] = "closed"
             out.append(rec)
-        # 按目录名倒序 = 时间倒序：名字是 <本地时间戳>_<tag>，比 mtime 可靠
-        # （旧会话被导出/下载改过 mtime，按 mtime 排会把 11-18 的会话排到最前）。
-        out.sort(key=lambda r: r["name"], reverse=True)
+        # 2026-11-25 用户定：按数据文件 mtime 倒序（最新在前），**不按目录名**。
+        # 按名字排在 AP 场景下必然失效：Jetson 无外网、时钟停在 1970，新录的会话
+        # 名字字典序最小，全被 limit 截掉（当天实测 10 个下午会话在界面上一个都看不到）。
+        out.sort(key=lambda r: r.get("created") or 0.0, reverse=True)
         return out[:limit]
 
     # ---------------- IMU 录制控制(0x09) ----------------

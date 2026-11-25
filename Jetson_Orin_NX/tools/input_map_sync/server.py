@@ -178,6 +178,73 @@ def arm_session_files(name):
     return out
 
 
+def arm_session_list():
+    """列出 ~/arm_sessions 下**全部**会话（按数据文件写完的时刻倒序）。
+
+    2026-11-25 用户定：界面必须能看全部会话、用滚动条翻，不能有「只显示最近 N 个」的上限。
+    遥测帧那条路有 4096 字节硬上限（会话一多整帧被丢弃），所以完整列表走这个 HTTP 接口。
+    排序键用 motors.bin 的 mtime：Jetson 无外网时墙钟可能停在 1970，目录名不可信；
+    目录 mtime 会被「导出」改掉（导出新建 export/），也要避开。
+    """
+    root = os.path.realpath(ARM_ROOT)
+    out = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return out
+    for name in names:
+        if name.startswith("_") or name.startswith("."):
+            continue
+        path = os.path.join(root, name)
+        if not os.path.isdir(path):
+            continue
+        has_ch = os.path.isfile(os.path.join(path, "channels.json"))
+        has_sess = os.path.isfile(os.path.join(path, "session.json"))
+        if not (has_ch or has_sess):
+            continue
+        try:
+            stamp = os.path.getmtime(os.path.join(path, "motors.bin"))
+        except OSError:
+            try:
+                stamp = os.stat(path).st_mtime
+            except OSError:
+                continue
+        size = 0
+        for dp, _dn, fns in os.walk(path):
+            for fn in fns:
+                try:
+                    size += os.path.getsize(os.path.join(dp, fn))
+                except OSError:
+                    pass
+        rec = {"name": name, "size": size, "created": stamp,
+               "keep": os.path.isfile(os.path.join(path, ".keep")),
+               "state": "closed" if has_ch else "recording",
+               "frames": 0, "streams": []}
+        try:
+            with open(os.path.join(path, "session.json"), encoding="utf-8") as fh:
+                sess = json.load(fh)
+            if not has_ch and sess.get("ended_ns"):
+                rec["state"] = "closed"
+            counts = sess.get("counts") or {}
+            rec["frames"] = int(counts.get("rx", 0)) + int(counts.get("tx", 0))
+            if sess.get("duration_s") is not None:
+                rec["duration_s"] = float(sess["duration_s"])
+            if sess.get("tag"):
+                rec["tag"] = str(sess["tag"])
+        except (OSError, ValueError):
+            pass
+        try:
+            with open(os.path.join(path, "channels.json"), encoding="utf-8") as fh:
+                ch = json.load(fh)
+            rec["streams"] = [{"kind": s.get("kind"), "id": s.get("id")}
+                              for s in ch.get("streams") or []]
+        except (OSError, ValueError):
+            pass
+        out.append(rec)
+    out.sort(key=lambda r: r.get("created") or 0.0, reverse=True)
+    return out
+
+
 def load_map():
     try:
         with open(STORE, "r", encoding="utf-8") as f:
@@ -348,6 +415,15 @@ class Handler(BaseHTTPRequestHandler):
                 print("[imu] 读取失败 %s: %s" % (fp, e), flush=True)
             return
         path_only = urllib.parse.urlsplit(self.path).path
+        if path_only == "/api/session-list":
+            # 2026-11-25：完整会话列表（不限条数），界面列表走这里而不是遥测帧。
+            try:
+                sessions = arm_session_list()
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": "扫描会话失败: %s" % e})
+                return
+            self._json(200, {"ok": True, "root": ARM_ROOT, "sessions": sessions})
+            return
         if path_only == "/api/session-files":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             name = (q.get("session") or [""])[0]

@@ -18,6 +18,13 @@
     log.info("设计边界：界面只经一条 TCP 与 Jetson 控制/显示；电机 CAN 与 IMU 串口在 Jetson 上全速运行，互不抢占。急停保持中会拦截一切运动指令。");
     log.info("布局：每个面板右上角可折叠，面板之间可拖分隔条，双击分隔条恢复默认；顶栏左上角是文件操作，右上角是运动安全。");
 
+    /* 2026-11-25：会话列表走 HTTP（不限条数），每 5 秒拉一次。
+       不依赖遥测帧里那份最多 8 条的列表——列表多长都不会撑爆帧。 */
+    setInterval(function () {
+      var m = APP.mock;
+      if (m && typeof m.refreshSessions === "function") m.refreshSessions();
+    }, 5000);
+
     /* 低频心跳，证明总线在跑（不刷屏） */
     setInterval(function () {
       if (APP.real && APP.real.active) {
