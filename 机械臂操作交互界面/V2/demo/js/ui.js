@@ -3,6 +3,9 @@
   "use strict";
   var U = APP.util, bus = APP.bus, log = APP.log, mock = APP.mock, store = APP.store;
   var UI = APP.ui = { sel: null, tab: "状态", chart: null };
+  /* 2026-11-25：会话列表每删一个都会整表重建，滚动条跳回顶部——用户因此在删最下面那个时
+     被跳顶坑到，手一抖误删了中间一个会话。这里记住滚动位置，重建后恢复。 */
+  var REC_LIST_SCROLL = { top: 0 };
 
   /* 只读栈判据走 core.js 的同一口径（mode=6 + lock_reason=3）：写路径未开启是当前配置，
      不是故障。顶栏这类“整组动作”在入口先拦，不留给 core 逐台重复拦。 */
@@ -450,6 +453,7 @@
       : ("未录制 · " + (isRealRec ? "真机" : "") + "会话 " + mock.rec.sessions.length + " 个");
 
     var sesWrap = U.el("div", "mlist");
+    sesWrap.onscroll = function () { REC_LIST_SCROLL.top = sesWrap.scrollTop; };
     /* 2026-11-25 用户定：显示全部会话（容器本身可滚动），不再只显示最近 8 个。 */
     (mock.rec.sessions || []).forEach(function (x) {
       var row = U.el("div", isRealRec ? "rec-session" : "mitem online");
@@ -496,6 +500,11 @@
         : "停止后这一行出现『导出』：点它把这段录制写成文件（演示环境直接下载 JSON）。"),
       rowsWrap, addRow, sumBox, rbr, dirRow, rst, sesWrap
     ], true));
+    /* 恢复滚动位置：删除/刷新后不要跳回顶部（列表变短时浏览器会钳制，回写实际值） */
+    if (REC_LIST_SCROLL.top > 0) {
+      sesWrap.scrollTop = REC_LIST_SCROLL.top;
+      REC_LIST_SCROLL.top = sesWrap.scrollTop;
+    }
 
     var baseSel = U.el("select");
     [["fixed", "固定（世界水平）"], ["input", "IMU 输入"], ["manual", "手动欧拉角"]].forEach(function (o) {
