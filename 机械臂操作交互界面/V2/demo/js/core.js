@@ -767,7 +767,7 @@ window.APP = window.APP || {};
       fetch(realUrl() + "/record/sessions").then(function (r) { return r.json(); })
         .then(function (j) {
           if (!j || !j.ok || !Array.isArray(j.sessions)) return;
-          self.rec.sessions = j.sessions.map(function (s) {
+          var list = j.sessions.map(function (s) {
             var chans = (s.streams || []).map(function (st) {
               return st.kind === "motor" ? ("#" + st.id) : ("IMU " + st.id);
             });
@@ -780,6 +780,14 @@ window.APP = window.APP || {};
             };
           }).sort(function (a, b) { return (Number(b.start) || 0) - (Number(a.start) || 0); });
           self.rec.sessionsFull = true;
+          /* 2026-11-25 修：以前这里每 5 秒无条件 emit，整栏重画一次，
+             用户滚到一半就被弹回顶部（翻不到下面）。只有内容真的变了才重画。 */
+          var sig = JSON.stringify(list.map(function (x) {
+            return [x.name, Math.round(x.sizeMB * 10), x.keep, x.state, x.channels.length];
+          }));
+          if (sig === self._sessSig) return;
+          self._sessSig = sig;
+          self.rec.sessions = list;
           bus.emit("rec-changed");
         })
         .catch(function () {})
