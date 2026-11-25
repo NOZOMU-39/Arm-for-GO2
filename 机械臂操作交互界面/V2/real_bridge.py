@@ -63,6 +63,18 @@ FRAME_SET_REGISTRY = 0x0C   # 电机档案增改/删除 → controller /set_regi
 FRAME_SCAN = 0x0D           # 总线扫描 → controller /scan；只读探测
 # 换网时优先探测的已知地址：Jetson 自建 AP（sudo /home/nvidia/arm-ap.sh）的固定地址。
 JETSON_AP_CANDIDATES = ("192.168.50.1",)
+
+# 2026-11-25 用户定：断线后先只试「上一次连上的地址」约 10 s（便宜），成了才谈重发现；
+# 扫网段是单次 254 地址 × 本机网段的重活，另给它冷却，避免"越扫越卡"的正反馈（STA 卡的一半）。
+FAST_RETRY_S = 10.0            # 快速窗口：只探上一次成功地址 + AP 固定候选
+FAST_PROBE_INTERVAL_S = 0.4    # 窗口内两轮探测之间的间隔（0.35 s 探测 + 0.05 s 间隔）
+SCAN_COOLDOWN_S = 120.0        # 两次全网段扫描的最小间隔（靶场无网络时它只是兜底，不是常规手段）
+# 2026-11-25：靶场可能完全没有可用网络（AP 直连、无外网、热点屏蔽广播）。
+# 把「扫网段」当兜底而不是常规路径：AP 固定地址直连时根本不扫（见 _rediscover）；
+# 需要彻底禁用再设 ARMG02_SCAN=0。
+SCAN_ENABLED = os.environ.get("ARMG02_SCAN", "1") != "0"
+# 建连超时：局域网内 1.5 s 够用；原来 5 s 会让"断开→发现恢复"最坏多等 5 s × 轮数。
+CONNECT_TIMEOUT_S = float(os.environ.get("ARMG02_CONNECT_TIMEOUT", "1.5"))
 FRAME_SAFETY_RESET = 0x0E   # 整臂锁定复位 → controller /safety_reset；只清软件锁
 FRAME_REST_FIX = 0x0F      # 上电参考位核对/显示偏移修正 → controller 档案；只读写 E4
 FRAME_CMD_ACK = 0x08
@@ -164,6 +176,10 @@ class Hub:
         self._clients: set[queue.Queue] = set()
         self.link_up = False
         self._fails = 0          # 连续失败次数：达到阈值就重新发现地址（换网后旧地址永远连不上）
+        # 上一次成功连上的地址：断线后的快速窗口只试它（0.35 s 一次），不碰全网段扫描。
+        self._last_good: tuple[str, int] = (jetson, port)
+        self._down_since = 0.0   # 本轮断线起始时刻；0 = 当前是连着的
+        self._last_scan_at = 0.0  # 上次全网段扫描时刻（冷却用）
         self.motors: dict[int, dict] = {}
         self.imus: dict[str, dict] = {}
         self.record: dict = {}
@@ -212,7 +228,7 @@ class Hub:
                 self._run_once()
                 ok = True          # 连上过（随后被对端断开）
             except (OSError, TimeoutError) as exc:
-                _log(f"[bridge] 上游断开: {exc}", flush=True)
+                self._log_down(str(exc))
             except Exception as exc:  # noqa: BLE001
                 # 2026-11-24：Jetson 重启/换网时对端会给出各种半截数据（JSON 截断、连接被重置、
                 # 解码失败…），只捕 OSError 会让上游线程直接死掉——桥进程假活、界面永远"未连接"。
@@ -225,19 +241,63 @@ class Hub:
             # 连续 3 次**连接失败**就重读配置；配置地址也不通就扫本机网段，找到写回配置。
             if ok:
                 self._fails = 0
+                self._down_since = 0.0
                 backoff = 1.0      # 连上过就把退避退回 1 s（旧代码只涨不落，长跑后一次断线要等 5 s）
+                self._down_logs = 0
+                self._mark_link_ok()
             else:
+                if not self._down_since:
+                    self._down_since = time.time()
+                down_for = time.time() - self._down_since
+                # 窗口 1（0–10 s）：只快速试「上一次成功地址」和 AP 固定候选，各 0.35 s。
+                # 绝大多数断线是同一地址的短暂抖动；这个窗口内绝不扫网段、也不重读配置
+                # （重读配置可能把刚切好的 AP 地址又改回 STA 的旧地址）。
+                if down_for < FAST_RETRY_S:
+                    self._fails = 0
+                    if self._probe_last_good() or self._try_ap_candidates():
+                        backoff = 1.0
+                        time.sleep(0.2)
+                        continue
+                    time.sleep(FAST_PROBE_INTERVAL_S)
+                    continue
+                # 窗口 2（>10 s）：走完整重发现（上次成功地址 → 配置 → AP 候选 → 扫网段，带冷却）
                 self._fails += 1
-                if self._fails == 1:
-                    # 2026-11-24：切 Jetson 自建 AP 后第一次失败就试固定候选地址。
-                    # 等三次失败再走完整重发现要 30 s 以上（10 s 读超时 + 3×5 s 重连 + 扫网段），
-                    # 用户早就以为"连不上"了；探测一次只要 0.35 s。
-                    self._try_ap_candidates()
                 if self._fails >= 3:
                     self._fails = 0
                     self._rediscover()
             time.sleep(backoff)
             backoff = min(5.0, backoff * 1.5)
+
+    def _log_down(self, why: str) -> None:
+        """断线日志降噪：前 3 次每条都记，之后每 30 s 一条。
+
+        靶场可能长时间连着断（10 分钟以上），逐轮打日志会把界面/日志文件刷满，
+        真正有用的那几行反而被淹掉。
+        """
+        self._down_logs = getattr(self, "_down_logs", 0) + 1
+        now = time.time()
+        if self._down_logs <= 3 or (now - getattr(self, "_down_log_t", 0.0)) >= 30.0:
+            self._down_log_t = now
+            _log(f"[bridge] 上游断开（第 {self._down_logs} 次）: {why}", flush=True)
+
+    def _mark_link_ok(self) -> None:
+        """记下这次连上的地址；配置文件不一致就写回。
+
+        冲突点（2026-11-25 明确）：demo_launcher 复用旧桥的判据是「桥连的地址 == 配置文件」。
+        桥自己换过地址却不在文件里，下次双击入口会被判不一致、杀桥重建——所以连上即同步文件。
+        """
+        self._last_good = (self.jetson, self.port)
+        want = f"{self.jetson}:{self.port}"
+        if _read_addr_conf() != want:
+            write_jetson_addr(want)
+
+    def _probe_last_good(self) -> bool:
+        """0.35 s 探一次上一次成功的地址；不通返回 False（不抛、不写文件）。"""
+        host, port = self._last_good
+        try:
+            return probe_gateway(host, port)
+        except Exception:  # noqa: BLE001
+            return False
 
     def _try_ap_candidates(self) -> bool:
         """试 Jetson 自建 AP 的固定候选地址；通了就切过去并写回配置。只花 0.35 s/个。"""
@@ -260,6 +320,15 @@ class Hub:
         """换网/切 AP 后重新找 Jetson：先重读配置，再探测，最后扫网段。任何异常都不能打死上游线程。"""
         try:
             """换网/切 AP 后重新找 Jetson：先重读配置，再探测，最后扫网段。"""
+            # 顺序（2026-11-25 定）：上一次成功地址 → 配置文件 → AP 候选 → 网段扫描（带冷却）。
+            # 上次成功地址排第一：它在 0.35 s 内给结论；配置文件可能已被换网改成过期地址。
+            lg_host, lg_port = self._last_good
+            if probe_gateway(lg_host, lg_port):
+                if (lg_host, lg_port) != (self.jetson, self.port):
+                    self.jetson, self.port = lg_host, lg_port
+                    _log(f"[bridge] 回到上次成功地址 {lg_host}:{lg_port}", flush=True)
+                self._mark_link_ok()
+                return
             conf = _read_addr_conf()
             if conf and conf != f"{self.jetson}:{self.port}":
                 host, _, port_s = conf.partition(":")
@@ -271,6 +340,27 @@ class Hub:
             # 切回 STA 时 50.1 不通，仍会走扫描。
             if self._try_ap_candidates():
                 return
+            # 靶场基线（2026-11-25 用户定）：把「没有网络」当常态来设计。
+            # AP 是 Jetson 自开热点 + 固定地址直连——电脑连的就是它，扫本机其他网段
+            # 既扫不到 Jetson，又白花十几秒并拖慢桥，所以 AP 模式下一律不扫。
+            if _is_ap_addr(self.jetson) or _is_ap_addr(self._last_good[0]):
+                # 降噪：这句每轮重发现都会命中，只每 60 s 记一次
+                now_ap = time.time()
+                if now_ap - getattr(self, "_ap_idle_log_t", 0.0) >= 60.0:
+                    self._ap_idle_log_t = now_ap
+                    _log(f"[bridge] {self.jetson} 是 Jetson 自建 AP 固定地址：AP 直连模式不扫网段，"
+                         f"只等它回来（靶场无网络时扫也扫不到）", flush=True)
+                return
+            if not SCAN_ENABLED:
+                _log("[bridge] 扫网段已禁用（ARMG02_SCAN=0），只等已知地址回来", flush=True)
+                return
+            now = time.time()
+            if now - self._last_scan_at < SCAN_COOLDOWN_S:
+                _log(f"[bridge] 上次扫网段才 {now - self._last_scan_at:.0f} s，冷却 {SCAN_COOLDOWN_S:.0f} s 内跳过"
+                     f"（避免边扫边卡），{SCAN_COOLDOWN_S - (now - self._last_scan_at):.0f} s 后再扫",
+                     flush=True)
+                return
+            self._last_scan_at = now
             _log(f"[bridge] {self.jetson}:{self.port} 连不通，扫描本机网段找 Jetson…", flush=True)
             found = discover_jetson()
             if not found:
@@ -283,7 +373,7 @@ class Hub:
         except Exception as exc:  # noqa: BLE001
             _log(f"[bridge] 重新发现地址失败: {exc}", flush=True)
     def _run_once(self) -> None:
-        s = socket.create_connection((self.jetson, self.port), timeout=5)
+        s = socket.create_connection((self.jetson, self.port), timeout=CONNECT_TIMEOUT_S)
         # 4 s：Jetson 正常每秒都在推遥测，4 s 一个字节都没有说明链路已经死了
         #（切 AP 时旧 TCP 是被静默掐断的，等 10 s 才醒过来会让用户以为"连不上"）
         s.settimeout(4)
@@ -1741,11 +1831,18 @@ def write_jetson_addr(addr: str) -> None:
             out.append(line)
     if not done:
         out.append(addr)
+    # 2026-11-25：改成临时文件 + os.replace 原子替换。桥与启动器都会写这个文件，
+    # 直接覆盖写有窗口期，另一边正好读到半截就会把地址判成非法、去全网扫描。
+    tmp = path + ".tmp"
     try:
-        with open(path, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             f.write("\n".join(out) + "\n")
+        os.replace(tmp, path)
     except OSError:
-        pass
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def probe_gateway(host: str, port: int = 8888, timeout: float = 0.35) -> bool:
@@ -1777,6 +1874,11 @@ def local_subnets() -> list[str]:
         if prefix not in out:
             out.append(prefix)
     return out
+
+
+def _is_ap_addr(host: str) -> bool:
+    """host 是否是 Jetson 自建 AP 的固定地址（192.168.50.1）。"""
+    return (host or "") in JETSON_AP_CANDIDATES
 
 
 def discover_jetson(timeout_s: float = 12.0) -> str | None:
