@@ -204,29 +204,45 @@
     el.value = age < 10 ? age.toFixed(1) + " s" : Math.round(age) + " s";
     el.style.color = age < 1 ? "#3fbf7f" : (age < 2 ? "#d9a441" : "#e05a5a");
   }
+  /* 顶部徽标的判定只写一处：updateTopMode（链路事件触发）与 refreshLinkBadge（按数据年龄定时刷新）
+     都调用它，避免"事件路径"和"时间路径"两套文案对不上。
+     2026-11-26 断网/靶场实测：浏览器↔bridge（127.0.0.1）是本地连接，网络差或 Jetson 失联时它**不会断**，
+     所以只看 APP.real.link 会一直显示"真机已连接"。真正能反映"数据还来不来"的是 lastTelemetryMs，
+     这里按它分两档：<=2 s 视为正常；>2 s 明确写出"无数据 N s"（靶场 STA 半死的正是这一档）。 */
+  var LINK_STALE_MS = 2000;
+  function linkBadgeState() {
+    var isMock = (store.cfg.mode || "mock") === "mock";
+    if (isMock) return { text: "虚拟总线运行", cls: "badge ok", title: "" };
+    var real = APP.real;
+    if (!real) return { text: "真机未接通", cls: "badge warn", title: "" };
+    if (!real.link) {
+      if (!real.active) return { text: "真机未接通", cls: "badge warn", title: "" };
+      var netHint = real.net && real.net.hint;
+      return { text: netHint ? "真机连接中 · 网络不通" : "真机连接中", cls: "badge warn",
+               title: netHint || "桥正在重连 Jetson；若长时间不变，先确认电脑连的是哪个 WiFi" };
+    }
+    var ageMs = real.lastTelemetryMs ? (Date.now() - real.lastTelemetryMs) : null;
+    if (ageMs != null && ageMs > LINK_STALE_MS) {
+      var secs = Math.round(ageMs / 1000);
+      return { text: "真机已连接 · 无数据 " + secs + " s", cls: "badge warn",
+               title: "浏览器到 bridge 正常，但已 " + secs + " s 没收到遥测：Jetson 可能失联、网络卡顿，或电机/IMU 停推" };
+    }
+    return { text: "真机已连接", cls: "badge ok", title: "" };
+  }
+  function applyLinkBadge(badge) {
+    if (!badge) return;
+    var st = linkBadgeState();
+    if (badge.textContent !== st.text) badge.textContent = st.text;
+    if (badge.className !== st.cls) badge.className = st.cls;
+    if (badge.title !== st.title) badge.title = st.title;
+  }
+  /* 给 500 ms 的数据年龄定时器调用：没有链路事件时，靠它把"无数据 N s"刷出来。 */
+  function refreshLinkBadge() { applyLinkBadge(document.getElementById("busBadge")); }
   function updateTopMode() {
     var sw = document.getElementById("mockSwitch");
-    var badge = document.getElementById("busBadge");
     var isMock = (store.cfg.mode || "mock") === "mock";
     if (sw) sw.checked = isMock;
-    if (badge) {
-      if (isMock) {
-        badge.textContent = "虚拟总线运行";
-        badge.className = "badge ok";
-      } else if (APP.real && APP.real.link) {
-        badge.textContent = "真机已连接";
-        badge.title = "";
-        badge.className = "badge ok";
-      } else if (APP.real && APP.real.active) {
-        var netHint = APP.real.net && APP.real.net.hint;
-        badge.textContent = netHint ? "真机连接中 · 网络不通" : "真机连接中";
-        badge.title = netHint || "桥正在重连 Jetson；若长时间不变，先确认电脑连的是哪个 WiFi";
-        badge.className = "badge warn";
-      } else {
-        badge.textContent = "真机未接通";
-        badge.className = "badge warn";
-      }
-    }
+    applyLinkBadge(document.getElementById("busBadge"));
     updateTopRates();
   }
 
@@ -2541,7 +2557,8 @@
     UI.renderContext();
     wireTopbar();
     wireLog();
-    if (!UI._ageTimer) UI._ageTimer = setInterval(refreshDataAge, 500);
+    /* 500 ms：数据年龄是"有没有数据"的直接证据，徽标必须跟着它走，不能只靠链路事件。 */
+    if (!UI._ageTimer) UI._ageTimer = setInterval(function () { refreshDataAge(); refreshLinkBadge(); }, 500);
     updateTopRates();
     refreshDataAge();
     window.addEventListener("resize", function () { UI.chart.resize(); });
