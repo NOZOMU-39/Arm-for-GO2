@@ -1,0 +1,124 @@
+{
+  "$comment": "V2 交互界面的观测配置（引擎在 C:\\Users\\NOZOMU\\.agents\\tools\\ui-watch）。本文件是 V2 特化：所有业务 id/阈值只在这里，通用引擎不认识它们。",
+  "attach": {
+    "cdp": "http://127.0.0.1:9333"
+  },
+  "page": {
+    "urlContains": "demo/index.html"
+  },
+  "probes": [
+    {
+      "name": "busBadge",
+      "selector": "#busBadge",
+      "read": "text"
+    },
+    {
+      "name": "lockBannerVisible",
+      "selector": "#lockBanner",
+      "read": "visible"
+    },
+    {
+      "name": "lockBannerText",
+      "selector": "#lockBannerText",
+      "read": "text"
+    },
+    {
+      "name": "limitBannerVisible",
+      "selector": "#limitBanner",
+      "read": "visible"
+    },
+    {
+      "name": "alarmBadge",
+      "selector": "#alarmBadge",
+      "read": "text"
+    },
+    {
+      "name": "modalOpen",
+      "selector": "#confirmModalMask",
+      "read": "visible"
+    },
+    {
+      "name": "modalTitle",
+      "selector": "#confirmModalTitle",
+      "read": "text"
+    },
+    {
+      "name": "liveOnline",
+      "selector": "#live_online",
+      "read": "text"
+    },
+    {
+      "name": "liveAngle",
+      "selector": "#live_angle",
+      "read": "text"
+    },
+    {
+      "name": "liveAlarm",
+      "selector": "#live_alarm",
+      "read": "text"
+    },
+    {
+      "name": "sessions",
+      "selector": "#rec_state",
+      "read": "text"
+    },
+    {
+      "name": "bodyFlags",
+      "read": "keywords",
+      "words": [
+        "未连接",
+        "已连接",
+        "锁定",
+        "掉电",
+        "回收站",
+        "真机"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "name": "lock-banner-on",
+      "probe": "lockBannerVisible",
+      "op": "==",
+      "value": true
+    },
+    {
+      "name": "limit-banner-on",
+      "probe": "limitBannerVisible",
+      "op": "==",
+      "value": true
+    },
+    {
+      "name": "modal-open",
+      "probe": "modalOpen",
+      "op": "==",
+      "value": true
+    },
+    {
+      "name": "bus-badge-changed",
+      "probe": "busBadge",
+      "op": "changed"
+    },
+    {
+      "name": "sessions-changed",
+      "probe": "sessions",
+      "op": "changed"
+    },
+    {
+      "name": "alarm-changed",
+      "probe": "liveAlarm",
+      "op": "changed"
+    }
+  ],
+  "capture": {
+    "screenshotIntervalSec": 2,
+    "jpegQuality": 60,
+    "traceSegmentSec": 120
+  },
+  "limits": {
+    "runMinutes": 30,
+    "singleRunMB": 150,
+    "totalMB": 500,
+    "keepDays": 7
+  }
+}
