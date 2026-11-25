@@ -579,7 +579,9 @@ window.APP = window.APP || {};
     started: false,
     estop: false,
     imus: [],
-    rec: { active: false, startedAt: 0, tag: "", sessions: [], real: false, dir: "", usageBytes: 0, quotaGb: 0 },
+    rec: { active: false, startedAt: 0, tag: "", sessions: [], real: false, dir: "", usageBytes: 0, quotaGb: 0,
+    /* 回收站：Jetson ~/arm_sessions/_trash（2026-11-25 起删除=移入回收站，保留 7 天可恢复） */
+    trash: [], trashKeepDays: 7, lastTrash: "" },
     sync: { lagMs: 0.21, updatedAt: 0 },
     t0: Date.now(),
 
@@ -899,16 +901,80 @@ window.APP = window.APP || {};
           }, 1000);
         }).catch(function (e) { log.error("导出请求失败：" + e.message); });
     },
+    /* 2026-11-25 用户定：删除不再硬删。先移入 Jetson 回收站（_trash），保留 7 天，
+       期间可在「回收站」里原样恢复；彻底删除必须显式点第二道按钮。
+       误删事故（2026-11-25，丢了一条会话的 IMU 数据）之后加的两道闸：
+       ① 弹窗里写明会话名/大小/状态与可恢复期限；② 删除后列表立刻出现可恢复条目。 */
     deleteSession: function (name) {
       if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能删除"); return; }
-      APP.ui.confirm("删除 Jetson 会话", "删除 " + name + "？\n目录会从 ~/arm_sessions 永久删除，不能恢复。", "删除").then(function (ok) {
+      var self = this;
+      var s = (this.rec.sessions || []).filter(function (x) { return x.name === name; })[0] || {};
+      var detail = (s.sizeMB ? (U.fmt(s.sizeMB, 1) + " MB · ") : "") + (s.state === "recording" ? "录制中" : (s.state || "已关闭"));
+      APP.ui.confirm("移入回收站（不是直接删除）",
+        "会话：" + name + "\n" + detail + "\n\n它会被移到 Jetson 的 ~/arm_sessions/_trash/，保留 " +
+        (this.rec.trashKeepDays || 7) + " 天；期间在「回收站」里可原样恢复。\n只有你在回收站里点『彻底删除』才会真删。",
+        "移入回收站", true).then(function (ok) {
         if (!ok) return;
         fetch(realUrl() + "/record/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name }) })
           .then(function (r) { return r.json(); })
           .then(function (j) {
-            if (!j || !j.ok) log.error("删除失败：" + ((j && j.error) || "未知原因"));
-            else log.ok("已删除 Jetson 会话：" + name);
+            if (!j || !j.ok) { log.error("删除失败：" + ((j && j.error) || "未知原因")); return; }
+            self.rec.lastTrash = j.trash || "";
+            log.ok("已移入回收站：" + name + "（" + (j.keep_days || 7) + " 天内可恢复；回收站里点『恢复』即可）");
+            self._sessAt = 0; self._trashAt = 0;   // 越过 3 秒节流：删完立刻看到列表与回收站变化
+            self.refreshSessions();
+            self.listTrash();
           }).catch(function (e) { log.error("删除请求失败：" + e.message); });
+      });
+    },
+    listTrash: function () {
+      if (!APP.real || !APP.real.active) return;
+      var now = Date.now();
+      if (this._trashBusy || (now - (this._trashAt || 0)) < 3000) return;
+      this._trashBusy = true;
+      this._trashAt = now;
+      var self = this;
+      fetch(realUrl() + "/record/trash").then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (!j || !j.ok || !Array.isArray(j.items)) return;
+          self.rec.trashKeepDays = Number(j.keep_days) || 7;
+          self.rec.trash = j.items;
+          var sig = JSON.stringify(j.items.map(function (x) { return [x.trash, x.size, x.expired]; }));
+          if (sig === self._trashSig) return;
+          self._trashSig = sig;
+          bus.emit("rec-changed");
+        }).catch(function () {})
+        .then(function () { self._trashBusy = false; });
+    },
+    restoreSession: function (trashName) {
+      if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能恢复"); return; }
+      var self = this;
+      fetch(realUrl() + "/record/restore", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trash: trashName }) })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (!j || !j.ok) { log.error("恢复失败：" + ((j && j.error) || "未知原因")); return; }
+          log.ok("已从回收站恢复：" + (j.session || trashName));
+          self.rec.lastTrash = "";
+          self._sessAt = 0; self._trashAt = 0;
+          self.refreshSessions();
+          self.listTrash();
+        }).catch(function (e) { log.error("恢复请求失败：" + e.message); });
+    },
+    purgeTrash: function (trashName) {
+      if (!APP.real || !APP.real.active) { log.warn("真机未连接，不能彻底删除"); return; }
+      var self = this;
+      APP.ui.confirm("彻底删除（不可恢复）",
+        "回收站条目：" + trashName + "\n\n这一步会真正从 Jetson 磁盘删除，任何地方都找不回来。\n确定已经完全不需要它了吗？",
+        "彻底删除", true).then(function (ok) {
+        if (!ok) return;
+        fetch(realUrl() + "/record/purge", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trash: trashName, confirm: trashName }) })
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!j || !j.ok) { log.error("彻底删除失败：" + ((j && j.error) || "未知原因")); return; }
+            log.warn("已彻底删除回收站条目：" + trashName);
+            self._trashAt = 0;
+            self.listTrash();
+          }).catch(function (e) { log.error("彻底删除请求失败：" + e.message); });
       });
     },
     recordChannels: function () {
