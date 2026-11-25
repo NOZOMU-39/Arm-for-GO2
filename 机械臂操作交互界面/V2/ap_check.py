@@ -54,10 +54,19 @@ def log(s=""):
     lines.append(s)
 
 
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
 def gbk_run(args):
+    """跑一个 Windows 控制台命令并返回 stdout。
+
+    2026-11-25：必须带 CREATE_NO_WINDOW——ipconfig/ping/netsh 都是控制台程序，
+    不带这个标志时每调一次就闪一个 conhost 黑框。
+    """
     try:
         return subprocess.run(args, capture_output=True, text=True,
-                              encoding="gbk", errors="replace", timeout=20).stdout
+                              encoding="gbk", errors="replace", timeout=20,
+                              creationflags=CREATE_NO_WINDOW).stdout
     except Exception:
         return ""
 
