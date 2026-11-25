@@ -329,11 +329,20 @@ class Hub:
                     _log(f"[bridge] 回到上次成功地址 {lg_host}:{lg_port}", flush=True)
                 self._mark_link_ok()
                 return
+            # 配置地址只是候选：必须探测通过才切过去。
+            # 2026-11-25 本机假网关压测抓到：无门槛采纳会让桥从「上次成功地址」跳到
+            # 配置文件里的旧环境地址（如从实验室回靶场，配置还写着 192.168.137.247），
+            # 两边来回抢，表现为「刚连上又跑了」。真机切网时同样会踩。
             conf = _read_addr_conf()
             if conf and conf != f"{self.jetson}:{self.port}":
                 host, _, port_s = conf.partition(":")
-                self.jetson, self.port = host, int(port_s or 8888)
-                _log(f"[bridge] 配置地址已变，改用 {self.jetson}:{self.port}", flush=True)
+                conf_port = int(port_s or 8888)
+                if probe_gateway(host, conf_port):
+                    self.jetson, self.port = host, conf_port
+                    _log(f"[bridge] 配置地址已变，改用 {self.jetson}:{self.port}", flush=True)
+                    self._mark_link_ok()
+                    return
+                _log(f"[bridge] 配置地址 {conf} 探测不通（可能是旧环境地址），保持上次成功地址", flush=True)
             if probe_gateway(self.jetson, self.port):
                 return
             # 2026-11-24：换网（STA→AP）时先试已知候选地址，扫网段放最后。
