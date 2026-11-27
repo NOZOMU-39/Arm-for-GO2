@@ -306,7 +306,18 @@ window.APP = window.APP || {};
       }
       return this.cfg;
     },
-    save: function () {
+    save: function (force) {
+      /* 2026-11-27：场景树刚被重建（原数据不可用、当前显示的是默认模型）时，任何自动保存
+         都会把默认模型永久写盘。启动路径上共有 8 处 save（app / ui / input / inputui / view3d
+         的初始化副作用；2026-11-25、11-27 各出过一次事），逐个堵不可靠，这里统一拦截：
+         只有用户显式动作（force=true：点「保存」或导入）才写。 */
+      if (!force && APP.scene && APP.scene._lastAction === "rebuilt" && !APP.scene._rebuiltConfirmed) {
+        if (!this._skipLogged) {
+          this._skipLogged = true;
+          log.warn("[store] 场景树是重建的（原数据不可用），已跳过自动保存；确认模型后请手动点「保存」或导入备份");
+        }
+        return false;
+      }
       try {
         localStorage.setItem(STORE_KEY, JSON.stringify(this.cfg));
         bus.emit("saved", Date.now());

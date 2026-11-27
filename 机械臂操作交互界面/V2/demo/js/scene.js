@@ -112,13 +112,26 @@
     return true;
   };
 
+  /* 本次 migrate 做了什么：keep=原样 / upgraded=版本升级（数据仍在）/ rebuilt=原场景不可用、按旧配置重建。
+     app.js 只对 upgraded 落盘；rebuilt 绝不自动保存，否则一次读不到就会把默认模型永久覆盖用户模型
+     （2026-11-25、2026-11-27 各发生过一次）。 */
+  S._lastAction = "keep";
+  S._lastHadBackup = false;
+
   S.migrate = function (force) {
     var r = robot();
+    S._lastAction = "keep";
+    S._lastHadBackup = false;
     if (!force && r.scene && r.scene.nodes && r.scene.nodes.length) {
       if (r.scene.version >= S.VERSION) return r.scene;
       S.upgrade(r.scene.nodes, r.scene.version || 1);
       r.scene.version = S.VERSION;
+      S._lastAction = "upgraded";
       return r.scene;
+    }
+    /* 走到这里 = 原场景树不可用（或强制重建）：先把还读得到的那份留底再重建，不留无痕覆盖。 */
+    if (r.scene && r.scene.nodes && r.scene.nodes.length) {
+      try { r.sceneBackup = r.scene; r.sceneBackupAt = new Date().toISOString(); S._lastHadBackup = true; } catch (e0) {}
     }
     var joints = r.joints || [];
     var links = r.links || {};
@@ -164,10 +177,25 @@
     });
     decoupleSiblings(nodes);
     r.scene = { version: S.VERSION, nodes: nodes };
+    r.sceneRebuiltAt = new Date().toISOString();
+    S._lastAction = "rebuilt";
     return r.scene;
   };
 
-  S.init = function () { try { S.migrate(false); } catch (e) { APP.log.error("场景树迁移失败：" + e.message); } };
+  S.init = function () {
+    try {
+      S.migrate(false);
+      if (S._lastAction === "rebuilt") {
+        APP.log.warn("场景树不可用，已按旧配置重建（" +
+          (S._lastHadBackup ? "原数据已备份到 robot.sceneBackup" : "原数据已不存在") +
+          "）；本次不自动写入本机存储，请确认模型后手动保存或导入备份");
+      }
+    } catch (e) {
+      APP.log.error("场景树迁移失败：" + e.message);
+      S._lastAction = "error";
+    }
+    return S._lastAction;
+  };
 
   function uniqueId(prefix) { var i = 1; while (S.byId(prefix + i)) i++; return prefix + i; }
 
