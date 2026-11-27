@@ -227,12 +227,42 @@ def start_bridge() -> subprocess.Popen | None:
     )
 
 
+def _port_open(port: int) -> bool:
+    """本机端口是否已在监听（用于自检观测口是否真的起来了）。"""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
+def debug_port() -> int | None:
+    """观测口端口：**默认关闭**（用户日常启动方式完全不变）。
+       只有显式设置 ARMG02_DEBUG_PORT=9333 时才开——供"临时需要 AI 看一眼"的入口使用。
+       Edge 是单实例：若已有 Edge 在跑，这个参数不会生效，启动器会明确提示。"""
+    raw = os.environ.get("ARMG02_DEBUG_PORT")
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return 9333
+
+
 def open_window() -> subprocess.Popen | None:
     url = DEMO.as_uri() + "?real=1"
+    port = debug_port()
     for edge in EDGE_CANDIDATES:
         if edge.exists():
+            args = [str(edge)]
+            # 观测口（2026-11-27 用户要求）：窗口被遮挡或最小化时，AI 仍能截图取证。
+            # 不加 --user-data-dir：仍用用户默认配置目录，localStorage 位置不变（换目录=模型全丢）。
+            if port:
+                args.append("--remote-debugging-port=" + str(port))
+            args.append("--app=" + url)
             return subprocess.Popen(
-                [str(edge), "--app=" + url],
+                args,
                 cwd=str(BASE),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -256,6 +286,16 @@ def main() -> int:
         print("real_bridge 已在运行但 --allow-commands 未开，使能/失能按钮不会生效", file=sys.stderr)
 
     proc = open_window()
+    port = debug_port()
+    if proc is not None and port:
+        # Edge 是单实例：若已有 Edge 在跑，新加的调试端口参数不会生效，这里明确提示而不是静默失败。
+        for _ in range(12):
+            if _port_open(port):
+                break
+            time.sleep(0.25)
+        else:
+            print(f"[launcher] 观测口 {port} 未启用：Edge 已在运行。要让 AI 在你最小化时也能看，"
+                  f"请先关闭所有 Edge 窗口再双击本 bat。", file=sys.stderr)
     if proc is not None:
         proc.wait()
     # 2026-11-24 22:38 实测（本次"重启后界面连不上"的真因）：**不能凭窗口进程退出就收桥**。

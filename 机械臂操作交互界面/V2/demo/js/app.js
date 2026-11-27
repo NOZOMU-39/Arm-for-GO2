@@ -9,7 +9,12 @@
       A.log.error("脚本错误：" + msg + " @" + (src || "").split("/").pop() + ":" + line);
     };
     var cfg = APP.ready();
-    if (APP.scene && APP.scene.init) { APP.scene.init(); APP.store.save(); }
+    /* 2026-11-27：只在"正常版本升级"后落盘。场景树丢失被重建（rebuilt）时绝不自动保存 ——
+       否则一次读不到就会用默认模型永久覆盖用户模型（11-25、11-27 各一次）。 */
+    if (APP.scene && APP.scene.init) {
+      var sceneAction = APP.scene.init();
+      if (sceneAction === "upgraded") APP.store.save();
+    }
     APP.ui.init();
     if (APP.input && APP.input.init) APP.input.init();
     if (APP.view3d && APP.view3d.init) APP.view3d.init();
@@ -18,7 +23,7 @@
     log.info("设计边界：界面只经一条 TCP 与 Jetson 控制/显示；电机 CAN 与 IMU 串口在 Jetson 上全速运行，互不抢占。急停保持中会拦截一切运动指令。");
     log.info("布局：每个面板右上角可折叠，面板之间可拖分隔条，双击分隔条恢复默认；顶栏左上角是文件操作，右上角是运动安全。");
     /* 版本标记：file:// 下 Edge 会缓存 js，用户重开界面后应能在日志里看到这一行 */
-    log.info("前端版本 20261125f：会话列表全量 HTTP、滚动按会话名锚定、删除=移入回收站（7 天可恢复）");
+    log.info("前端版本 20261127a：启动不再无条件写盘、场景树重建先备份并告警、徽标按数据年龄分档");
 
     /* 2026-11-25：会话列表走 HTTP（不限条数），每 5 秒拉一次。
        不依赖遥测帧里那份最多 8 条的列表——列表多长都不会撑爆帧。 */

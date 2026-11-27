@@ -2627,7 +2627,9 @@
   function wireTopbar() {
     U.$("#btnSaveCfg").onclick = function () {
       store.cfg.motors = mock.motors.map(function (m) { return U.clone(m); });
-      if (store.save()) log.ok("配置已保存到本机（浏览器本地存储）");
+      /* 用户显式点保存 = 确认当前场景树，清掉「重建未确认」标记 */
+      if (APP.scene) APP.scene._rebuiltConfirmed = true;
+      if (store.save(true)) log.ok("配置已保存到本机（浏览器本地存储）");
     };
     U.$("#btnExportCfg").onclick = function () {
       store.cfg.motors = mock.motors.map(function (m) { return U.clone(m); });
@@ -2645,7 +2647,9 @@
         try {
           var cfg = JSON.parse(rd.result);
           store.cfg = Object.assign(store.defaults(), cfg);
-          store.save(); mock.attach(store.cfg); mock.start(store.cfg);
+          /* 导入是用户显式动作：把导入的场景树视为已确认，允许落盘 */
+          if (APP.scene) { APP.scene._rebuiltConfirmed = true; APP.scene._lastAction = "keep"; }
+          store.save(true); mock.attach(store.cfg); mock.start(store.cfg);
           UI.sel = null; UI.renderSidebar(); UI.renderContext();
           log.ok("配置已导入：" + f.name);
         } catch (e) { log.error("导入失败：" + e.message); }
@@ -2780,7 +2784,11 @@
         var lab2 = sw2.closest ? sw2.closest("label") : null;
         if (lab2) lab2.style.display = "none";
       }
-      store.cfg.mode = "real"; store.save();
+      store.cfg.mode = "real";
+      /* 2026-11-27：这里原来无条件 store.save()。而 UI.init 紧跟在 scene.init 之后，
+         scene 刚被"重建"（原场景树不可用、当前显示的是默认模型）时，这一次保存会把默认模型永久写盘
+         ——11-25、11-27 各发生过一次。重建未确认前，只切模式、不写盘。 */
+      if (!(APP.scene && APP.scene._lastAction === "rebuilt")) store.save();
       if (!APP.real.start()) {
         log.error("启动器：真机连接启动失败（浏览器不支持 EventSource？）");
       } else {
