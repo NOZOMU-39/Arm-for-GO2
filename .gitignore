@@ -8,3 +8,6 @@ desktop.ini
 .DS_Store
 __pycache__/
 *.pyc
+
+# ap_check.py 每次自检都会覆盖的结果文件（过程产物，不留档）
+机械臂操作交互界面/V2/ap_check_result.txt
