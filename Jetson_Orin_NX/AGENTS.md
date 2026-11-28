@@ -42,8 +42,8 @@
 ## 2. 快速上手
 
 ~~~sh
-ssh -i ~/.ssh/id_ed25519_jetson_go2 nvidia@192.168.31.114
-# 密码 1；实验室 DHCP 或热点 192.168.137.x
+ssh -i ~/.ssh/id_ed25519_jetson_go2 nvidia@192.168.50.1
+# 密码 1；AP 固定 50.1；STA 用 ip a 查
 tmux attach -t ops
 source /opt/ros/humble/setup.bash && source ~/ROS2/arm_ws/install/setup.bash
 systemctl is-active arm-communication arm-gateway arm-motion imu-daemon imu-ros gamepad input-map-sync jetson-performance
@@ -54,9 +54,9 @@ imu_ctl status
 
 | 项 | 值 | 说明 |
 |---|---|---|
-| SSH | nvidia@192.168.31.114 / 192.168.137.247（DHCP 会变），密码 1 | 自动发现：界面启动器扫本机各 /24 的 8888；Jetson 自开 AP 时 192.168.50.1 |
+| SSH | nvidia@192.168.50.1（AP 固定）；STA 用 ip a 查，密码 1 | 启动器扫各 /24 的 8888 |
 | tmux | ops | 所有操作在 ops；send-keys + capture-pane |
-| 临时/备份 | /tmp/claude/；~/backups/YYYY-MM-DD/ | 不落家目录根 |
+| 临时/备份 | 板上临时文件一律 `~/tmp/<日期>-<主题>/`，当轮删；留证先 tar 到 `~/arm_archive/` | 家目录表层 ≤15 个文件 |
 | CAN | `/dev/pcanusb32`+`/dev/pcanusb33`；chardev；1 Mbps | 自动分配；无 can0 |
 | 生产参数 | 旧栈 `poll_ms=20 gap_ms=1.5`；新栈 ~145 Hz | 以 service 为准 |
 | 端口 | 8888 gateway；8899 input-map-sync | 界面/映射 |
