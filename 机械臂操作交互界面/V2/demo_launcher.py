@@ -239,7 +239,7 @@ def _port_open(port: int) -> bool:
 
 def debug_port() -> int | None:
     """观测口端口：**默认关闭**（用户日常启动方式完全不变）。
-       只有显式设置 ARMG02_DEBUG_PORT=9333 时才开——供"临时需要 AI 看一眼"的入口使用。
+       只有显式设置 ARMG02_DEBUG_PORT=9333 时才开——由调用方在环境里注入，不另设入口文件。
        Edge 是单实例：若已有 Edge 在跑，这个参数不会生效，启动器会明确提示。"""
     raw = os.environ.get("ARMG02_DEBUG_PORT")
     if not raw:
