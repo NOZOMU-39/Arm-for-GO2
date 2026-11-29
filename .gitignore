@@ -9,5 +9,8 @@ desktop.ini
 __pycache__/
 *.pyc
 
-# ap_check.py ÿ���Լ춼�Ḳ�ǵĽ���ļ������̲����������
-��е�۲�����������/V2/ap_check_result.txt
+# ap_check.py 每次自检都会覆盖的结果文件（过程产物，不留档）
+机械臂操作交互界面/V2/ap_check_result.txt
+
+# ── DrawAI 画布缓存（工具生成，随时可重建） ───────────────
+.drawai-cache/
