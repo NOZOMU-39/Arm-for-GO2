@@ -1,0 +1,323 @@
+<mxfile host="dsh-drawai" agent="dsh-drawai" type="device">
+  <diagram id="dsh-drawai-page-1" name="Page-1">
+    <mxGraphModel dx="0" dy="0" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <object label="" drawaiMeta="1" drawaiPinned="1" id="drawai-meta">
+          <mxCell parent="1" />
+        </object>
+        <mxCell id="n1" value="X8" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="-150" y="470" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n2" value="X6" style="ellipse=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-135" y="370" width="100" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="n3" value="X6" style="ellipse=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-135" y="180" width="100" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="n4" value="X2" style="ellipse=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-135" y="-10" width="100" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="n5" value="枪" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-115" y="-120" width="60" height="130" as="geometry" />
+        </mxCell>
+        <mxCell id="n6" value="枪口" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-150" y="-160" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n7" value="云台" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-70" y="470" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n8" value="大臂" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-120" y="290" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n9" value="小臂" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-120" y="110" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n10" value="机器狗头朝向" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-135" y="600" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n11" value="X8" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-550" y="450" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n12" value="X6" style="ellipse=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-535" y="350" width="100" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="n13" value="X6" style="ellipse=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-710" y="130" width="100" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="n14" value="X2" style="ellipse=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-520" y="-20" width="100" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="n15" value="枪" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-435" y="-5" width="140" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="n16" value="枪口" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-340" y="0" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n17" value="云台" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-470" y="450" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n18" value="大臂" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-665" y="290" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n19" value="小臂" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-610" y="90" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n20" value="机器狗头朝向" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-535" y="580" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n21" value="θ1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-530" y="310" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n22" value="θ2" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-730" y="90" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n23" value="θ3" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-440" y="-40" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n24" value="x" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;text=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+
+          <mxGeometry x="-400" y="570" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n25" value="base基座" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-730" y="1080" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n26" value="joint云台Yaw" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-550" y="1010" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n28" value="sensor基座IMU" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="-360" y="1160" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n29" value="joint肩关节Pitch" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+
+          <mxGeometry x="-360" y="940" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n31" value="link基座云台连接" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="-550" y="1160" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n32" value="link云台肩关节连接" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="-360" y="1050" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n33" value="joint肘关节Pitch" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="-185" y="880" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n34" value="link大臂" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="-185" y="990" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n35" value="link小臂" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="-5" y="940" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n36" value="joint腕关节Pitch" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="-5" y="790" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n37" value="link手枪与固定座" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="170" y="790" width="130" height="60" as="geometry" />
+        </mxCell>
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        <mxCell id="e1" value="" style="rounded=1;html=1;strokeWidth=8;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="n4" target="n3">
+
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" value="" style="rounded=0;html=1;strokeWidth=8;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="n3" target="n2">
+
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" value="" style="html=1;edgeStyle=none;orthogonalLoop=1;jettySize=auto;endArrow=classic;" edge="1" parent="1">
+
+          <mxGeometry relative="1" as="geometry">
+          <mxPoint x="-150" y="615" as="sourcePoint" />
+          <mxPoint x="20" y="615" as="targetPoint" />
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e6" value="" style="html=1;strokeWidth=8;edgeStyle=none;orthogonalLoop=1;jettySize=auto;" edge="1" parent="1">
+
+          <mxGeometry relative="1" as="geometry">
+          <mxPoint x="-620" y="150" as="sourcePoint" />
+          <mxPoint x="-510" y="60" as="targetPoint" />
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e7" value="" style="html=1;strokeWidth=8;edgeStyle=none;orthogonalLoop=1;jettySize=auto;" edge="1" parent="1">
+
+          <mxGeometry relative="1" as="geometry">
+          <mxPoint x="-630" y="220" as="sourcePoint" />
+          <mxPoint x="-510" y="360" as="targetPoint" />
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e8" value="" style="html=1;dashed=1;edgeStyle=none;orthogonalLoop=1;jettySize=auto;endArrow=classic;" edge="1" parent="1">
+
+          <mxGeometry relative="1" as="geometry">
+          <mxPoint x="-480" y="395" as="sourcePoint" />
+          <mxPoint x="-360" y="395" as="targetPoint" />
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e9" value="" style="html=1;dashed=1;edgeStyle=none;orthogonalLoop=1;jettySize=auto;endArrow=classic;" edge="1" parent="1">
+
+          <mxGeometry relative="1" as="geometry">
+          <mxPoint x="-660" y="175" as="sourcePoint" />
+          <mxPoint x="-730" y="100" as="targetPoint" />
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e10" value="" style="html=1;dashed=1;edgeStyle=none;orthogonalLoop=1;jettySize=auto;endArrow=classic;" edge="1" parent="1">
+
+          <mxGeometry relative="1" as="geometry">
+          <mxPoint x="-465" y="25" as="sourcePoint" />
+          <mxPoint x="-380" y="-50" as="targetPoint" />
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e11" value="" style="html=1;dashed=1;edgeStyle=none;orthogonalLoop=1;jettySize=auto;endArrow=classic;" edge="1" parent="1">
+
+          <mxGeometry relative="1" as="geometry">
+          <mxPoint x="-470" y="30" as="sourcePoint" />
+          <mxPoint x="-370" y="30" as="targetPoint" />
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e12" value="" style="html=1;dashed=1;edgeStyle=none;orthogonalLoop=1;jettySize=auto;endArrow=classic;" edge="1" parent="1">
+
+          <mxGeometry relative="1" as="geometry">
+          <mxPoint x="-660" y="180" as="sourcePoint" />
+          <mxPoint x="-595" y="130" as="targetPoint" />
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e13" value="" style="html=1;dashed=1;edgeStyle=none;orthogonalLoop=1;jettySize=auto;endArrow=classic;" edge="1" parent="1">
+
+          <mxGeometry relative="1" as="geometry">
+          <mxPoint x="-480" y="395" as="sourcePoint" />
+          <mxPoint x="-550" y="315" as="targetPoint" />
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e14" value="" style="html=1;edgeStyle=none;orthogonalLoop=1;jettySize=auto;endArrow=classic;" edge="1" parent="1">
+
+          <mxGeometry relative="1" as="geometry">
+          <mxPoint x="-540" y="580" as="sourcePoint" />
+          <mxPoint x="-330" y="580" as="targetPoint" />
+        </mxGeometry>
+        </mxCell>
+        <mxCell id="e16" value="" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;" edge="1" parent="1" source="n25" target="n26">
+
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        
+        <mxCell id="e18" value="" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;" edge="1" parent="1" source="n26" target="n29">
+
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="e20" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;" edge="1" parent="1" source="n25" target="n31">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="e21" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;" edge="1" parent="1" source="n26" target="n32">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="e22" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;" edge="1" parent="1" source="n29" target="n33">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="e23" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;" edge="1" parent="1" source="n29" target="n34">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="e24" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;" edge="1" parent="1" source="n33" target="n36">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="e25" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;" edge="1" parent="1" source="n33" target="n35">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="e26" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;" edge="1" parent="1" source="n36" target="n37">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        <mxCell id="e27" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;" edge="1" parent="1" source="n31" target="n28">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+        <mxCell id="n38" value="sensor基座IMU" style="fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="330" y="790" width="130" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="e28" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;jettySize=auto;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=classic;" edge="1" parent="1" source="n37" target="n38">
+          <mxGeometry relative="1" as="geometry"></mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
