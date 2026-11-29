@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REMOTE = "https://github.com/NOZOMU-39/Arm-for-GO2.git"
-DEFAULT_MIRROR = Path(r"D:\CodexCache\gh-sync\local.git")
+DEFAULT_MIRROR = Path(r"E:\CodexCache\gh-sync\local.git")
 EXCLUDES = ["Database/", "武器臂三维模型/", "实验/"]
 FILTER_REPO_URL = "https://raw.githubusercontent.com/newren/git-filter-repo/main/git-filter-repo"
 
@@ -67,6 +68,23 @@ def ensure_filter_repo(tmp: Path, proxy: str | None):
     return [sys.executable, str(dst)]
 
 
+def force_rmtree(path: Path) -> None:
+    """Windows 下 git 对象是只读的，shutil.rmtree 会半途失败；先清只读再删，最后退回系统命令。"""
+    if not path.exists():
+        return
+
+    def on_error(func, p, exc):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except Exception:
+            pass
+
+    shutil.rmtree(path, onerror=on_error)
+    if path.exists():
+        subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", str(path)], capture_output=True)
+
+
 def count_lines(text: str) -> int:
     return len([x for x in text.splitlines() if x.strip()])
 
@@ -96,12 +114,14 @@ def main() -> int:
 
     if mirror.exists():
         print(f"清理旧镜像：{mirror}")
-        shutil.rmtree(mirror, ignore_errors=True)
+        force_rmtree(mirror)
     if mirror.exists():
         raise SystemExit(f"旧镜像删不掉（可能被占用）：{mirror}")
 
-    print(f"克隆本地仓库 → {mirror}")
-    run(["git", "clone", "--bare", "--no-hardlinks", str(REPO_ROOT), str(mirror)])
+    mirror.parent.mkdir(parents=True, exist_ok=True)
+    same_drive = str(mirror.drive).upper() == str(REPO_ROOT.drive).upper()
+    print(f"克隆本地仓库 → {mirror}（{'同卷硬链接' if same_drive else '跨卷复制'}）")
+    run(["git", "clone", "--bare", "--local" if same_drive else "--no-hardlinks", str(REPO_ROOT), str(mirror)])
 
     print("过滤路径：排除 " + "、".join(x.rstrip("/") for x in EXCLUDES))
     run(filter_cmd + ["--force", "--refs", "main", "--paths-from-file", str(exclude_file), "--invert-paths"],
