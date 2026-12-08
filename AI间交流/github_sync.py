@@ -2,9 +2,12 @@
 # -*- coding: utf-8 -*-
 """github_sync.py — 把工作区项目镜像到 GitHub（文档/代码镜像，排除大资料目录）。
 
-口径（2026-11-29 定，见 情报/05_协议与文档.md）：
+口径（2026-12-08 修订，见 情报/05_协议与文档.md）：
   - 本地 git 仓库是唯一权威源；GitHub 只是「文档与代码」镜像。
-  - 排除路径：Database/、武器臂三维模型/、实验/（厂商资料、三维模型、实验原始数据不入公开仓库）。
+  - 整目录排除：武器臂三维模型/、实验/（三维模型、实验原始数据不入公开仓库）。
+  - Database/ 不再整目录排除：只排除安装包/驱动/二进制（zip、tar、exe、dll、so…），
+    其余资料（手册、协议、规格书、表格、图、配置、示例源码）一律镜像。
+    理由：这些二进制占了 Database 体积的 98%，且属第三方商业软件，不宜公开再分发。
   - 机制：裸克隆本地仓库 → git filter-repo 排除上述路径 → 强制推送 main。
     镜像提交的作者/时间/信息与原提交一致；sha 因树被过滤而不同，不参与回查。
 
@@ -20,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -31,7 +35,17 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REMOTE = "https://github.com/NOZOMU-39/Arm-for-GO2.git"
 DEFAULT_MIRROR = Path(r"E:\CodexCache\gh-sync\local.git")
-EXCLUDES = ["Database/", "武器臂三维模型/", "实验/"]
+# 整目录排除：三维模型、实验原始数据。
+EXCLUDES_DIRS = ["武器臂三维模型/", "实验/"]
+
+# Database/ 只排除「安装包 / 驱动 / 二进制」，其余资料一律镜像（手册、协议、规格书、
+# 表格、图、配置、示例源码、CAD 图纸……）。Database 新增资料类型不必改这里，
+# 只有出现新的安装包格式时才需补一个扩展名。
+DATABASE_EXCLUDE_EXTS = {
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz",
+    ".exe", ".msi", ".msix", ".dll", ".pyd", ".so", ".dylib",
+    ".appimage", ".deb", ".rpm", ".apk", ".iso", ".bin", ".cue",
+}
 FILTER_REPO_URL = "https://raw.githubusercontent.com/newren/git-filter-repo/main/git-filter-repo"
 
 
@@ -89,8 +103,26 @@ def count_lines(text: str) -> int:
     return len([x for x in text.splitlines() if x.strip()])
 
 
+def is_database_binary(name: str) -> bool:
+    """Database 下的文件是否属于安装包/二进制：扩展名黑名单 + Linux 共享库 .so.N 命名。"""
+    low = name.lower()
+    if Path(low).suffix in DATABASE_EXCLUDE_EXTS:
+        return True
+    return re.search(r"\.so(\.\d+)+$", low) is not None
+
+
+def build_excludes(repo_root: Path) -> list[str]:
+    """整目录排除 + Database 下的安装包/二进制；含历史中已删除的路径，避免旧对象混进镜像。"""
+    p = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "log", "main", "--name-only",
+         "--pretty=format:", "--", "Database/"],
+        cwd=str(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    paths = {x.strip() for x in (p.stdout or "").splitlines() if x.strip()}
+    return list(EXCLUDES_DIRS) + sorted(x for x in paths if is_database_binary(Path(x).name))
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="把工作区项目镜像到 GitHub（排除 Database/、武器臂三维模型/、实验/）。")
+    ap = argparse.ArgumentParser(description="把工作区项目镜像到 GitHub（排除 武器臂三维模型/、实验/，以及 Database/ 下的安装包与驱动二进制）。")
     ap.add_argument("--remote", default=DEFAULT_REMOTE, help="远程仓库 URL")
     ap.add_argument("--mirror", default=str(DEFAULT_MIRROR), help="镜像裸库目录")
     ap.add_argument("--proxy", default="http://127.0.0.1:7890", help="HTTP/HTTPS 代理")
@@ -109,8 +141,10 @@ def main() -> int:
         raise SystemExit(f"找不到 git 仓库：{REPO_ROOT}")
 
     filter_cmd = ensure_filter_repo(tmp, proxy)
+    excluded = build_excludes(REPO_ROOT)
     exclude_file = tmp / "exclude.txt"
-    exclude_file.write_text("\n".join(EXCLUDES) + "\n", encoding="utf-8")
+    exclude_file.write_text("\n".join(excluded) + "\n", encoding="utf-8")
+    print(f"排除项：整目录 {len(EXCLUDES_DIRS)} 个 + Database 二进制 {len(excluded) - len(EXCLUDES_DIRS)} 条")
 
     if mirror.exists():
         print(f"清理旧镜像：{mirror}")
@@ -123,7 +157,7 @@ def main() -> int:
     print(f"克隆本地仓库 → {mirror}（{'同卷硬链接' if same_drive else '跨卷复制'}）")
     run(["git", "clone", "--bare", "--local" if same_drive else "--no-hardlinks", str(REPO_ROOT), str(mirror)])
 
-    print("过滤路径：排除 " + "、".join(x.rstrip("/") for x in EXCLUDES))
+    print("过滤路径：排除 " + "、".join(x.rstrip("/") for x in EXCLUDES_DIRS) + "；Database/ 只排除安装包与驱动二进制")
     run(filter_cmd + ["--force", "--refs", "main", "--paths-from-file", str(exclude_file), "--invert-paths"],
         cwd=str(mirror), env=env)
 
@@ -131,6 +165,10 @@ def main() -> int:
     commits = run(["git", "rev-list", "--count", "main"], cwd=str(mirror)).strip()
     files = run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=str(mirror))
     print(f"镜像 HEAD={local_tip[:12]} 提交={commits} 文件={count_lines(files)}")
+    db = run(["git", "ls-tree", "-r", "-l", "main", "--", "Database/"], cwd=str(mirror), check=False)
+    db_rows = [x for x in db.splitlines() if x.strip()]
+    db_size = sum(int(x.split()[3]) for x in db_rows if len(x.split()) > 3 and x.split()[3].isdigit())
+    print(f"镜像中 Database 保留 {len(db_rows)} 个文件 / {db_size / 1048576:.1f} MB")
 
     ls = run(["git", *proxy_args, "ls-remote", args.remote, "refs/heads/main"], cwd=str(mirror), check=False)
     remote_tip = ls.split()[0] if ls.strip() else ""
